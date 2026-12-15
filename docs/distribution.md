@@ -99,6 +99,15 @@ next release attempt is blocked as `PARTIAL` or `UNKNOWN`; stop and inspect the
 missing evidence rather than recreating tags or overwriting an immutable
 version.
 
+## Initial v0.1.0 release trigger
+
+This documentation-only change is the intended PR trigger for the first
+`@yohi/aegis@0.1.0` distribution. It changes neither the package nor the
+release implementation. The Owner must separately authorize the exact PR,
+base, head and tree, set the bootstrap variables above, and merge with
+**Create a merge commit**. A merge without that authorization does not
+constitute successful publication. No direct push or ruleset bypass is needed.
+
 ## Before limited use (Issue #8)
 
 Pin the exact package version or verified release tarball; configure the `@yohi` registry through the package manager and keep any authentication outside the repository. Registry/APM resolution and native host installation have not been verified by this PR.
