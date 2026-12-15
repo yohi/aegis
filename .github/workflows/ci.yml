@@ -1,37 +1,152 @@
-name: CI
-
+name: CI and release
 on:
   push:
     branches: [master]
   pull_request:
     branches: [master]
-
+  workflow_dispatch:
 permissions:
   contents: read
-
+concurrency:
+  group: aegis-ci-release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build-and-test:
-    runs-on: ubuntu-24.04
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    uses: yohi/.github/.github/workflows/common-ci-bun.yml@78636db892a33ef3fb832828618701b0d5172fad
+    with:
+      bun_version: "1.4.2"
+      install_scripts: false
+      commands: bash scripts/verify-release-package.sh
+      artifact_name: aegis-package
+      artifact_path: release-artifacts/aegis.tgz
+
+  release-state:
+    if: >-
+      ${{ vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      state: ${{ steps.inspect.outputs.state }}
+      action: ${{ steps.inspect.outputs.action }}
+      reason: ${{ steps.inspect.outputs.reason }}
+      missing: ${{ steps.inspect.outputs.missing }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@4bc047ad259df6fc24a6c9b0f9a0cb08cf17fbe5 # v2.0.1
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          bun-version: "1.4.2"
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Classify initial distribution using read-only evidence
+        id: inspect
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
+        run: node scripts/release-state.mjs
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+  bootstrap:
+    needs: [build-and-test, release-state]
+    if: >-
+      ${{ vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      needs.build-and-test.result == 'success' &&
+      needs.release-state.result == 'success' &&
+      (needs.release-state.outputs.action == 'BOOTSTRAP' ||
+      needs.release-state.outputs.action == 'RELEASE') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      created: ${{ steps.first.outputs.created }}
+      existing: ${{ steps.first.outputs.existing }}
+      tag: ${{ steps.first.outputs.tag }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bootstrap only an explicitly authorized first release
+        id: first
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
+          RELEASE_ACTION: ${{ needs.release-state.outputs.action }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_ACTION" == 'RELEASE' ]]; then
+            echo 'existing=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$RELEASE_ACTION" != 'BOOTSTRAP' ]]; then
+            echo 'Bootstrap refused: release state is not safely classified.'
+            exit 0
+          fi
+          if [[ "$APPROVED_VERSION" != "0.1.0" ]]; then
+            echo 'First release not authorized; no tag or release created.'
+            exit 0
+          fi
+          [[ -z "$(git tag --list)" ]]
+          node -e 'const p=require("./package.json"),m=require("./.release-please-manifest.json"); if(p.name!=="@yohi/aegis"||p.version!=="0.1.0"||m["."]!==p.version||p.private!==false||p.publishConfig.registry!=="https://npm.pkg.github.com")process.exit(1)'
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/master" --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" --jq length)" == 0 ]]
+          gh release create v0.1.0 --target "$GITHUB_SHA" --title "Aegis v0.1.0" --notes-file CHANGELOG.md
+          echo 'created=true' >> "$GITHUB_OUTPUT"
+          echo 'tag=v0.1.0' >> "$GITHUB_OUTPUT"
 
-      - name: Typecheck
-        run: bun run typecheck
+  release:
+    needs: [build-and-test, bootstrap, release-state]
+    if: >-
+      ${{ !cancelled() && vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      github.ref == 'refs/heads/master' &&
+      needs.release-state.result == 'success' &&
+      needs.release-state.outputs.action == 'RELEASE' &&
+      ((github.event_name == 'workflow_dispatch') ||
+      (github.event_name == 'push' && needs.build-and-test.result == 'success' &&
+      needs.bootstrap.result == 'success' && needs.bootstrap.outputs.existing == 'true')) }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    uses: yohi/.github/.github/workflows/common-release-please.yml@78636db892a33ef3fb832828618701b0d5172fad
+    with:
+      label_driven: true
 
-      - name: Product tests
-        run: bun test tests
+  publish:
+    needs: [build-and-test, bootstrap, release]
+    if: >-
+      ${{ !cancelled() && vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      needs.build-and-test.result == 'success' &&
+      (needs.bootstrap.outputs.created == 'true' || needs.release.outputs.release_created == 'true') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: yohi/.github/.github/workflows/common-publish-npm.yml@78636db892a33ef3fb832828618701b0d5172fad
+    with:
+      tag: ${{ needs.bootstrap.outputs.tag || needs.release.outputs.tag_name }}
+      artifact_name: aegis-package
+      asset_file: aegis.tgz
 
-      - name: Build
-        run: bun run build
-
-      - name: Fixture verification
-        run: bun run verify:fixtures
+  assets:
+    needs: [build-and-test, bootstrap, release]
+    if: >-
+      ${{ !cancelled() && vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      needs.build-and-test.result == 'success' &&
+      (needs.bootstrap.outputs.created == 'true' || needs.release.outputs.release_created == 'true') }}
+    permissions:
+      contents: write
+    uses: yohi/.github/.github/workflows/common-release-assets.yml@78636db892a33ef3fb832828618701b0d5172fad
+    with:
+      tag: ${{ needs.bootstrap.outputs.tag || needs.release.outputs.tag_name }}
+      artifact_name: aegis-package
+      asset_file: aegis.tgz

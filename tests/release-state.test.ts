@@ -1,0 +1,287 @@
+import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+
+const releaseStateModule: string = "../scripts/release-state.mjs"
+const releaseState = await import(releaseStateModule).catch(() => ({}))
+
+const classify = (evidence: unknown) =>
+  typeof releaseState.classifyReleaseState === "function"
+    ? releaseState.classifyReleaseState(evidence)
+    : undefined
+
+const actionFor = (state: string, event: string, approvedVersion = "") =>
+  typeof releaseState.releaseActionFor === "function"
+    ? releaseState.releaseActionFor({ state, event, approvedVersion })
+    : undefined
+const inspect = (input: unknown) =>
+  typeof releaseState.inspectReleaseState === "function"
+    ? releaseState.inspectReleaseState(input)
+    : undefined
+
+const artifact = new TextEncoder().encode("verified aegis artifact")
+const matchingEvidence = () => ({
+  tag: { status: "present", name: "v0.1.0", commit: "a".repeat(40) },
+  release: {
+    status: "present",
+    tag_name: "v0.1.0",
+    draft: false,
+    prerelease: false,
+    published_at: "2026-12-15T08:00:00Z",
+    assets: [{ id: 17, name: "aegis.tgz", state: "uploaded", size: artifact.byteLength }],
+  },
+  package: {
+    status: "present",
+    name: "@yohi/aegis",
+    version: "0.1.0",
+    integrity: "sha512-" + createHash("sha512").update(artifact).digest("base64"),
+    tarball: artifact,
+  },
+  asset: { status: "present", name: "aegis.tgz", bytes: artifact },
+})
+
+const packageTarballUrl = "https://npm.pkg.github.com/download/%40yohi/aegis/0.1.0/aegis.tgz"
+
+function responseForInspector(url: string) {
+  if (url.endsWith("/git/ref/tags/v0.1.0")) {
+    return new Response(JSON.stringify({
+      ref: "refs/tags/v0.1.0",
+      node_id: "REF_kwDO",
+      url: "https://api.github.com/repos/yohi/aegis/git/refs/tags/v0.1.0",
+      object: {
+        sha: "a".repeat(40),
+        type: "commit",
+        url: "https://api.github.com/repos/yohi/aegis/git/commits/" + "a".repeat(40),
+      },
+    }))
+  }
+  if (url.endsWith("/releases/tags/v0.1.0")) {
+    return new Response(JSON.stringify({
+      id: 11,
+      tag_name: "v0.1.0",
+      name: "Aegis v0.1.0",
+      draft: false,
+      prerelease: false,
+      published_at: "2026-12-15T08:00:00Z",
+      assets: [{
+        id: 17,
+        name: "aegis.tgz",
+        state: "uploaded",
+        size: artifact.byteLength,
+        digest: "sha256:" + createHash("sha256").update(artifact).digest("hex"),
+        browser_download_url: "https://github.com/yohi/aegis/releases/download/v0.1.0/aegis.tgz",
+      }],
+    }))
+  }
+  if (url === "https://npm.pkg.github.com/%40yohi%2Faegis") {
+    return new Response(JSON.stringify({
+      _id: "@yohi/aegis",
+      name: "@yohi/aegis",
+      "dist-tags": { latest: "0.1.0" },
+      versions: {
+        "0.1.0": {
+          name: "@yohi/aegis",
+          version: "0.1.0",
+          dist: {
+            tarball: packageTarballUrl,
+            integrity: "sha512-" + createHash("sha512").update(artifact).digest("base64"),
+            shasum: createHash("sha1").update(artifact).digest("hex"),
+          },
+        },
+      },
+    }))
+  }
+  if (url.endsWith("/releases/assets/17") || url === packageTarballUrl) {
+    return new Response(artifact, { headers: { "content-type": "application/octet-stream" } })
+  }
+  return new Response(null, { status: 404 })
+}
+
+test("T-01: uninitialized release without explicit approval is rejected", () => {
+  const evidence = {
+    tag: { status: "missing" },
+    release: { status: "missing" },
+    package: { status: "missing" },
+  }
+  expect(classify(evidence)?.state).toBe("NOT_INITIALIZED")
+  expect(actionFor("NOT_INITIALIZED", "push")).toBe("NONE")
+})
+
+test("T-02: uninitialized release bootstraps only with the approved version", () => {
+  expect(actionFor("NOT_INITIALIZED", "push", "0.1.0")).toBe("BOOTSTRAP")
+  expect(actionFor("NOT_INITIALIZED", "push", "0.2.0")).toBe("NONE")
+})
+
+test("T-03: a tag without the published release is partial", () => {
+  expect(classify({
+    tag: { status: "present", commit: "a".repeat(40) },
+    release: { status: "missing" },
+    package: { status: "missing" },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-04: a tag and release without the package are partial", () => {
+  const evidence = matchingEvidence()
+  expect(classify({
+    ...evidence,
+    release: { ...evidence.release, assets: [] },
+    package: { status: "missing" },
+    asset: { status: "missing" },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-05: a missing package version is partial", () => {
+  const evidence = matchingEvidence()
+  expect(classify({
+    ...evidence,
+    package: { status: "missing" },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-06: a missing release asset is partial", () => {
+  const evidence = matchingEvidence()
+  expect(classify({
+    ...evidence,
+    release: { ...evidence.release, assets: [] },
+    asset: { status: "missing" },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-07: mismatched package and asset bytes are partial", () => {
+  const evidence = matchingEvidence()
+  expect(classify({
+    ...evidence,
+    asset: { status: "present", name: "aegis.tgz", bytes: new TextEncoder().encode("different artifact") },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-07: mismatched release tag or package identity is partial", () => {
+  const evidence = matchingEvidence()
+  expect(classify({
+    ...evidence,
+    release: { ...evidence.release, tag_name: "v0.2.0" },
+  })?.state).toBe("PARTIAL")
+  expect(classify({
+    ...evidence,
+    package: { ...evidence.package, name: "@yohi/other" },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-07: a missing tag commit identity is not verified", () => {
+  const evidence = matchingEvidence()
+  expect(classify({
+    ...evidence,
+    tag: { status: "present", name: "v0.1.0" },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-08: matching published initial distribution is initialized", () => {
+  expect(classify(matchingEvidence())?.state).toBe("INITIALIZED")
+  expect(actionFor("INITIALIZED", "push")).toBe("RELEASE")
+})
+
+test("T-09: API or permission failures are unknown, not missing", () => {
+  expect(classify({
+    tag: { status: "error", statusCode: 403 },
+    release: { status: "missing" },
+    package: { status: "missing" },
+  })?.state).toBe("UNKNOWN")
+  expect(classify({
+    tag: { status: "missing" },
+    release: { status: "missing" },
+    package: { status: "error", statusCode: 401 },
+  })?.state).toBe("UNKNOWN")
+})
+
+test("T-10: an unpublished or prerelease GitHub Release is partial", () => {
+  const evidence = matchingEvidence()
+  expect(classify({
+    ...evidence,
+    release: { ...evidence.release, published_at: null },
+  })?.state).toBe("PARTIAL")
+  expect(classify({
+    ...evidence,
+    release: { ...evidence.release, draft: true },
+  })?.state).toBe("PARTIAL")
+  expect(classify({
+    ...evidence,
+    release: { ...evidence.release, prerelease: true },
+  })?.state).toBe("PARTIAL")
+})
+
+test("T-11: manual dispatch cannot mutate release state before initialization", () => {
+  expect(actionFor("NOT_INITIALIZED", "workflow_dispatch", "0.1.0")).toBe("NONE")
+  expect(actionFor("PARTIAL", "workflow_dispatch")).toBe("NONE")
+  expect(actionFor("UNKNOWN", "workflow_dispatch")).toBe("NONE")
+  expect(actionFor("INITIALIZED", "workflow_dispatch")).toBe("RELEASE")
+})
+
+test("T-12: partial and unknown states block release actions", () => {
+  for (const state of ["PARTIAL", "UNKNOWN"]) {
+    expect(actionFor(state, "push")).toBe("NONE")
+  }
+})
+
+test("T-13: an initialized baseline permits later version release processing", () => {
+  expect(actionFor("INITIALIZED", "push")).toBe("RELEASE")
+})
+
+test("T-09: the live inspector treats API permission errors as unknown", async () => {
+  const outcome = await inspect({
+    owner: "yohi",
+    repo: "aegis",
+    token: "mock-read-token",
+    fetchImpl: async () => new Response(null, { status: 403 }),
+  })
+  expect(outcome?.state).toBe("UNKNOWN")
+})
+
+test("T-01: the live inspector classifies all authenticated not-found evidence as uninitialized", async () => {
+  const outcome = await inspect({
+    owner: "yohi",
+    repo: "aegis",
+    token: "mock-read-token",
+    fetchImpl: async () => new Response(null, { status: 404 }),
+  })
+  expect(outcome?.state).toBe("NOT_INITIALIZED")
+})
+
+test("T-08: the live inspector verifies the matching release, tag, package, and asset", async () => {
+  const outcome = await inspect({
+    owner: "yohi",
+    repo: "aegis",
+    token: "mock-read-token",
+    fetchImpl: async (input: string | URL | Request) => responseForInspector(String(input)),
+  })
+  expect(outcome?.state).toBe("INITIALIZED")
+  expect(outcome?.reason).toBe("baseline_distribution_verified")
+})
+
+test("T-09: malformed successful API responses are unknown", async () => {
+  const outcome = await inspect({
+    owner: "yohi",
+    repo: "aegis",
+    token: "mock-read-token",
+    fetchImpl: async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith("/git/ref/tags/v0.1.0")) return responseForInspector(url)
+      if (url.endsWith("/releases/tags/v0.1.0")) return responseForInspector(url)
+      return new Response(JSON.stringify({ name: "@yohi/aegis" }))
+    },
+  })
+  expect(outcome?.state).toBe("UNKNOWN")
+})
+
+test("T-09: a package endpoint returning a different package is not treated as absent", async () => {
+  const outcome = await inspect({
+    owner: "yohi",
+    repo: "aegis",
+    token: "mock-read-token",
+    fetchImpl: async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith("/git/ref/tags/v0.1.0")) return responseForInspector(url)
+      if (url.endsWith("/releases/tags/v0.1.0")) return responseForInspector(url)
+      return new Response(JSON.stringify({ name: "@yohi/other", versions: {} }))
+    },
+  })
+  expect(outcome?.state).toBe("UNKNOWN")
+})

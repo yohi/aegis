@@ -5,3 +5,4 @@ dist/
 .aegis-*
 .aegis-runtime-*
 *.db
+release-artifacts/

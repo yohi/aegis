@@ -1,9 +1,9 @@
 {
-  "name": "aegis",
+  "name": "@yohi/aegis",
   "version": "0.1.0",
   "description": "Deterministic security plugin for OpenCode V2 that redacts or blocks sensitive data before it reaches the LLM provider.",
   "type": "module",
-  "main": "server.ts",
+  "main": "./dist/server.js",
   "scripts": {
     "build": "bun build ./server.ts --target=bun --outdir ./dist",
     "typecheck": "tsc --noEmit",
@@ -16,7 +16,7 @@
     "typescript": "^5.7.0"
   },
   "peerDependencies": {
-    "@opencode/plugin": "^0.5.0"
+    "@opencode/plugin": "2.5.1"
   },
   "peerDependenciesMeta": {
     "@opencode/plugin": {
@@ -24,5 +24,21 @@
     }
   },
   "license": "MIT",
-  "private": true
+  "private": false,
+  "exports": {
+    ".": "./dist/server.js",
+    "./server": "./dist/server.js"
+  },
+  "files": [
+    "dist/server.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yohi/aegis.git"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  }
 }
