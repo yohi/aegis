@@ -1,6 +1,7 @@
 import type { ToolExecuteAfterEvent } from "@opencode/plugin"
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
+import { recordEvidence } from "../utils/evidence"
 import { Decision } from "../types"
 
 const BLOCKED_OUTPUT = { aegis: "BLOCKED" }
@@ -50,6 +51,7 @@ export function createToolGuard(engine: PolicyEngine, audit: Audit) {
       if (value === undefined) continue
       const payload = JSON.stringify(value)
       const result = engine.evaluate(payload, { boundary, format: "json", sourceId })
+      recordEvidence(`tool.execute.after.${name}`, result.decision.toLowerCase())
       if (result.decision === Decision.BLOCK) {
         overallDecision = Decision.BLOCK
       } else if (result.decision === Decision.REDACT && overallDecision !== Decision.BLOCK) {
@@ -70,6 +72,7 @@ export function createToolGuard(engine: PolicyEngine, audit: Audit) {
       ruleId: "tool-guard",
       count: overallDecision === Decision.ALLOW ? 0 : 1,
     })
+    recordEvidence("tool.execute.after", overallDecision.toLowerCase())
 
     if (overallDecision === Decision.BLOCK) {
       event.result.output = BLOCKED_OUTPUT

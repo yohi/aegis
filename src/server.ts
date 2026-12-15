@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import type { Plugin, PluginContext } from "@opencode/plugin"
 import { loadConfig, defaultConfig } from "./config/schema"
+import { recordEvidence } from "./utils/evidence"
 import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
 import { createToolGuard } from "./hooks/tool"
@@ -40,8 +41,12 @@ const AegisPlugin: Plugin = {
 
     const engine = new PolicyEngine(config)
 
-    await ctx.tool.hook("execute.after", createToolGuard(engine, audit))
+    await ctx.tool.hook("execute.after", async (event: unknown) => {
+      const guard = createToolGuard(engine, audit)
+      await guard(event as any)
+    })
     await ctx.session.hook("http.request", createHttpGuard(engine, audit))
+    recordEvidence("plugin", "plugin_loaded")
   },
 }
 

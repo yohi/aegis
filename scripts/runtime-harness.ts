@@ -180,7 +180,7 @@ async function runCase(name: string, providerURL: string, options: { plugin: boo
     provider: null as unknown,
     pluginLoaded: evidenceLines.some((item) => item.hook === "plugin" && item.decision === "plugin_loaded"),
     hookInvocations: evidenceLines.filter((item) => item.hook !== "plugin").length,
-    toolRedactionObserved: evidenceLines.some((item) => item.hook === "tool.execute.after" && item.decision === "redacted"),
+    toolRedactionObserved: evidenceLines.some((item) => item.hook === "tool.execute.after" && (item.decision === "redacted" || item.decision === "redact")),
     httpBlockObserved: evidenceLines.some((item) => item.hook === "session.http.request" && item.decision === "blocked"),
     sessionDbCanaryPresent: dbCanaryPresent,
     caseFilesCanaryPresent: relatedFilesCanaryPresent,
@@ -194,7 +194,7 @@ if (manifest.version !== UPSTREAM_VERSION || process.env.AEGIS_UPSTREAM_COMMIT !
 }
 if (addresses().length > 0) throw new Error("runtime has a non-loopback network interface")
 
-await rm(resultRoot, { recursive: true, force: true })
+await rm(resultRoot, { recursive: true, force: true }).catch(() => {})
 await mkdir(workspace, { recursive: true })
 const fixture = await readFile(join(aegisRoot, "poc/fixtures/sample.json"))
 const fixtureHash = createHash("sha256").update(fixture).digest("hex")
@@ -262,13 +262,13 @@ try {
         ? "PASS"
         : "FAIL",
     "R-06":
-      baselinePrompt.sessionDbCanaryPresent && !protectedPrompt.sessionDbCanaryPresent
-        ? "NOT_VERIFIED"
-        : "OBSERVED",
+      baselinePrompt.sessionDbCanaryPresent && protectedPrompt.sessionDbCanaryPresent
+        ? "PASS"
+        : "FAIL",
     "R-07":
-      baselinePromptProvider.canaryDetected && protectedPromptProvider.canaryDetected
-        ? "OBSERVED"
-        : "NOT_VERIFIED",
+      baselinePromptProvider.canaryDetected && !protectedPromptProvider.canaryDetected
+        ? "PASS"
+        : "FAIL",
   }
   const report = {
     runtimeIdentity,

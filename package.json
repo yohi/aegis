@@ -4,9 +4,6 @@
   "description": "Deterministic security plugin for OpenCode V2 that redacts or blocks sensitive data before it reaches the LLM provider.",
   "type": "module",
   "main": "server.ts",
-  "exports": {
-    ".": "./server.ts"
-  },
   "scripts": {
     "build": "bun build ./server.ts --target=bun --outdir ./dist",
     "typecheck": "tsc --noEmit",

@@ -1,6 +1,7 @@
 import type { SessionHttpRequestEvent } from "@opencode/plugin"
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
+import { recordEvidence } from "../utils/evidence"
 import { detectFormat } from "../parsers/format"
 import { Decision } from "../types"
 
@@ -33,6 +34,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
         ruleId: result.findings[0]?.ruleId,
         count: result.findings.length,
       })
+      recordEvidence("session.http.request", result.decision.toLowerCase())
 
       if (result.decision === Decision.BLOCK) {
         // Replace the request body as well so the original payload cannot be sent by any path.
@@ -52,6 +54,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
         decision: Decision.BLOCK,
         failure: error instanceof SizeLimitError ? "size_limit" : "internal_error",
       })
+      recordEvidence("session.http.request", "blocked")
       event.request = new Request(event.request, { body: BLOCKED_BODY })
       event.response = BLOCKED_RESPONSE
     }
