@@ -225,16 +225,58 @@ async function repositoryEvidence(fetchImpl, token, response, name, inventoryUrl
   return inventory.body.length === 0 ? missing(name) : failed(name, "inventory_not_empty");
 }
 
-// A repository-scoped token cannot prove the absence of a package in the
-// owner's entire namespace. Only a separate Owner assertion of that fact,
-// bound to the exact first-release push, may resolve an ambiguous registry 404.
-// It is evidence from the Owner, not proof derived from the HTTP response.
-function hasOwnerAbsenceEvidence({ owner, repo, event, ref, headSha, approvedVersion, absenceSha }) {
-  return owner === "yohi" && repo === "aegis" &&
-    event === "push" && ref === "refs/heads/master" &&
-    approvedVersion === PACKAGE_VERSION &&
-    typeof headSha === "string" && /^[a-f0-9]{40}$/.test(headSha) &&
-    absenceSha === headSha;
+// A repository-scoped token cannot prove namespace absence. The Owner's
+// assertion is bound to one reviewed PR and its exact merge result, not to
+// an unpredictable future merge SHA or to a mutable branch name.
+const isSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+
+function parseBootstrapApproval(value) {
+  if (typeof value !== "string" || value.length > 512) return null;
+  try {
+    const a = JSON.parse(value);
+    if (!a || typeof a !== "object" || Array.isArray(a) ||
+        Object.keys(a).sort().join(",") !== "base,head,pr,tree" ||
+        !Number.isSafeInteger(a.pr) || a.pr <= 0 ||
+        !isSha(a.base) || !isSha(a.head) || !isSha(a.tree) || a.base === a.head) return null;
+    return a;
+  } catch {
+    return null;
+  }
+}
+
+async function hasOwnerAbsenceEvidence({
+  owner, repo, token, fetchImpl, event, ref, headSha, beforeSha,
+  approvedVersion, approval,
+}) {
+  const a = parseBootstrapApproval(approval);
+  if (owner !== "yohi" || repo !== "aegis" ||
+      event !== "push" || ref !== "refs/heads/master" ||
+      approvedVersion !== PACKAGE_VERSION || !isSha(headSha) ||
+      !a || beforeSha !== a.base || headSha === a.head || headSha === a.base) return false;
+
+  const api = `${GITHUB_API}/repos/${owner}/${repo}`;
+  const get = (path) => readResponse(fetchImpl, api + path, token, "application/vnd.github+json");
+  const [mergeResult, headResult, prResult] = await Promise.all([
+    get(`/git/commits/${headSha}`),
+    get(`/git/commits/${a.head}`),
+    get(`/pulls/${a.pr}`),
+  ]);
+  if ([mergeResult, headResult, prResult].some((r) => r.status !== "present")) return false;
+  const merge = mergeResult.body;
+  const head = headResult.body;
+  const pr = prResult.body;
+  // The first parent and push-before bind the actual base even if the API's
+  // PR base.sha subsequently moves. The second parent binds the reviewed head.
+  // The exact tree prevents conflict resolutions or other content changes.
+  return merge?.sha === headSha &&
+    Array.isArray(merge.parents) && merge.parents.length === 2 &&
+    merge.parents[0]?.sha === a.base && merge.parents[1]?.sha === a.head &&
+    merge.tree?.sha === a.tree &&
+    head?.sha === a.head && head.tree?.sha === a.tree &&
+    pr?.number === a.pr && pr.state === "closed" && pr.merged === true &&
+    pr.merge_commit_sha === headSha &&
+    pr.base?.ref === "master" && pr.base.repo?.full_name === "yohi/aegis" &&
+    pr.head?.repo?.full_name === "yohi/aegis" && pr.head.sha === a.head;
 }
 
 /**
@@ -244,7 +286,7 @@ function hasOwnerAbsenceEvidence({ owner, repo, event, ref, headSha, approvedVer
  */
 export async function inspectReleaseState({
   owner, repo, token, fetchImpl = fetch,
-  event = "", ref = "", headSha = "", approvedVersion = "", absenceSha = "",
+  event = "", ref = "", headSha = "", beforeSha = "", approvedVersion = "", approval = "",
 }) {
   if (
     typeof owner !== "string" ||
@@ -304,7 +346,7 @@ export async function inspectReleaseState({
     // access-filtered package list. Positive Owner evidence applies only to
     // bootstrap, never to a partial or established distribution.
     if (tag.status === "missing" && release.status === "missing" &&
-        hasOwnerAbsenceEvidence({ owner, repo, event, ref, headSha, approvedVersion, absenceSha })) {
+        await hasOwnerAbsenceEvidence({ owner, repo, token, fetchImpl, event, ref, headSha, beforeSha, approvedVersion, approval })) {
       return result("NOT_INITIALIZED", "owner_attested_package_absence", [
         "tag:v0.1.0", "release:v0.1.0", "package:@yohi/aegis@0.1.0",
       ]);
@@ -420,7 +462,8 @@ async function main() {
     ref: process.env.GITHUB_REF ?? "",
     headSha: process.env.GITHUB_SHA ?? "",
     approvedVersion: process.env.APPROVED_VERSION ?? "",
-    absenceSha: process.env.BOOTSTRAP_ABSENCE_SHA ?? "",
+    beforeSha: process.env.PUSH_BEFORE_SHA ?? "",
+    approval: process.env.BOOTSTRAP_APPROVAL ?? "",
   });
   const action = releaseActionFor({
     state: inspection.state,
@@ -433,7 +476,7 @@ async function main() {
     const missingEvidence = JSON.stringify(inspection.missing);
     await appendFile(
       output,
-      `state=${inspection.state}\naction=${action}\nreason=${inspection.reason}\nmissing=${missingEvidence}\n`,
+      `state=${inspection.state}\naction=${action}\nreason=${inspection.reason}\nmissing=${missingEvidence}\nbootstrap_sha=${action === "BOOTSTRAP" ? process.env.GITHUB_SHA : ""}\n`,
       "utf8",
     );
   }
