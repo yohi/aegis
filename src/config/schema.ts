@@ -1,4 +1,5 @@
 import type { Decision } from "../types"
+import { unsafeRegex } from "../utils/regex"
 
 export type SourceType = "database" | "json" | "jsonl" | "csv" | "sql-table" | "shell" | "mcp" | "unknown"
 
@@ -145,38 +146,6 @@ function isSourceType(value: unknown): value is SourceType {
     "unknown",
   ]
   return isString(value) && types.includes(value as SourceType)
-}
-
-export function unsafeRegex(pattern: string | RegExp): boolean {
-  const source = typeof pattern === "string" ? pattern : pattern.source
-  // Reject patterns with nested quantifiers that can backtrack catastrophically.
-  // This is a conservative heuristic: disallow quantifiers immediately inside
-  // groups that are themselves quantified, plus deeply nested quantified groups.
-  const dangerous = /\(\?[:=!]?\)?[^()]*[*+{][^()]*\)[*+{]|\([^()]*\([^()]*[*+{][^()]*\)[^()]*\)[*+{]/
-  if (dangerous.test(source)) return true
-  // Disallow unbounded nested groups like (a+)+.
-  let depth = 0
-  let maxDepth = 0
-  let inCharClass = false
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i]
-    if (inCharClass) {
-      if (ch === "\\" && i + 1 < source.length) i++
-      else if (ch === "]") inCharClass = false
-      continue
-    }
-    if (ch === "[") {
-      inCharClass = true
-      continue
-    }
-    if (ch === "(" && (i === 0 || source[i - 1] !== "\\")) {
-      depth++
-      maxDepth = Math.max(maxDepth, depth)
-    } else if (ch === ")" && (i === 0 || source[i - 1] !== "\\")) {
-      depth--
-    }
-  }
-  return maxDepth > 3
 }
 
 function validateCustomPatterns(
