@@ -12,7 +12,9 @@ Add the plugin directory to your OpenCode configuration:
 }
 ```
 
-Aegis exposes `server.ts` as its OpenCode plugin entrypoint. No additional npm dependencies are required at runtime.
+A local source checkout exposes `server.ts` as its OpenCode plugin entrypoint. No additional npm dependencies are required at runtime.
+
+Distribution is being prepared as `@yohi/aegis` via GitHub Packages. A package version in the repository is not proof of publication. The packaged `./server` entrypoint, registry installation and APM integration must be verified in an isolated OpenCode V2.5.1 host before confidential use. See [Distribution and release](docs/distribution.md).
 
 ## Configuration
 

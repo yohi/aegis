@@ -3,13 +3,13 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "aegis",
+      "name": "@yohi/aegis",
       "devDependencies": {
         "@types/bun": "latest",
         "typescript": "^5.7.0",
       },
       "peerDependencies": {
-        "@opencode/plugin": "^0.5.0",
+        "@opencode/plugin": "2.5.1",
       },
       "optionalPeers": [
         "@opencode/plugin",
