@@ -9,82 +9,148 @@ const BLOCKED_CONTENT = [{ type: "text", text: "[AEGIS BLOCKED: sensitive data r
 const BLOCKED_METADATA = { aegis: "BLOCKED" }
 const BLOCKED_ERROR = { message: "[AEGIS BLOCKED: sensitive data removed]" }
 
+function blockedResult() {
+  return { output: BLOCKED_OUTPUT, content: BLOCKED_CONTENT, metadata: BLOCKED_METADATA }
+}
+
+/**
+ * Replaces every exposed surface of the tool execution with the BLOCK marker.
+ * Used for BLOCK decisions and for any internal failure so sensitive data
+ * cannot leak through an uninspected surface (F-006). Surfaces that resist
+ * in-place assignment (getter-only properties, frozen objects) cause a full
+ * result replacement so no stale value survives.
+ */
+function blockResultSurfaces(event: ToolExecuteAfterEvent): void {
+  if (event.result) {
+    const target = event.result as Record<string, unknown>
+    try {
+      target.output = BLOCKED_OUTPUT
+      target.content = BLOCKED_CONTENT
+      target.metadata = BLOCKED_METADATA
+    } catch {
+      event.result = blockedResult()
+    }
+  }
+  if (event.error) {
+    try {
+      event.error = { ...event.error, ...BLOCKED_ERROR, details: undefined }
+    } catch {
+      // If even spreading the error fails, nothing readable remains to leak.
+    }
+  }
+}
+
+type SurfaceOutcome = { readonly kind: "allow" } | { readonly kind: "redact"; value: unknown } | { readonly kind: "block" }
+
+/**
+ * Evaluates one structured surface via the policy engine. Reading the surface
+ * and inspecting its value both happen inside the guarded try: any exception
+ * thrown while reading (throwing getters) or inspecting (serialization issues,
+ * circular references, scanner/parser crashes) fails closed as BLOCK (F-006).
+ */
+function inspectSurface<T>(engine: PolicyEngine, read: () => T, sourceId: string): SurfaceOutcome {
+  try {
+    const value = read()
+    if (value === undefined) return { kind: "allow" }
+    const result = engine.evaluateValue(value, { boundary: "tool", sourceId })
+    if (result.decision === Decision.BLOCK) return { kind: "block" }
+    if (result.decision === Decision.REDACT) return { kind: "redact", value: result.value }
+    return { kind: "allow" }
+  } catch {
+    return { kind: "block" }
+  }
+}
+
 export function createToolGuard(engine: PolicyEngine, audit: Audit) {
   return function toolGuard(event: ToolExecuteAfterEvent): void {
     const sourceId = event.tool
     const boundary = "tool"
 
-    if (event.status === "error") {
-      const message = event.error?.message ?? ""
-      const result = engine.evaluate(message, { boundary, format: "text", sourceId })
+    try {
+      if (event.status === "error") {
+        // Error surfaces carry secrets just like results (F-006): message and
+        // details are both inspected; BLOCK replaces the whole payload.
+        const messageOutcome = inspectSurface(engine, () => event.error?.message, sourceId)
+        const detailsOutcome = inspectSurface(engine, () => event.error?.details, sourceId)
+        const blocked = messageOutcome.kind === "block" || detailsOutcome.kind === "block"
+
+        audit.record({
+          boundary,
+          sourceId,
+          decision: blocked ? Decision.BLOCK : Decision.REDACT,
+          category: "secret",
+          ruleId: "tool-guard-error",
+          count: 1,
+        })
+        recordEvidence("tool.execute.after.error", blocked ? "block" : "redact")
+
+        if (blocked) {
+          blockResultSurfaces(event)
+          return
+        }
+        if (messageOutcome.kind === "redact" && typeof messageOutcome.value === "string") {
+          event.error = { ...event.error, message: messageOutcome.value }
+        }
+        if (detailsOutcome.kind === "redact") {
+          event.error = { ...event.error, details: detailsOutcome.value }
+        }
+        return
+      }
+
+      if (!event.result) return
+
+      const outcomes = {
+        output: inspectSurface(engine, () => event.result!.output, sourceId),
+        content: inspectSurface(engine, () => event.result!.content, sourceId),
+        metadata: inspectSurface(engine, () => event.result!.metadata, sourceId),
+      }
+
+      const blocked =
+        outcomes.output.kind === "block" ||
+        outcomes.content.kind === "block" ||
+        outcomes.metadata.kind === "block"
+      const redacted = Object.values(outcomes).some((o) => o.kind === "redact")
+
       audit.record({
         boundary,
         sourceId,
-        decision: result.decision,
-        category: result.findings[0]?.category,
-        ruleId: result.findings[0]?.ruleId,
-        count: result.findings.length,
+        decision: blocked ? Decision.BLOCK : redacted ? Decision.REDACT : Decision.ALLOW,
+        category: "secret",
+        ruleId: "tool-guard",
+        count: blocked || redacted ? 1 : 0,
       })
-      if (result.decision !== Decision.ALLOW) {
-        event.error = {
-          ...event.error,
-          ...BLOCKED_ERROR,
-          message: typeof result.value === "string" ? result.value : BLOCKED_ERROR.message,
-          details: undefined,
-        }
+      recordEvidence("tool.execute.after", (blocked ? "block" : redacted ? "redact" : "allow") as string)
+
+      if (blocked) {
+        blockResultSurfaces(event)
+        return
       }
-      return
-    }
-
-    if (!event.result) return
-
-    const surfaces = {
-      output: event.result.output,
-      content: event.result.content,
-      metadata: event.result.metadata,
-    } as const
-
-    let overallDecision: Decision = Decision.ALLOW
-    const redacted: { output?: unknown; content?: unknown; metadata?: unknown } = {}
-
-    for (const [name, value] of Object.entries(surfaces)) {
-      if (value === undefined) continue
-      const payload = JSON.stringify(value)
-      const result = engine.evaluate(payload, { boundary, format: "json", sourceId })
-      recordEvidence(`tool.execute.after.${name}`, result.decision.toLowerCase())
-      if (result.decision === Decision.BLOCK) {
-        overallDecision = Decision.BLOCK
-      } else if (result.decision === Decision.REDACT && overallDecision !== Decision.BLOCK) {
-        overallDecision = Decision.REDACT
+      if (redacted) {
+        const target = event.result as Record<string, unknown>
         try {
-          redacted[name as keyof typeof redacted] = JSON.parse(result.value as string)
+          if (outcomes.output.kind === "redact") target.output = outcomes.output.value
+          if (outcomes.content.kind === "redact") target.content = outcomes.content.value
+          if (outcomes.metadata.kind === "redact") target.metadata = outcomes.metadata.value
         } catch {
-          redacted[name as keyof typeof redacted] = BLOCKED_OUTPUT
+          event.result = blockedResult()
         }
       }
-    }
-
-    audit.record({
-      boundary,
-      sourceId,
-      decision: overallDecision,
-      category: "secret",
-      ruleId: "tool-guard",
-      count: overallDecision === Decision.ALLOW ? 0 : 1,
-    })
-    recordEvidence("tool.execute.after", overallDecision.toLowerCase())
-
-    if (overallDecision === Decision.BLOCK) {
-      event.result.output = BLOCKED_OUTPUT
-      event.result.content = BLOCKED_CONTENT
-      event.result.metadata = BLOCKED_METADATA
-      return
-    }
-
-    if (overallDecision === Decision.REDACT) {
-      if (redacted.output !== undefined) event.result.output = redacted.output
-      if (redacted.content !== undefined) event.result.content = redacted.content
-      if (redacted.metadata !== undefined) event.result.metadata = redacted.metadata
+    } catch {
+      // Absolute fail-closed: an unexpected exception in the guard itself must
+      // never leave the original surfaces intact (F-006).
+      try {
+        blockResultSurfaces(event)
+        audit.record({
+          boundary,
+          sourceId,
+          decision: Decision.BLOCK,
+          category: "internal",
+          ruleId: "guard-internal-error",
+          count: 1,
+        })
+      } catch {
+        // The surfaces were already replaced unless event access itself failed.
+      }
     }
   }
 }

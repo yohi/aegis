@@ -6,12 +6,41 @@ import { detectFormat } from "../parsers/format"
 import { Decision } from "../types"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
-const BLOCKED_RESPONSE = Response.json(
-  { error: { message: "Request blocked by Aegis inspection", type: "aegis_blocked" } },
-  { status: 400 },
-)
 
 class SizeLimitError extends Error {}
+
+/**
+ * Builds a fresh Response per event (F-005): a shared Response instance would
+ * have its body consumed by the first blocked request and fail afterwards.
+ */
+function makeBlockedResponse(): Response {
+  return Response.json(
+    { error: { message: "Request blocked by Aegis inspection", type: "aegis_blocked" } },
+    { status: 400 },
+  )
+}
+
+/**
+ * Rebuilds the outgoing request around a (possibly replaced) body while
+ * preserving method, URL, headers and the abort signal (F-005).
+ *
+ * The body stream of the original request is always fully consumed here, so
+ * the event always carries a request whose body can still be read exactly
+ * once downstream. Content-Length is recomputed from the actual body bytes
+ * so the declared length stays consistent.
+ */
+function rebuildRequest(original: Request, body: string): Request {
+  const headers = new Headers(original.headers)
+  headers.delete("content-length")
+  const byteLength = new TextEncoder().encode(body).byteLength
+  headers.set("content-length", String(byteLength))
+  return new Request(original.url, {
+    method: original.method,
+    headers,
+    body,
+    signal: original.signal,
+  })
+}
 
 export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
   return async function httpGuard(event: SessionHttpRequestEvent): Promise<void> {
@@ -19,10 +48,15 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
     const boundary = "http"
     const maxBytes = 256 * 1024
 
+    let original: Request = event.request
+
     try {
-      const body = await readBodyWithLimit(event.request, maxBytes)
-      if (body.length === 0) return
-      const contentType = event.request.headers.get("content-type") ?? ""
+      const body = await readBodyWithLimit(original, maxBytes)
+      if (body.length === 0) {
+        // Nothing to inspect; the original request is left untouched.
+        return
+      }
+      const contentType = original.headers.get("content-type") ?? ""
       const format = formatFromContentType(contentType) ?? detectFormat(body)
       const result = engine.evaluate(body, { boundary, format, sourceId })
 
@@ -37,16 +71,18 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
       recordEvidence("session.http.request", result.decision.toLowerCase())
 
       if (result.decision === Decision.BLOCK) {
-        // Replace the request body as well so the original payload cannot be sent by any path.
-        event.request = new Request(event.request, { body: BLOCKED_BODY })
-        event.response = BLOCKED_RESPONSE
+        // Replace the request body as well so the original payload cannot be
+        // sent by any path.
+        event.request = rebuildRequest(original, BLOCKED_BODY)
+        event.response = makeBlockedResponse()
         return
       }
 
-      if (result.decision === Decision.REDACT) {
-        event.request = new Request(event.request, { body: result.value as string })
-        return
-      }
+      // ALLOW and REDACT both hand downstream a fresh request with a readable
+      // body (REDACT carries the redacted one; ALLOW carries the original
+      // bytes unchanged).
+      const bodyOut = result.decision === Decision.REDACT ? (result.value as string) : body
+      event.request = rebuildRequest(original, bodyOut)
     } catch (error) {
       audit.record({
         boundary,
@@ -55,8 +91,13 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
         failure: error instanceof SizeLimitError ? "size_limit" : "internal_error",
       })
       recordEvidence("session.http.request", "blocked")
-      event.request = new Request(event.request, { body: BLOCKED_BODY })
-      event.response = BLOCKED_RESPONSE
+      try {
+        event.request = rebuildRequest(original, BLOCKED_BODY)
+      } catch {
+        // Original request may be unreadable; the blocked response below is
+        // the authoritative outcome.
+      }
+      event.response = makeBlockedResponse()
     }
   }
 }
