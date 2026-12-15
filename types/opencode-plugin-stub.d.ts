@@ -3,28 +3,19 @@
 // used only for local type checking and unit tests.
 
 declare module "@opencode/plugin" {
-  export interface ToolExecuteAfterCompleted {
-    status: "completed"
-    tool: string
-    result: {
+  export interface ToolExecuteAfterEvent {
+    readonly status: "completed" | "error"
+    readonly tool: string
+    result?: {
       output?: unknown
       content?: unknown
       metadata?: unknown
     }
-  }
-
-  export interface ToolExecuteAfterError {
-    status: "error"
-    tool: string
-    error: {
+    error?: {
       message?: string
       details?: unknown
     }
   }
-
-  export type ToolExecuteAfterEvent =
-    | ToolExecuteAfterCompleted
-    | ToolExecuteAfterError
 
   export interface SessionHttpRequestEvent {
     readonly sessionID: string
