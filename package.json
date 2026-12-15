@@ -1,0 +1,28 @@
+{
+  "name": "aegis",
+  "version": "0.1.0",
+  "description": "Deterministic security plugin for OpenCode V2 that redacts or blocks sensitive data before it reaches the LLM provider.",
+  "type": "module",
+  "main": "server.ts",
+  "scripts": {
+    "build": "bun build ./server.ts --target=bun --outdir ./dist",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test tests",
+    "verify:fixtures": "bun poc/verify-fixtures.ts",
+    "verify:runtime": "bun scripts/runtime-harness.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.7.0"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^0.5.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    }
+  },
+  "license": "MIT",
+  "private": true
+}

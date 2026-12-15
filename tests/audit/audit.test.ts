@@ -1,0 +1,50 @@
+import { describe, expect, test } from "bun:test"
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createAudit } from "../../src/audit/audit"
+
+describe("privacy-preserving audit", () => {
+  test("does nothing when disabled", () => {
+    const audit = createAudit({ enabled: false })
+    expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).not.toThrow()
+  })
+
+  test("writes JSONL with no canary value", async () => {
+    const root = await mkdtemp(join(tmpdir(), "aegis-audit-"))
+    const path = join(root, "audit.jsonl")
+    try {
+      const audit = createAudit({ enabled: true, path })
+      audit.record({ boundary: "http", decision: "REDACT", ruleId: "jwt", category: "secret", count: 1 })
+      const lines = (await readFile(path, "utf8")).trim().split("\n")
+      expect(lines.length).toBe(1)
+      const entry = JSON.parse(lines[0]!)
+      expect(entry.boundary).toBe("http")
+      expect(entry.decision).toBe("REDACT")
+      expect(entry.ruleId).toBe("jwt")
+      expect(entry.timestamp).toBeDefined()
+      expect(lines[0]).not.toContain("AEGIS_FAKE_KEY_123456789")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("sets file permissions to owner read/write only on Unix", async () => {
+    const root = await mkdtemp(join(tmpdir(), "aegis-audit-"))
+    const path = join(root, "audit.jsonl")
+    try {
+      const audit = createAudit({ enabled: true, path })
+      audit.record({ boundary: "tool", decision: "ALLOW" })
+      const info = await stat(path)
+      const mode = info.mode & 0o777
+      expect(mode & 0o077).toBe(0)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("write failure is swallowed", async () => {
+    const audit = createAudit({ enabled: true, path: "/nonexistent-dir/audit.jsonl" })
+    expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).not.toThrow()
+  })
+})

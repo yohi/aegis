@@ -1,0 +1,81 @@
+import { describe, expect, test } from "bun:test"
+import { createHttpGuard } from "../../src/hooks/http"
+import { PolicyEngine } from "../../src/policies/engine"
+import { defaultConfig } from "../../src/config/schema"
+import type { SessionHttpRequestEvent } from "@opencode/plugin"
+
+function fakeAudit() {
+  const entries: Record<string, unknown>[] = []
+  return {
+    record: (entry: Record<string, unknown>) => entries.push(entry),
+    entries: () => entries,
+  }
+}
+
+function makeRequest(body: string, opts: { contentType?: string; auth?: string } = {}): SessionHttpRequestEvent {
+  const headers: Record<string, string> = { "content-type": opts.contentType ?? "application/json" }
+  if (opts.auth) headers["authorization"] = opts.auth
+  return {
+    sessionID: "sess-1",
+    agent: "agent-1",
+    model: "aegis-mock-model",
+    kind: "primary",
+    request: new Request("http://127.0.0.1/v1/responses", {
+      method: "POST",
+      headers,
+      body,
+    }),
+  }
+}
+
+describe("http egress guard", () => {
+  const config = defaultConfig()
+  const engine = new PolicyEngine(config)
+
+  test("redacts secret in JSON body", async () => {
+    const audit = fakeAudit()
+    const guard = createHttpGuard(engine, audit)
+    const event = makeRequest(JSON.stringify({ messages: [{ role: "user", content: "password=AEGIS_FAKE_PASSWORD_123456" }] }))
+    await guard(event)
+    expect(event.response).toBeUndefined()
+    const body = await event.request.clone().text()
+    expect(body).not.toContain("AEGIS_FAKE_PASSWORD_123456")
+  })
+
+  test("blocks oversized body and does not send original", async () => {
+    const audit = fakeAudit()
+    const guard = createHttpGuard(engine, audit)
+    const bigBody = "x".repeat(300 * 1024)
+    const event = makeRequest(bigBody)
+    await guard(event)
+    expect(event.response?.status).toBe(400)
+    const body = await event.request.clone().text()
+    expect(body).toBe("[AEGIS BLOCKED: inspection failed]")
+  })
+
+  test("does not mask Authorization header value", async () => {
+    const audit = fakeAudit()
+    const guard = createHttpGuard(engine, audit)
+    const event = makeRequest(JSON.stringify({ ok: true }), { auth: "Bearer AEGIS_DUMMY_NOT_A_CREDENTIAL" })
+    await guard(event)
+    expect(event.request.headers.get("authorization")).toBe("Bearer AEGIS_DUMMY_NOT_A_CREDENTIAL")
+  })
+
+  test("handles empty body cleanly", async () => {
+    const audit = fakeAudit()
+    const guard = createHttpGuard(engine, audit)
+    const event = makeRequest("")
+    await guard(event)
+    expect(event.response).toBeUndefined()
+    expect(await event.request.clone().text()).toBe("")
+  })
+
+  test("redacts non-JSON text body", async () => {
+    const audit = fakeAudit()
+    const guard = createHttpGuard(engine, audit)
+    const event = makeRequest("password=AEGIS_FAKE_PASSWORD_123456", { contentType: "text/plain" })
+    await guard(event)
+    const body = await event.request.clone().text()
+    expect(body).not.toContain("AEGIS_FAKE_PASSWORD_123456")
+  })
+})

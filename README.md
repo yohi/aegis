@@ -1,0 +1,90 @@
+# Aegis
+
+Aegis is an OpenCode V2.5.1 Native Plugin that deterministically redacts or blocks sensitive data before it reaches the LLM provider. It is designed to protect Tool Results and HTTP egress payloads without relying on LLM instruction-following.
+
+## Installation
+
+Add the plugin directory to your OpenCode configuration:
+
+```jsonc
+{
+  "plugins": ["/path/to/aegis"]
+}
+```
+
+Aegis exposes `server.ts` as its OpenCode plugin entrypoint. No additional npm dependencies are required at runtime.
+
+## Configuration
+
+Create an `aegis.json` file and point `AEGIS_CONFIG_PATH` to it, or pass `config` through OpenCode plugin options:
+
+```jsonc
+{
+  "enabled": true,
+  "toolResult": { "enabled": true },
+  "http": { "enabled": true },
+  "limits": {
+    "maxBytes": 262144,
+    "maxDepth": 64,
+    "maxDurationMs": 5000
+  },
+  "failure": { "defaultDecision": "BLOCK" },
+  "audit": {
+    "enabled": true,
+    "path": "/tmp/aegis-audit.jsonl"
+  },
+  "sensitiveSources": {
+    "production_db": {
+      "type": "database",
+      "allowlist": ["id", "status"]
+    }
+  }
+}
+```
+
+All example values above are synthetic and should be replaced with your own source identifiers and allowlists.
+
+## Protected Boundaries
+
+- **Tool Result Protection**: `tool.execute.after` inspects `output`,
+  `content`, `metadata`, and `error` (`error.message`/`error.details`
+  included). A BLOCK decision or any internal failure replaces every exposed
+  surface.
+- **HTTP Egress Protection**: `session.http.request` inspects the request body
+  before it is sent to the provider. Method, URL, headers, and the abort
+  signal are preserved; the delivered request always carries a readable body
+  with a consistent `Content-Length`.
+- **Structured Data**: JSON, JSONL, CSV, SQL result tables, plain text, shell
+  output, and MCP structured results are handled semantically, including the
+  same formats nested inside string values. Ambiguous CSV/table layouts
+  (quote/row inconsistencies) fail closed.
+- **Secret Detection**: Field names, paths, column names, and credential
+  patterns including passwords, tokens, API keys, AWS keys, GitHub tokens, and
+  JWTs. Configured `fieldRules`, `pathRules`, `columnRules`, and
+  `customPatterns` participate with a deterministic precedence
+  (BLOCK > REDACT > ALLOW); custom patterns are compiled with ReDoS safety
+  checks.
+
+## Unverified / Out-of-Scope Boundaries
+
+The following are **not** guaranteed by this MVP:
+
+- WebSocket frame send/receive (`experimental.ws.send` is registered as best-effort only).
+- Background Shell output files.
+- Session DB / TUI persistence that happens before the Tool Result hook runs.
+- Retry / fallback identification.
+- Provider-bound image or attachment payloads.
+- Protection when the plugin is not loaded or OpenCode itself is modified.
+- Obfuscated, split, or unknown credential forms.
+
+## Safety Notes
+
+- Aegis uses only deterministic detection; no LLM is used for policy decisions.
+- No Gitleaks, Presidio, or external resident service is required.
+- Audit logs never contain secret values, original payloads, or Authorization headers.
+- Use synthetic fixtures for testing; never use real credentials in verification.
+
+## Documentation
+
+- [Configuration Reference](docs/configuration.md)
+- [Known Limitations](docs/known-limitations.md)

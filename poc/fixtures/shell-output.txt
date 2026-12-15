@@ -1,0 +1,2 @@
+stdout: command completed
+password=AEGIS_FAKE_PASSWORD_123456

@@ -1,0 +1,9 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"secret\":\"AEGIS_FAKE_SECRET_123456\"}"
+    }
+  ],
+  "isError": false
+}
