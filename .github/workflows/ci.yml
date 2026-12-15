@@ -25,14 +25,13 @@ jobs:
     if: >-
       ${{ (github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (vars.AEGIS_RELEASE_ENABLED == 'true' && github.ref == 'refs/heads/master' &&
+      (github.ref == 'refs/heads/master' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       packages: read
-      pull-requests: read
     outputs:
       state: ${{ steps.inspect.outputs.state }}
       action: ${{ steps.inspect.outputs.action }}
@@ -49,15 +48,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
-          BOOTSTRAP_APPROVAL: ${{ github.event_name == 'push' && vars.AEGIS_BOOTSTRAP_APPROVAL || '' }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: node scripts/release-state.mjs
 
   bootstrap:
     needs: [build-and-test, release-state]
     if: >-
-      ${{ vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      ${{ vars.AEGIS_RELEASE_PAUSED != 'true' &&
       github.event_name == 'push' && github.ref == 'refs/heads/master' &&
       needs.build-and-test.result == 'success' &&
       needs.release-state.result == 'success' &&
@@ -82,7 +79,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
           RELEASE_ACTION: ${{ needs.release-state.outputs.action }}
           VERIFIED_BOOTSTRAP_SHA: ${{ needs.release-state.outputs.bootstrap_sha }}
         run: |
@@ -93,10 +89,6 @@ jobs:
           fi
           if [[ "$RELEASE_ACTION" != 'BOOTSTRAP' ]]; then
             echo 'Bootstrap refused: release state is not safely classified.'
-            exit 0
-          fi
-          if [[ "$APPROVED_VERSION" != "0.1.0" ]]; then
-            echo 'First release not authorized; no tag or release created.'
             exit 0
           fi
           [[ -n "$VERIFIED_BOOTSTRAP_SHA" && "$VERIFIED_BOOTSTRAP_SHA" == "$GITHUB_SHA" ]]
@@ -112,7 +104,7 @@ jobs:
   release:
     needs: [build-and-test, bootstrap, release-state]
     if: >-
-      ${{ !cancelled() && vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      ${{ !cancelled() && vars.AEGIS_RELEASE_PAUSED != 'true' &&
       github.ref == 'refs/heads/master' &&
       needs.release-state.result == 'success' &&
       needs.release-state.outputs.action == 'RELEASE' &&
@@ -130,7 +122,7 @@ jobs:
   publish:
     needs: [build-and-test, bootstrap, release]
     if: >-
-      ${{ !cancelled() && vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      ${{ !cancelled() && vars.AEGIS_RELEASE_PAUSED != 'true' &&
       github.event_name == 'push' && github.ref == 'refs/heads/master' &&
       needs.build-and-test.result == 'success' &&
       (needs.bootstrap.outputs.created == 'true' || needs.release.outputs.release_created == 'true') }}
@@ -146,7 +138,7 @@ jobs:
   assets:
     needs: [build-and-test, bootstrap, release]
     if: >-
-      ${{ !cancelled() && vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      ${{ !cancelled() && vars.AEGIS_RELEASE_PAUSED != 'true' &&
       github.event_name == 'push' && github.ref == 'refs/heads/master' &&
       needs.build-and-test.result == 'success' &&
       (needs.bootstrap.outputs.created == 'true' || needs.release.outputs.release_created == 'true') }}

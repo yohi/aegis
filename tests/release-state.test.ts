@@ -9,9 +9,9 @@ const classify = (evidence: unknown) =>
     ? releaseState.classifyReleaseState(evidence)
     : undefined
 
-const actionFor = (state: string, event: string, approvedVersion = "") =>
+const actionFor = (state: string, event: string) =>
   typeof releaseState.releaseActionFor === "function"
-    ? releaseState.releaseActionFor({ state, event, approvedVersion })
+    ? releaseState.releaseActionFor({ state, event })
     : undefined
 const inspect = (input: unknown) =>
   typeof releaseState.inspectReleaseState === "function"
@@ -96,19 +96,14 @@ function responseForInspector(url: string) {
   return new Response(null, { status: 404 })
 }
 
-test("T-01: uninitialized release without explicit approval is rejected", () => {
-  const evidence = {
-    tag: { status: "missing" },
-    release: { status: "missing" },
-    package: { status: "missing" },
-  }
-  expect(classify(evidence)?.state).toBe("NOT_INITIALIZED")
-  expect(actionFor("NOT_INITIALIZED", "push")).toBe("NONE")
+test("T-01: unknown evidence never authorizes a bootstrap", () => {
+  expect(actionFor("UNKNOWN", "push")).toBe("NONE")
 })
 
-test("T-02: uninitialized release bootstraps only with the approved version", () => {
-  expect(actionFor("NOT_INITIALIZED", "push", "0.1.0")).toBe("BOOTSTRAP")
-  expect(actionFor("NOT_INITIALIZED", "push", "0.2.0")).toBe("NONE")
+test("T-02: verified initial absence authorizes bootstrap only on a push", () => {
+  expect(actionFor("NOT_INITIALIZED", "push")).toBe("BOOTSTRAP")
+  expect(actionFor("NOT_INITIALIZED", "pull_request")).toBe("NONE")
+  expect(actionFor("NOT_INITIALIZED", "workflow_dispatch")).toBe("NONE")
 })
 
 test("T-03: a tag without the published release is partial", () => {
@@ -209,7 +204,7 @@ test("T-10: an unpublished or prerelease GitHub Release is partial", () => {
 })
 
 test("T-11: manual dispatch cannot mutate release state before initialization", () => {
-  expect(actionFor("NOT_INITIALIZED", "workflow_dispatch", "0.1.0")).toBe("NONE")
+  expect(actionFor("NOT_INITIALIZED", "workflow_dispatch")).toBe("NONE")
   expect(actionFor("PARTIAL", "workflow_dispatch")).toBe("NONE")
   expect(actionFor("UNKNOWN", "workflow_dispatch")).toBe("NONE")
   expect(actionFor("INITIALIZED", "workflow_dispatch")).toBe("RELEASE")
@@ -286,33 +281,15 @@ test("T-09: a package endpoint returning a different package is not treated as a
   expect(outcome?.state).toBe("UNKNOWN")
 })
 
-const approvedBase = "a".repeat(40)
-const approvedHead = "b".repeat(40)
-const approvedTree = "c".repeat(40)
-const mergeSha = "d".repeat(40)
-const approvedPr = { pr: 42, base: approvedBase, head: approvedHead, tree: approvedTree }
+const approvedBase = "afbd48b94fe23f2bc23411712d2152dd7c247806"
 const firstPush = {
   owner: "yohi",
   repo: "aegis",
   token: "mock-read-token",
   event: "push",
   ref: "refs/heads/master",
-  headSha: mergeSha,
+  headSha: "d".repeat(40),
   beforeSha: approvedBase,
-  approvedVersion: "0.1.0",
-  approval: JSON.stringify(approvedPr),
-}
-
-const json = (value: unknown) => new Response(JSON.stringify(value))
-const mergedCommit = {
-  sha: mergeSha, tree: { sha: approvedTree },
-  parents: [{ sha: approvedBase }, { sha: approvedHead }],
-}
-const reviewedCommit = { sha: approvedHead, tree: { sha: approvedTree } }
-const mergedPr = {
-  number: 42, state: "closed", merged: true, merge_commit_sha: mergeSha,
-  base: { ref: "master", repo: { full_name: "yohi/aegis" } },
-  head: { sha: approvedHead, repo: { full_name: "yohi/aegis" } },
 }
 
 function emptyRepository404(input: string | URL | Request) {
@@ -320,34 +297,30 @@ function emptyRepository404(input: string | URL | Request) {
   if (url.endsWith("/tags?per_page=1") || url.endsWith("/releases?per_page=1")) {
     return new Response("[]")
   }
-  if (url.endsWith("/git/commits/" + mergeSha)) return json(mergedCommit)
-  if (url.endsWith("/git/commits/" + approvedHead)) return json(reviewedCommit)
-  if (url.endsWith("/pulls/42")) return json(mergedPr)
   return new Response(null, { status: 404 })
 }
 
 test("registry 404 and empty repository inventories do not prove package absence", async () => {
-  const outcome = await inspect({ ...firstPush, approval: "", fetchImpl: async (input: string | URL | Request) => emptyRepository404(input) })
+  const outcome = await inspect({ ...firstPush, beforeSha: "", fetchImpl: async (input: string | URL | Request) => emptyRepository404(input) })
   expect(outcome?.state).toBe("UNKNOWN")
-  expect(actionFor(outcome?.state, "push", "0.1.0")).toBe("NONE")
+  expect(actionFor(outcome?.state, "push")).toBe("NONE")
 })
 
-test("Owner absence evidence is specific to the approved PR merge on master", async () => {
+test("Owner absence evidence is valid only on the first approved master push", async () => {
   const fetchImpl = async (input: string | URL | Request) => emptyRepository404(input)
   const outcome = await inspect({ ...firstPush, fetchImpl })
   expect(outcome?.state).toBe("NOT_INITIALIZED")
   expect(outcome?.reason).toBe("owner_attested_package_absence")
-  expect(actionFor(outcome?.state, "push", "0.1.0")).toBe("BOOTSTRAP")
+  expect(actionFor(outcome?.state, "push")).toBe("BOOTSTRAP")
   for (const mismatch of [
-    { approval: "not-json" }, { approval: "" }, { headSha: "" }, { approvedVersion: "" },
+    { beforeSha: "" }, { beforeSha: "e".repeat(40) }, { beforeSha: firstPush.headSha },
+    { headSha: "" }, { headSha: "0".repeat(40) }, { headSha: approvedBase },
     { event: "workflow_dispatch" }, { event: "pull_request" }, { ref: "refs/heads/other" },
-    { repo: "other" }, { beforeSha: approvedHead }, { headSha: approvedHead },
-    { approval: JSON.stringify({ ...approvedPr, pr: 43 }) },
-    { approval: JSON.stringify({ ...approvedPr, head: "e".repeat(40) }) },
-    { approval: JSON.stringify({ ...approvedPr, tree: "e".repeat(40) }) },
-    { approval: JSON.stringify({ ...approvedPr, base: "e".repeat(40) }) },
+    { owner: "other" }, { repo: "other" },
   ]) {
-    expect((await inspect({ ...firstPush, ...mismatch, fetchImpl }))?.state).toBe("UNKNOWN")
+    const rejected = await inspect({ ...firstPush, ...mismatch, fetchImpl })
+    expect(rejected?.state).toBe("UNKNOWN")
+    expect(actionFor(rejected?.state, "push")).toBe("NONE")
   }
 })
 
@@ -386,7 +359,7 @@ test("Owner absence evidence cannot override an existing tag, release or package
         String(input).endsWith(existing) ? responseForInspector(String(input)) : emptyRepository404(input),
     })
     expect(["PARTIAL", "UNKNOWN"]).toContain(outcome?.state)
-    expect(actionFor(outcome?.state, "push", "0.1.0")).toBe("NONE")
+    expect(actionFor(outcome?.state, "push")).toBe("NONE")
   }
   const otherVersion = await inspect({
     ...firstPush,
@@ -409,94 +382,13 @@ test("a 404 for previously identified asset or tarball is ambiguous", async () =
   }
 })
 
-test("bootstrap refuses squash, rebase, unexpected parents and altered merge trees", async () => {
-  for (const commit of [
-    { ...mergedCommit, parents: [{ sha: approvedBase }] },
-    { ...mergedCommit, parents: [{ sha: approvedHead }, { sha: approvedBase }] },
-    { ...mergedCommit, parents: [{ sha: approvedBase }, { sha: "e".repeat(40) }] },
-    { ...mergedCommit, parents: [...mergedCommit.parents, { sha: "e".repeat(40) }] },
-    { ...mergedCommit, tree: { sha: "e".repeat(40) } },
-    { ...mergedCommit, sha: "e".repeat(40) },
-  ]) {
-    const outcome = await inspect({
-      ...firstPush,
-      fetchImpl: async (input: string | URL | Request) =>
-        String(input).endsWith("/git/commits/" + mergeSha) ? json(commit) : emptyRepository404(input),
-    })
-    expect(outcome?.state).toBe("UNKNOWN")
-    expect(actionFor(outcome?.state, "push", "0.1.0")).toBe("NONE")
-  }
-})
-
-test("bootstrap refuses an unmerged, different or foreign pull request", async () => {
-  for (const pr of [
-    { ...mergedPr, merged: false },
-    { ...mergedPr, state: "open" },
-    { ...mergedPr, number: 43 },
-    { ...mergedPr, merge_commit_sha: "e".repeat(40) },
-    { ...mergedPr, base: { ...mergedPr.base, ref: "other" } },
-    { ...mergedPr, base: { ...mergedPr.base, repo: { full_name: "other/aegis" } } },
-    { ...mergedPr, head: { ...mergedPr.head, sha: "e".repeat(40) } },
-    { ...mergedPr, head: { ...mergedPr.head, repo: { full_name: "other/aegis" } } },
-  ]) {
-    const outcome = await inspect({
-      ...firstPush,
-      fetchImpl: async (input: string | URL | Request) =>
-        String(input).endsWith("/pulls/42") ? json(pr) : emptyRepository404(input),
-    })
-    expect(outcome?.state).toBe("UNKNOWN")
-  }
-})
-
-test("bootstrap refuses inconsistent reviewed-head tree or inaccessible merge evidence", async () => {
-  for (const url of ["/git/commits/" + mergeSha, "/git/commits/" + approvedHead, "/pulls/42"]) {
-    for (const response of [() => new Response(null, { status: 403 }), () => new Response(null, { status: 404 }), () => json({})]) {
-      const outcome = await inspect({
-        ...firstPush,
-        fetchImpl: async (input: string | URL | Request) =>
-          String(input).endsWith(url) ? response() : emptyRepository404(input),
-      })
-      expect(outcome?.state).toBe("UNKNOWN")
-    }
-  }
-  expect((await inspect({
-    ...firstPush,
-    fetchImpl: async (input: string | URL | Request) =>
-      String(input).endsWith("/git/commits/" + approvedHead)
-        ? json({ ...reviewedCommit, tree: { sha: "e".repeat(40) } })
-        : emptyRepository404(input),
-  }))?.state).toBe("UNKNOWN")
-})
-
-test("an initialized distribution does not require bootstrap PR approval", async () => {
+test("an initialized distribution does not require initial-push evidence", async () => {
   for (const event of ["push", "workflow_dispatch"]) {
     const outcome = await inspect({
-      ...firstPush, event, approval: "",
+      ...firstPush, event, beforeSha: "",
       fetchImpl: async (input: string | URL | Request) => responseForInspector(String(input)),
     })
     expect(outcome?.state).toBe("INITIALIZED")
     expect(actionFor(outcome?.state, event)).toBe("RELEASE")
-  }
-})
-
-test("bootstrap approval accepts exactly the four own keys in any order", async () => {
-  const fetchImpl = async (input: string | URL | Request) => emptyRepository404(input)
-  const reordered = { tree: approvedTree, head: approvedHead, pr: 42, base: approvedBase }
-  const accepted = await inspect({ ...firstPush, approval: JSON.stringify(reordered), fetchImpl })
-  expect(accepted?.state).toBe("NOT_INITIALIZED")
-  expect(actionFor(accepted?.state, "push", "0.1.0")).toBe("BOOTSTRAP")
-
-  for (const invalid of [
-    { pr: 42, head: approvedHead, tree: approvedTree },
-    { ...approvedPr, extra: true },
-    { pr: 42, base: approvedBase, head: approvedHead, other: approvedTree },
-    { pr: 42, base: approvedBase, head: approvedHead, "tree,extra": approvedTree },
-    JSON.parse('{"pr":42,"base":"' + approvedBase + '","head":"' + approvedHead + '","__proto__":{"tree":"' + approvedTree + '"}}'),
-    [42, approvedBase, approvedHead, approvedTree],
-    null,
-  ]) {
-    const rejected = await inspect({ ...firstPush, approval: JSON.stringify(invalid), fetchImpl })
-    expect(rejected?.state).toBe("UNKNOWN")
-    expect(actionFor(rejected?.state, "push", "0.1.0")).toBe("NONE")
   }
 })
