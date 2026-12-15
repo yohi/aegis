@@ -43,7 +43,7 @@ export function unsafeRegex(pattern: string | RegExp): boolean {
 
 export function compilePattern(pattern: string): RegExp | undefined {
   try {
-    const re = new RegExp(pattern)
+    const re = new RegExp(pattern, "gi")
     return unsafeRegex(re) ? undefined : re
   } catch {
     return undefined
