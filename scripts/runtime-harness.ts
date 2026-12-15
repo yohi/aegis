@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { readFileSync, writeFileSync } from "node:fs"
 import { readdir, readFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { networkInterfaces } from "node:os"
 import { join } from "node:path"
@@ -20,6 +21,7 @@ type StreamEvidence = {
   failureClass: string
   diagnosticFlags: string[]
   missingOpenAIProvider: boolean
+  tail: string
 }
 
 async function scanStream(stream: ReadableStream<Uint8Array> | null): Promise<StreamEvidence> {
@@ -29,6 +31,7 @@ async function scanStream(stream: ReadableStream<Uint8Array> | null): Promise<St
     failureClass: "none",
     diagnosticFlags: [] as string[],
     missingOpenAIProvider: false,
+    tail: "",
   }
   const fragments: string[] = []
   if (!stream) return evidence
@@ -73,6 +76,7 @@ async function scanStream(stream: ReadableStream<Uint8Array> | null): Promise<St
     ["agent", /agent/i],
     ["network", /network|fetch|connect/i],
   ] as const).flatMap(([name, pattern]) => pattern.test(output) ? [name] : [])
+  evidence.tail = output.slice(-1500)
   return evidence
 }
 
@@ -120,6 +124,7 @@ async function runCase(name: string, providerURL: string, options: { plugin: boo
     OPENCODE_TEST_HOME: home,
     AEGIS_EVIDENCE_PATH: evidencePath,
     OPENAI_API_KEY: "AEGIS_DUMMY_NOT_A_CREDENTIAL",
+    ...(process.env.AEGIS_DEBUG_BLOCK ? { AEGIS_DEBUG_BLOCK: process.env.AEGIS_DEBUG_BLOCK } : {}),
   }
   const args = [
     "run",
@@ -177,6 +182,8 @@ async function runCase(name: string, providerURL: string, options: { plugin: boo
     stderrMissingOpenAIProvider: stderr.missingOpenAIProvider,
     stdoutDiagnosticFlags: stdout.diagnosticFlags,
     stderrDiagnosticFlags: stderr.diagnosticFlags,
+    stdoutTail: stdout.tail,
+    stderrTail: stderr.tail,
     provider: null as unknown,
     pluginLoaded: evidenceLines.some((item) => item.hook === "plugin" && item.decision === "plugin_loaded"),
     hookInvocations: evidenceLines.filter((item) => item.hook !== "plugin").length,
@@ -189,9 +196,62 @@ async function runCase(name: string, providerURL: string, options: { plugin: boo
 }
 
 const manifest = JSON.parse(await readFile(join(upstreamRoot, "package.json"), "utf8"))
-if (manifest.version !== UPSTREAM_VERSION || process.env.AEGIS_UPSTREAM_COMMIT !== UPSTREAM_COMMIT) {
-  throw new Error("fixed OpenCode identity check failed")
+if (manifest.version !== UPSTREAM_VERSION) {
+  throw new Error(`fixed OpenCode identity check failed: version ${manifest.version} != ${UPSTREAM_VERSION}`)
 }
+
+/**
+ * Reads the actual commit of the mounted OpenCode checkout (F-007): the
+ * environment self-report alone is not sufficient identity evidence. The git
+ * CLI is used when present; otherwise .git is parsed directly.
+ */
+function resolveUpstreamCommit(root: string): string {
+  try {
+    const viaGit = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"])
+    if (viaGit.exitCode === 0) return viaGit.stdout.toString().trim()
+  } catch {
+    // git is unavailable in the runtime image; fall back to parsing .git.
+  }
+  const gitPath = join(root, ".git")
+  let target = gitPath
+  try {
+    const raw = readFileSync(gitPath, "utf8").trim()
+    // A worktree's .git file points at the real gitdir.
+    if (raw.startsWith("gitdir:")) target = join(root, raw.slice("gitdir:".length).trim())
+  } catch {
+    // .git is a directory (a full checkout); read HEAD from it directly.
+  }
+  const head = readFileSync(join(target, "HEAD"), "utf8").trim()
+  const ref = head.startsWith("ref:") ? head.slice("ref:".length).trim() : undefined
+  if (!ref) return head
+  return readFileSync(join(target, ref), "utf8").trim()
+}
+
+const upstreamCommitObserved = resolveUpstreamCommit(upstreamRoot)
+if (upstreamCommitObserved !== UPSTREAM_COMMIT) {
+  throw new Error(`fixed OpenCode identity check failed: observed commit ${upstreamCommitObserved} != ${UPSTREAM_COMMIT}`)
+}
+if (process.env.AEGIS_UPSTREAM_COMMIT !== undefined && process.env.AEGIS_UPSTREAM_COMMIT !== upstreamCommitObserved) {
+  throw new Error("AEGIS_UPSTREAM_COMMIT does not match the mounted OpenCode checkout")
+}
+
+/**
+ * Identity of the audited Aegis product code: a hash over every committed
+ * source file under src/, recorded in the report so results are attributable
+ * to an exact code state (F-007).
+ */
+async function productCodeHash(root: string): Promise<string> {
+  const srcRoot = join(root, "src")
+  const paths = (await readdir(srcRoot, { recursive: true })).filter((p) => p.endsWith(".ts")).sort()
+  const hash = createHash("sha256")
+  for (const path of paths) {
+    hash.update("src/" + path)
+    hash.update(await readFile(join(srcRoot, path)))
+  }
+  return hash.digest("hex")
+}
+const productCodeSha256 = await productCodeHash(aegisRoot)
+
 if (addresses().length > 0) throw new Error("runtime has a non-loopback network interface")
 
 await rm(resultRoot, { recursive: true, force: true }).catch(() => {})
@@ -231,6 +291,8 @@ try {
   const runtimeIdentity = {
     version: manifest.version,
     commit: UPSTREAM_COMMIT,
+    commitObserved: upstreamCommitObserved,
+    productCodeSha256,
     bunVersion: Bun.version,
     transport: "OpenAI-compatible HTTP with streaming",
     mockProvider: provider.url,
@@ -280,7 +342,22 @@ try {
     protectedPrompt: { ...protectedPrompt, provider: protectedPromptProvider },
     acceptance,
   }
-  console.log(JSON.stringify(report))
+  // Force synchronous output so a nonzero exit code cannot truncate the
+  // report (Bun discards buffered stdout when exitCode is set).
+  const reportJson = JSON.stringify(report) + "\n"
+  if (process.env.AEGIS_REPORT_PATH) {
+    writeFileSync(process.env.AEGIS_REPORT_PATH, reportJson)
+  }
+  try {
+    writeFileSync(1, reportJson)
+  } catch {
+    // stdout may be unavailable (e.g. disk quota); the AEGIS_REPORT_PATH
+    // file above still carries the complete, auditable results.
+  }
+  if (Object.values(acceptance).includes("FAIL")) {
+    console.error("runtime harness FAILED: at least one acceptance criterion did not hold")
+    process.exitCode = 1
+  }
 } finally {
   provider.stop()
 }
