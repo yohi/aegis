@@ -1,0 +1,445 @@
+import type { Decision } from "../types"
+
+export type SourceType = "database" | "json" | "jsonl" | "csv" | "sql-table" | "shell" | "mcp" | "unknown"
+
+export interface SensitiveSourceConfig {
+  readonly type: SourceType
+  readonly allowlist?: readonly string[]
+  readonly sensitiveColumns?: readonly string[]
+  readonly sensitivePaths?: readonly string[]
+  readonly sensitiveFields?: readonly string[]
+}
+
+export interface CustomPatternConfig {
+  readonly pattern: string
+  readonly category: string
+}
+
+export interface AegisConfig {
+  readonly enabled: boolean
+  readonly toolResult: {
+    readonly enabled: boolean
+  }
+  readonly http: {
+    readonly enabled: boolean
+  }
+  readonly sensitiveSources: Readonly<Record<string, SensitiveSourceConfig>>
+  readonly fieldRules: Readonly<Record<string, Decision>>
+  readonly pathRules: Readonly<Record<string, Decision>>
+  readonly columnRules: Readonly<Record<string, Decision>>
+  readonly allowlist: Readonly<Record<string, readonly string[]>>
+  readonly customPatterns: Readonly<Record<string, CustomPatternConfig>>
+  readonly limits: {
+    readonly maxBytes: number
+    readonly maxDepth: number
+    readonly maxDurationMs: number
+  }
+  readonly failure: {
+    readonly defaultDecision: Decision
+  }
+  readonly audit: {
+    readonly enabled: boolean
+    readonly path?: string
+  }
+}
+
+export function defaultConfig(): AegisConfig {
+  return {
+    enabled: true,
+    toolResult: { enabled: true },
+    http: { enabled: true },
+    sensitiveSources: {},
+    fieldRules: {
+      password: "REDACT",
+      passwd: "REDACT",
+      pwd: "REDACT",
+      secret: "REDACT",
+      token: "REDACT",
+      api_key: "REDACT",
+      apikey: "REDACT",
+      authorization: "REDACT",
+      cookie: "REDACT",
+      session: "REDACT",
+      private_key: "REDACT",
+      aws_access_key_id: "REDACT",
+      aws_secret_access_key: "REDACT",
+      github_token: "REDACT",
+      database_url: "REDACT",
+    },
+    pathRules: {
+      "*.password": "REDACT",
+      "*.token": "REDACT",
+      "*.api_key": "REDACT",
+      "*.secret": "REDACT",
+      "*.authorization": "REDACT",
+      "*.cookie": "REDACT",
+      "*.private_key": "REDACT",
+      "*.credentials.*": "REDACT",
+    },
+    columnRules: {
+      password: "REDACT",
+      token: "REDACT",
+      api_key: "REDACT",
+      secret: "REDACT",
+      email: "REDACT",
+      authorization: "REDACT",
+      cookie: "REDACT",
+      session_token: "REDACT",
+      private_key: "REDACT",
+    },
+    allowlist: {},
+    customPatterns: {},
+    limits: {
+      maxBytes: 256 * 1024,
+      maxDepth: 64,
+      maxDurationMs: 5000,
+    },
+    failure: {
+      defaultDecision: "BLOCK",
+    },
+    audit: {
+      enabled: false,
+    },
+  }
+}
+
+export interface ValidationResult {
+  readonly valid: boolean
+  readonly errors: readonly string[]
+  readonly config: AegisConfig
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === "boolean"
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value)
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string"
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isString)
+}
+
+function isDecision(value: unknown): value is Decision {
+  return value === "ALLOW" || value === "REDACT" || value === "BLOCK"
+}
+
+function isSourceType(value: unknown): value is SourceType {
+  const types: readonly SourceType[] = [
+    "database",
+    "json",
+    "jsonl",
+    "csv",
+    "sql-table",
+    "shell",
+    "mcp",
+    "unknown",
+  ]
+  return isString(value) && types.includes(value as SourceType)
+}
+
+export function unsafeRegex(pattern: string | RegExp): boolean {
+  const source = typeof pattern === "string" ? pattern : pattern.source
+  // Reject patterns with nested quantifiers that can backtrack catastrophically.
+  // This is a conservative heuristic: disallow quantifiers immediately inside
+  // groups that are themselves quantified, plus deeply nested quantified groups.
+  const dangerous = /\(\?[:=!]?\)?[^()]*[*+{][^()]*\)[*+{]|\([^()]*\([^()]*[*+{][^()]*\)[^()]*\)[*+{]/
+  if (dangerous.test(source)) return true
+  // Disallow unbounded nested groups like (a+)+.
+  let depth = 0
+  let maxDepth = 0
+  let inCharClass = false
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]
+    if (inCharClass) {
+      if (ch === "\\" && i + 1 < source.length) i++
+      else if (ch === "]") inCharClass = false
+      continue
+    }
+    if (ch === "[") {
+      inCharClass = true
+      continue
+    }
+    if (ch === "(" && (i === 0 || source[i - 1] !== "\\")) {
+      depth++
+      maxDepth = Math.max(maxDepth, depth)
+    } else if (ch === ")" && (i === 0 || source[i - 1] !== "\\")) {
+      depth--
+    }
+  }
+  return maxDepth > 3
+}
+
+function validateCustomPatterns(
+  value: unknown,
+  errors: string[],
+): Readonly<Record<string, CustomPatternConfig>> {
+  if (value === undefined) return {}
+  if (!isObject(value)) {
+    errors.push("customPatterns must be an object")
+    return {}
+  }
+  const result: Record<string, CustomPatternConfig> = {}
+  for (const [name, item] of Object.entries(value)) {
+    if (!isObject(item)) {
+      errors.push(`customPatterns.${name} must be an object`)
+      continue
+    }
+    if (!isString(item.pattern)) {
+      errors.push(`customPatterns.${name}.pattern must be a string`)
+      continue
+    }
+    if (!isString(item.category) || item.category.length === 0) {
+      errors.push(`customPatterns.${name}.category must be a non-empty string`)
+      continue
+    }
+    try {
+      new RegExp(item.pattern)
+    } catch {
+      errors.push(`customPatterns.${name}.pattern is not a valid regular expression`)
+      continue
+    }
+    if (unsafeRegex(item.pattern)) {
+      errors.push(`customPatterns.${name}.pattern is an unsafe regular expression`)
+      continue
+    }
+    result[name] = { pattern: item.pattern, category: item.category }
+  }
+  return result
+}
+
+function validateStringRecord(
+  value: unknown,
+  name: string,
+  errors: string[],
+): Readonly<Record<string, string>> {
+  if (value === undefined) return {}
+  if (!isObject(value)) {
+    errors.push(`${name} must be an object`)
+    return {}
+  }
+  const result: Record<string, string> = {}
+  for (const [key, val] of Object.entries(value)) {
+    if (!isString(val)) {
+      errors.push(`${name}.${key} must be a string`)
+      continue
+    }
+    result[key] = val
+  }
+  return result
+}
+
+function validateDecisionRecord(
+  value: unknown,
+  name: string,
+  errors: string[],
+): Readonly<Record<string, Decision>> {
+  if (value === undefined) return {}
+  if (!isObject(value)) {
+    errors.push(`${name} must be an object`)
+    return {}
+  }
+  const result: Record<string, Decision> = {}
+  for (const [key, val] of Object.entries(value)) {
+    if (!isDecision(val)) {
+      errors.push(`${name}.${key} must be ALLOW, REDACT, or BLOCK`)
+      continue
+    }
+    result[key] = val
+  }
+  return result
+}
+
+function validateSensitiveSources(
+  value: unknown,
+  errors: string[],
+): Readonly<Record<string, SensitiveSourceConfig>> {
+  if (value === undefined) return {}
+  if (!isObject(value)) {
+    errors.push("sensitiveSources must be an object")
+    return {}
+  }
+  const result: Record<string, SensitiveSourceConfig> = {}
+  for (const [name, item] of Object.entries(value)) {
+    if (!isObject(item)) {
+      errors.push(`sensitiveSources.${name} must be an object`)
+      continue
+    }
+    if (!isSourceType(item.type)) {
+      errors.push(`sensitiveSources.${name}.type must be a valid source type`)
+      continue
+    }
+    const allowlist = item.allowlist === undefined ? undefined : validateStringArray(item.allowlist, name, "allowlist", errors)
+    const sensitiveColumns = item.sensitiveColumns === undefined ? undefined : validateStringArray(item.sensitiveColumns, name, "sensitiveColumns", errors)
+    const sensitivePaths = item.sensitivePaths === undefined ? undefined : validateStringArray(item.sensitivePaths, name, "sensitivePaths", errors)
+    const sensitiveFields = item.sensitiveFields === undefined ? undefined : validateStringArray(item.sensitiveFields, name, "sensitiveFields", errors)
+    result[name] = { type: item.type, allowlist, sensitiveColumns, sensitivePaths, sensitiveFields }
+  }
+  return result
+}
+
+function validateStringArray(
+  value: unknown,
+  sourceName: string,
+  fieldName: string,
+  errors: string[],
+): readonly string[] | undefined {
+  if (!isStringArray(value)) {
+    errors.push(`sensitiveSources.${sourceName}.${fieldName} must be an array of strings`)
+    return undefined
+  }
+  return value
+}
+
+export function validateConfig(input: unknown): ValidationResult {
+  const errors: string[] = []
+  const defaults = defaultConfig()
+
+  if (input === undefined || input === null) {
+    return { valid: true, errors, config: defaults }
+  }
+
+  let parsed: Record<string, unknown>
+  if (isString(input)) {
+    try {
+      parsed = JSON.parse(input) as Record<string, unknown>
+    } catch {
+      errors.push("config string is not valid JSON")
+      return { valid: false, errors, config: defaults }
+    }
+  } else if (isObject(input)) {
+    parsed = input
+  } else {
+    errors.push("config must be an object or JSON string")
+    return { valid: false, errors, config: defaults }
+  }
+
+  const enabled = isBoolean(parsed.enabled) ? parsed.enabled : defaults.enabled
+  const toolResult = {
+    enabled: isObject(parsed.toolResult) && isBoolean(parsed.toolResult.enabled)
+      ? parsed.toolResult.enabled
+      : defaults.toolResult.enabled,
+  }
+  const http = {
+    enabled: isObject(parsed.http) && isBoolean(parsed.http.enabled)
+      ? parsed.http.enabled
+      : defaults.http.enabled,
+  }
+
+  if (parsed.enabled !== undefined && !isBoolean(parsed.enabled)) {
+    errors.push("enabled must be a boolean")
+  }
+
+  const limits = { ...defaults.limits }
+  if (isObject(parsed.limits)) {
+    if (parsed.limits.maxBytes !== undefined) {
+      if (isNumber(parsed.limits.maxBytes) && parsed.limits.maxBytes > 0) {
+        limits.maxBytes = parsed.limits.maxBytes
+      } else {
+        errors.push("limits.maxBytes must be a positive number")
+      }
+    }
+    if (parsed.limits.maxDepth !== undefined) {
+      if (isNumber(parsed.limits.maxDepth) && parsed.limits.maxDepth > 0) {
+        limits.maxDepth = parsed.limits.maxDepth
+      } else {
+        errors.push("limits.maxDepth must be a positive number")
+      }
+    }
+    if (parsed.limits.maxDurationMs !== undefined) {
+      if (isNumber(parsed.limits.maxDurationMs) && parsed.limits.maxDurationMs > 0) {
+        limits.maxDurationMs = parsed.limits.maxDurationMs
+      } else {
+        errors.push("limits.maxDurationMs must be a positive number")
+      }
+    }
+  } else if (parsed.limits !== undefined) {
+    errors.push("limits must be an object")
+  }
+
+  const failure = { ...defaults.failure }
+  if (isObject(parsed.failure) && parsed.failure.defaultDecision !== undefined) {
+    if (isDecision(parsed.failure.defaultDecision)) {
+      failure.defaultDecision = parsed.failure.defaultDecision
+    } else {
+      errors.push("failure.defaultDecision must be ALLOW, REDACT, or BLOCK")
+    }
+  }
+
+  const audit = { ...defaults.audit }
+  if (isObject(parsed.audit)) {
+    if (isBoolean(parsed.audit.enabled)) {
+      audit.enabled = parsed.audit.enabled
+    } else if (parsed.audit.enabled !== undefined) {
+      errors.push("audit.enabled must be a boolean")
+    }
+    if (parsed.audit.path !== undefined) {
+      if (isString(parsed.audit.path)) {
+        audit.path = parsed.audit.path
+      } else {
+        errors.push("audit.path must be a string")
+      }
+    }
+  } else if (parsed.audit !== undefined) {
+    errors.push("audit must be an object")
+  }
+
+  const sensitiveSources = validateSensitiveSources(parsed.sensitiveSources, errors)
+  const fieldRules = validateDecisionRecord(parsed.fieldRules, "fieldRules", errors)
+  const pathRules = validateDecisionRecord(parsed.pathRules, "pathRules", errors)
+  const columnRules = validateDecisionRecord(parsed.columnRules, "columnRules", errors)
+  const allowlist: Readonly<Record<string, readonly string[]>> = {}
+  if (parsed.allowlist !== undefined) {
+    if (!isObject(parsed.allowlist)) {
+      errors.push("allowlist must be an object")
+    } else {
+      for (const [source, list] of Object.entries(parsed.allowlist)) {
+        if (isStringArray(list)) {
+          ;(allowlist as Record<string, readonly string[]>)[source] = list
+        } else {
+          errors.push(`allowlist.${source} must be an array of strings`)
+        }
+      }
+    }
+  }
+  const customPatterns = validateCustomPatterns(parsed.customPatterns, errors)
+
+  const config: AegisConfig = {
+    enabled,
+    toolResult,
+    http,
+    sensitiveSources,
+    fieldRules,
+    pathRules,
+    columnRules,
+    allowlist,
+    customPatterns,
+    limits,
+    failure,
+    audit,
+  }
+
+  return { valid: errors.length === 0, errors, config }
+}
+
+export function loadConfig(input: unknown): {
+  readonly config: AegisConfig
+  readonly restricted: boolean
+  readonly errors: readonly string[]
+} {
+  const result = validateConfig(input)
+  return {
+    config: result.config,
+    restricted: !result.valid,
+    errors: result.errors,
+  }
+}
