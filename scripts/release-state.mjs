@@ -10,6 +10,11 @@ const ASSET_NAME = "aegis.tgz";
 const GITHUB_API = "https://api.github.com";
 const GITHUB_PACKAGES = "https://npm.pkg.github.com";
 
+// Owner confirmed the pristine package namespace and authorized v0.1.0.
+// Merging the reviewed bootstrap change on this exact protected-master base
+// is the one-time activation. A later push cannot reuse this evidence.
+export const INITIAL_BOOTSTRAP_BASE = "afbd48b94fe23f2bc23411712d2152dd7c247806";
+
 const missing = (name) => ({ status: "missing", name });
 const failed = (name, statusCode) => ({ status: "error", name, statusCode });
 const hasStatus = (item, status) => item && item.status === status;
@@ -139,13 +144,13 @@ export function classifyReleaseState(evidence) {
 }
 
 /** Returns the only allowed mutation class for one release event. */
-export function releaseActionFor({ state, event, approvedVersion = "" }) {
+export function releaseActionFor({ state, event }) {
   if (event === "workflow_dispatch") {
     return state === "INITIALIZED" ? "RELEASE" : "NONE";
   }
   if (event !== "push") return "NONE";
   if (state === "INITIALIZED") return "RELEASE";
-  if (state === "NOT_INITIALIZED" && approvedVersion === PACKAGE_VERSION) {
+  if (state === "NOT_INITIALIZED") {
     return "BOOTSTRAP";
   }
   return "NONE";
@@ -225,59 +230,16 @@ async function repositoryEvidence(fetchImpl, token, response, name, inventoryUrl
   return inventory.body.length === 0 ? missing(name) : failed(name, "inventory_not_empty");
 }
 
-// A repository-scoped token cannot prove namespace absence. The Owner's
-// assertion is bound to one reviewed PR and its exact merge result, not to
-// an unpredictable future merge SHA or to a mutable branch name.
-const isSha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
-
-function parseBootstrapApproval(value) {
-  if (typeof value !== "string" || value.length > 512) return null;
-  try {
-    const a = JSON.parse(value);
-    if (!a || typeof a !== "object" || Array.isArray(a) ||
-        Object.keys(a).length !== 4 ||
-        !["base", "head", "pr", "tree"].every((key) => Object.hasOwn(a, key)) ||
-        !Number.isSafeInteger(a.pr) || a.pr <= 0 ||
-        !isSha(a.base) || !isSha(a.head) || !isSha(a.tree) || a.base === a.head) return null;
-    return a;
-  } catch {
-    return null;
-  }
-}
-
-async function hasOwnerAbsenceEvidence({
-  owner, repo, token, fetchImpl, event, ref, headSha, beforeSha,
-  approvedVersion, approval,
-}) {
-  const a = parseBootstrapApproval(approval);
-  if (owner !== "yohi" || repo !== "aegis" ||
-      event !== "push" || ref !== "refs/heads/master" ||
-      approvedVersion !== PACKAGE_VERSION || !isSha(headSha) ||
-      !a || beforeSha !== a.base || headSha === a.head || headSha === a.base) return false;
-
-  const api = `${GITHUB_API}/repos/${owner}/${repo}`;
-  const get = (path) => readResponse(fetchImpl, api + path, token, "application/vnd.github+json");
-  const [mergeResult, headResult, prResult] = await Promise.all([
-    get(`/git/commits/${headSha}`),
-    get(`/git/commits/${a.head}`),
-    get(`/pulls/${a.pr}`),
-  ]);
-  if ([mergeResult, headResult, prResult].some((r) => r.status !== "present")) return false;
-  const merge = mergeResult.body;
-  const head = headResult.body;
-  const pr = prResult.body;
-  // The first parent and push-before bind the actual base even if the API's
-  // PR base.sha subsequently moves. The second parent binds the reviewed head.
-  // The exact tree prevents conflict resolutions or other content changes.
-  return merge?.sha === headSha &&
-    Array.isArray(merge.parents) && merge.parents.length === 2 &&
-    merge.parents[0]?.sha === a.base && merge.parents[1]?.sha === a.head &&
-    merge.tree?.sha === a.tree &&
-    head?.sha === a.head && head.tree?.sha === a.tree &&
-    pr?.number === a.pr && pr.state === "closed" && pr.merged === true &&
-    pr.merge_commit_sha === headSha &&
-    pr.base?.ref === "master" && pr.base.repo?.full_name === "yohi/aegis" &&
-    pr.head?.repo?.full_name === "yohi/aegis" && pr.head.sha === a.head;
+// A registry 404 is not proof of absence. The reviewed release change
+// records independent Owner evidence, valid only for the first master push
+// from the exact approved base. The protected branch and normal PR merge
+// provide the approval boundary; no precomputed future SHA or variable.
+function hasOwnerAbsenceEvidence({ owner, repo, event, ref, headSha, beforeSha }) {
+  return owner === "yohi" && repo === "aegis" &&
+    event === "push" && ref === "refs/heads/master" &&
+    beforeSha === INITIAL_BOOTSTRAP_BASE &&
+    typeof headSha === "string" && /^[a-f0-9]{40}$/.test(headSha) &&
+    headSha !== beforeSha && headSha !== "0".repeat(40);
 }
 
 /**
@@ -287,7 +249,7 @@ async function hasOwnerAbsenceEvidence({
  */
 export async function inspectReleaseState({
   owner, repo, token, fetchImpl = fetch,
-  event = "", ref = "", headSha = "", beforeSha = "", approvedVersion = "", approval = "",
+  event = "", ref = "", headSha = "", beforeSha = "",
 }) {
   if (
     typeof owner !== "string" ||
@@ -347,7 +309,7 @@ export async function inspectReleaseState({
     // access-filtered package list. Positive Owner evidence applies only to
     // bootstrap, never to a partial or established distribution.
     if (tag.status === "missing" && release.status === "missing" &&
-        await hasOwnerAbsenceEvidence({ owner, repo, token, fetchImpl, event, ref, headSha, beforeSha, approvedVersion, approval })) {
+        hasOwnerAbsenceEvidence({ owner, repo, event, ref, headSha, beforeSha })) {
       return result("NOT_INITIALIZED", "owner_attested_package_absence", [
         "tag:v0.1.0", "release:v0.1.0", "package:@yohi/aegis@0.1.0",
       ]);
@@ -462,14 +424,11 @@ async function main() {
     event: process.env.GITHUB_EVENT_NAME ?? "",
     ref: process.env.GITHUB_REF ?? "",
     headSha: process.env.GITHUB_SHA ?? "",
-    approvedVersion: process.env.APPROVED_VERSION ?? "",
     beforeSha: process.env.PUSH_BEFORE_SHA ?? "",
-    approval: process.env.BOOTSTRAP_APPROVAL ?? "",
   });
   const action = releaseActionFor({
     state: inspection.state,
     event: process.env.GITHUB_EVENT_NAME ?? "",
-    approvedVersion: process.env.APPROVED_VERSION ?? "",
   });
   const output = process.env.GITHUB_OUTPUT;
 

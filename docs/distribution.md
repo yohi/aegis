@@ -1,6 +1,6 @@
 # Distribution and release
 
-Status: release infrastructure preparation; no package publication or production installation is authorized by this change.
+Status: first-release activation by Owner-approved merge; publication is not established until verified. Production installation remains unauthorized.
 
 ## Artifact and registry
 
@@ -14,99 +14,81 @@ Run `bash scripts/verify-release-package.sh` after a locked, script-disabled dep
 
 ## Owner-controlled release
 
-All five reusable workflows are pinned to `yohi/.github@78636db892a33ef3fb832828618701b0d5172fad`. PRs and ordinary master pushes run CI; publication is disabled when repository variable `AEGIS_RELEASE_ENABLED` is absent or not exactly `true`.
+All five reusable workflows are pinned to
+`yohi/.github@78636db892a33ef3fb832828618701b0d5172fad`. The first release is
+caller-owned (as in Freedom); subsequent releases use the shared label-driven
+Release Please workflow. PR and master CI run independently of release state.
 
-First release (separate approval required):
-1. Confirm the actual master commit, passing CI and package verification; explicitly authorize GitHub Release and GitHub Packages publication of version 0.1.0.
-2. The Owner checks the package namespace in the authenticated Owner account (not
-   the repository-scoped token's access-filtered view), including any deleted
-   package that could affect first publication. Confirm that `@yohi/aegis` has
-   never been distributed and no conflicting package/version exists. If this
-   cannot be established, stop. A registry HTTP 404 alone is not evidence.
-3. Use a same-repository pull request targeting protected `master`. Wait for
-   its CI and inspect the full PR diff. The Owner approves the exact PR number,
-   current master base SHA, reviewed PR head SHA, and reviewed head Git tree
-   SHA. Before merging, set `AEGIS_BOOTSTRAP_VERSION=0.1.0` and
-   `AEGIS_BOOTSTRAP_APPROVAL` to a JSON object with exactly these keys:
-   `{"pr":42,"base":"<base SHA>","head":"<head SHA>","tree":"<tree SHA>"}`
-   (42 and placeholders are examples, not valid approval values). Obtain the
-   tree SHA from the reviewed Git commit, not from the PR merge preview.
-   Set `AEGIS_RELEASE_ENABLED=true` last, only after the Owner confirms
-   namespace absence and authorizes publication of that PR. Do not set the
-   retired `AEGIS_BOOTSTRAP_ABSENCE_SHA`; it cannot authorize release.
-4. The Owner merges the exact PR using **Create a merge commit**. Do not use
-   squash/rebase, bypass the ruleset, or push directly to master. The resulting
-   master push must start from the approved base; its exact commit must have
-   exactly two parents (approved base, approved head, in that order), and the
-   merge tree and reviewed head tree must match the approved tree. The
-   read-only PR API must confirm that the approved same-repository PR was
-   merged to master with that exact merge SHA and head. API errors, mismatched
-   parents/tree, changed PR, wrong event, or missing evidence block bootstrap.
-   Bootstrap also requires empty tag/release inventories, registry 404, passing
-   CI and a current master SHA match. It does not fabricate a baseline tag.
-5. Check the release, registry version, artifact digest and publication jobs.
-   Remove `AEGIS_BOOTSTRAP_VERSION` and `AEGIS_BOOTSTRAP_APPROVAL` after the
-   authorized attempt, whether successful or not; remove any retired absence
-   SHA variable if present. On partial or unknown results disable
-   `AEGIS_RELEASE_ENABLED` and stop. Do not retry automatically.
+### First release — v0.1.0
 
-Before any release mutation, the read-only release-state check verifies the
-exact `v0.1.0` Git tag and published, non-draft, non-prerelease GitHub Release;
-the `@yohi/aegis@0.1.0` registry metadata; and the uploaded `aegis.tgz` asset.
-It resolves the tag to a commit, checks the release tag and package name/version,
-and verifies that the downloaded asset and published package tarball have
-matching bytes and registry integrity.
+The Human Owner has confirmed the absence of conflicting existing/deleted
+`@yohi/aegis` packages and explicitly authorized initial v0.1.0 publication.
+The reviewed release-flow change records this evidence in
+`scripts/release-state.mjs` against the exact pre-merge master commit
+`afbd48b94fe23f2bc23411712d2152dd7c247806`. This is Owner evidence, not an inference from registry 404.
 
-The check reports one of four states:
+1. Review this PR, confirm the current master base and successful CI, and
+   merge only when ready to publish v0.1.0. The normal protected-branch merge
+   is the activation; no direct push, ruleset bypass, special merge SHA,
+   approval JSON, or repository variable setup is required. Use the regular
+   **Create a merge commit** action.
+2. The master push must have the approved previous SHA and the current
+   checkout must still equal master. The read-only inspection requires empty
+   repository tag/release inventories and registry HTTP 404 in addition to the
+   recorded Owner evidence. Other API errors or existing distribution evidence
+   cannot be overridden. Only this push from the recorded base can bootstrap;
+   a later push cannot reuse that evidence.
+3. Successful same-run build/test and verified source/version/manifest allow
+   the caller bootstrap job to create `v0.1.0`. Shared publish and assets jobs
+   consume the same-run tarball and validate the exact tag commit.
+4. Verify the published tag, package, release asset and matching artifact
+   bytes/integrity. If any step is partial or unknown, stop; do not recreate,
+   overwrite, or automatically retry immutable distribution objects.
 
-- `NOT_INITIALIZED`: empty repository tag and release inventories were
-  verified and the Owner supplied package-absence evidence bound to the
-  authorized first master PR merge. A registry 404 is never proof by itself.
-- `INITIALIZED`: the initial release, package and asset evidence is complete
-  and consistent. Ordinary master-push Release Please processing is allowed;
-  manual dispatch is allowed only in this state.
-- `PARTIAL`: evidence is missing or identities/content disagree. All release mutations are blocked.
-- `UNKNOWN`: an API, authentication, permission or response error prevents a
-  reliable conclusion, including registry 404 without independent Owner
-  absence evidence. All release mutations are blocked.
+The previous variables `AEGIS_RELEASE_ENABLED`, `AEGIS_BOOTSTRAP_VERSION`,
+`AEGIS_BOOTSTRAP_APPROVAL` and `AEGIS_BOOTSTRAP_ABSENCE_SHA` are retired and
+have no effect. No variable needs to be set before merging. To pause future
+release mutations without interrupting CI, optionally set the repository
+variable `AEGIS_RELEASE_PAUSED=true`; unset it to resume normal release
+processing. A pause during the one-time initial push does not authorize
+bootstrap on a different later push.
 
-For `PARTIAL` or `UNKNOWN`, workflow logs contain only a safe reason and the
-missing evidence categories. Stop and ask the Human Owner to inspect the
-existing release state. Do not recreate or overwrite a tag, release, package
-version or asset automatically. Ordinary CI remains independent of this check.
-Same-repository pull requests also run the read-only inspection with
-`contents: read`, `packages: read` and `pull-requests: read` to observe registry access; the event
-cannot authorize any mutation, and the bootstrap attestation is not passed.
-GitHub's [authentication documentation](https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api)
-and [package list documentation](https://docs.github.com/en/rest/packages/packages#list-packages-for-a-user)
-explain why a 404 or access-filtered list is not authoritative absence.
-The Owner assertion is a separate trust boundary, not an automated registry
-proof; concurrent out-of-band publication is not covered.
-After the baseline is initialized, later version updates continue to use the
-pinned shared Release Please and version guard; they do not require each later
-version to pre-exist before its release is created.
+### State and integrity
 
-The shared publish/asset workflows require a trusted default-branch push and
-exact release tag/commit match. Manual dispatch is for updating an existing
-authorized label-driven Release PR only after the initial distribution is
-verified, not for first publication. Approve Release PR merges separately.
-Stable releases use `latest`, prereleases `next`.
+The read-only release-state check verifies the baseline Git tag, published
+non-draft/non-prerelease release, registry package metadata and uploaded
+`aegis.tgz`. It compares the downloaded asset and registry tarball bytes
+and registry integrity.
 
-Creating the bootstrap adaptation PR does not authorize or activate release.
-The Owner may separately authorize its exact merge as the initial trigger
-only after its CI succeeds. No other PR or future push inherits that approval. If the first release or publish partially fails, the
-next release attempt is blocked as `PARTIAL` or `UNKNOWN`; stop and inspect the
-missing evidence rather than recreating tags or overwriting an immutable
-version.
+- `NOT_INITIALIZED`: empty inventories plus the one-time independent Owner
+  evidence for the first master push; registry 404 alone is insufficient.
+- `INITIALIZED`: matching baseline release, package and asset evidence.
+  Normal release processing is allowed.
+- `PARTIAL`: missing or inconsistent distribution evidence; no mutations.
+- `UNKNOWN`: API, authentication, permission or response uncertainty;
+  no mutations.
 
-## Initial v0.1.0 release trigger
+Same-repository PRs also run read-only inspection (contents/packages read);
+they cannot publish. The first bootstrap and subsequent publish jobs use
+only the master push; manual dispatch cannot bootstrap. An existing package
+or ambiguous access error never authorizes a first publication without
+the recorded Owner evidence. Concurrent out-of-band changes remain a risk.
+See GitHub's [authentication documentation](https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api)
+and [package list documentation](https://docs.github.com/en/rest/packages/packages#list-packages-for-a-user).
 
-This documentation-only change is the intended PR trigger for the first
-`@yohi/aegis@0.1.0` distribution. It changes neither the package nor the
-release implementation. The Owner must separately authorize the exact PR,
-base, head and tree, set the bootstrap variables above, and merge with
-**Create a merge commit**. A merge without that authorization does not
-constitute successful publication. No direct push or ruleset bypass is needed.
+### Normal release — shared label-driven flow
+
+Provision the seven canonical opt-in release labels only for this repository
+using the [central label sync workflow](https://github.com/yohi/.github/blob/78636db892a33ef3fb832828618701b0d5172fad/docs/repository-label-sync.md#opt-in-release-labels):
+first dry run, then authorized reconciliation. Do not attach release labels
+as part of provisioning. The normal flow after the baseline is initialized
+is the shared specification in
+[common-ci-cd.ja.md](https://github.com/yohi/.github/blob/78636db892a33ef3fb832828618701b0d5172fad/docs/common-ci-cd.ja.md):
+master push, Release PR, Owner version/channel label selection, default-branch
+workflow_dispatch to update the existing Release PR, successful version
+guard/required CI, then Owner merge. Shared publish and asset workflows
+require the same-run successful build and exact release tag/SHA. Stable
+releases use `latest`, prereleases `next`.
 
 ## Before limited use (Issue #8)
 
