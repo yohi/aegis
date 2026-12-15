@@ -1,114 +1,170 @@
-import type { Boundary, Decision, Inspection } from "../types"
+import type { Boundary, Inspection } from "../types"
+import { detectFormat, type Format } from "./detect"
 import { inspectJson } from "./json"
-import { inspectTable } from "./table"
-import { inspectText } from "./text"
+import { inspectTableCells } from "./table"
+import { inspectShellText } from "./text"
+import { accountBytes, InspectionBlocked, type InspectContext, type ScanRules } from "./context"
+import { BLOCKED, REDACTED } from "./markers"
 
-export type Format = "json" | "jsonl" | "csv" | "sql-table" | "text" | "shell" | "mcp" | "unknown"
+export { detectFormat, REDACTED, BLOCKED }
+export type { Format }
 
 export interface InspectOptions {
   readonly maxBytes?: number
   readonly maxDepth?: number
+  readonly maxDurationMs?: number
 }
 
-const REDACTED = "[AEGIS_REDACTED]"
-const BLOCKED = "[AEGIS BLOCKED: inspection failed]"
-
-export function detectFormat(text: string): Format {
-  const trimmed = text.trim()
-  if (!trimmed) return "text"
-
-  const lines = trimmed.split(/\r?\n/).filter((line) => line.trim())
-  const firstLine = lines[0] ?? ""
-
-  if (lines.length > 1 && lines.every((line) => line.trimStart().startsWith("{"))) {
-    return "jsonl"
-  }
-
-  if (firstLine.startsWith("{")) {
-    return "json"
-  }
-
-  if (firstLine.startsWith("[")) {
-    return "json"
-  }
-
-  // MCP structured result: JSON object with a known MCP shape.
-  if (firstLine.startsWith("{") && /"content"\s*:\s*\[/.test(trimmed)) {
-    try {
-      JSON.parse(trimmed)
-      return "mcp"
-    } catch {
-      // fall through
-    }
-  }
-
-  if (firstLine.includes("|")) return "sql-table"
-  if (lines.length >= 2 && firstLine.includes(",")) return "csv"
-
-  if (/\b(stdout|stderr|password|secret|token|api_key)\b/i.test(trimmed) && /=/.test(trimmed)) {
-    return "shell"
-  }
-
-  return "text"
-}
-
-export function inspectPayload(
+/**
+ * Inspects a raw text payload with a prepared context. The context carries the
+ * configured rules and budgets; heuristic format detection applies when the
+ * caller did not name the format explicitly.
+ */
+export function inspectPayloadWith(
   input: string,
-  format?: Format,
-  options: InspectOptions = {},
+  format: Format | undefined,
+  ctx: InspectContext,
   boundary: Boundary = "http",
 ): Inspection<string> {
-  const maxBytes = options.maxBytes ?? 256 * 1024
-  const maxDepth = options.maxDepth ?? 64
-
-  const bytes = new TextEncoder().encode(input).byteLength
-  if (bytes > maxBytes) {
-    return { decision: "BLOCK", value: BLOCKED, findings: 0, boundary }
-  }
-
-  const target = format ?? detectFormat(input)
-
   try {
+    accountBytes(ctx, input)
+    const target = format ?? detectFormat(input)
+    const findings = { count: 0 }
     switch (target) {
       case "json":
       case "mcp": {
-        const parsed = JSON.parse(input)
-        const result = inspectJson(parsed, { maxDepth })
-        const value = result.decision === "BLOCK" ? BLOCKED : JSON.stringify(result.value)
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(input)
+        } catch {
+          // Malformed declared JSON fails closed; heuristic JSON has a strong
+          // delimiter signal, so it fails closed as well.
+          return { decision: "BLOCK", value: BLOCKED, findings: 0, boundary, failureReason: "json_parse_failed" }
+        }
+        const result = inspectJson(parsed, ctx)
+        const value = result.decision === "BLOCK" ? BLOCKED : typeof result.value === "string" ? result.value : JSON.stringify(result.value)
         return { ...result, value, boundary }
       }
       case "jsonl": {
         const lines = input.split(/\r?\n/)
-        let findings = 0
         const output: string[] = []
         for (const line of lines) {
           if (!line.trim()) {
             output.push(line)
             continue
           }
-          const parsed = JSON.parse(line)
-          const result = inspectJson(parsed, { maxDepth })
-          if (result.decision === "BLOCK") {
-            return { decision: "BLOCK", value: BLOCKED, findings: 0, boundary }
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(line)
+          } catch {
+            return { decision: "BLOCK", value: BLOCKED, findings: 0, boundary, failureReason: "jsonl_parse_failed" }
           }
-          findings += result.findings
+          const result = inspectJson(parsed, ctx)
+          if (result.decision === "BLOCK") {
+            return { ...result, value: BLOCKED, boundary, failureReason: result.failureReason }
+          }
           output.push(JSON.stringify(result.value))
+          findings.count += result.findings
         }
-        const value = output.join("\n")
-        return { decision: findings > 0 ? "REDACT" : "ALLOW", value, findings, boundary }
+        return {
+          decision: findings.count > 0 ? "REDACT" : "ALLOW",
+          value: output.join("\n"),
+          findings: findings.count,
+          boundary,
+          observedNames: [...ctx.observed],
+        }
       }
       case "csv":
-      case "sql-table":
-        return { ...inspectTable(input, { delimiter: target === "csv" ? "," : "|" }), boundary }
+      case "sql-table": {
+        const value = inspectTableCells(input, target === "csv" ? "," : "|", ctx, findings)
+        return {
+          decision: findings.count > 0 ? "REDACT" : "ALLOW",
+          value,
+          findings: findings.count,
+          boundary,
+          observedNames: [...ctx.observed],
+        }
+      }
       case "shell":
       case "text":
-        return { ...inspectText(input), boundary }
-      case "unknown":
-        return { ...inspectText(input), boundary }
+      case "unknown": {
+        const value = inspectShellText(input, ctx, findings)
+        return {
+          decision: findings.count > 0 ? "REDACT" : "ALLOW",
+          value,
+          findings: findings.count,
+          boundary,
+          observedNames: [...ctx.observed],
+        }
+      }
     }
-  } catch {
-    return { decision: "BLOCK", value: BLOCKED, findings: 0, boundary }
+  } catch (error) {
+    if (error instanceof InspectionBlocked) {
+      return {
+        decision: "BLOCK",
+        value: BLOCKED,
+        findings: 0,
+        boundary,
+        observedNames: [...ctx.observed],
+        failureReason: error.message,
+      }
+    }
+    // Unhandled parser error: fail closed.
+    return {
+      decision: "BLOCK",
+      value: BLOCKED,
+      findings: 0,
+      boundary,
+      observedNames: [...ctx.observed],
+      failureReason: "parser_internal_error",
+    }
   }
 }
 
-export { REDACTED, BLOCKED }
+/**
+ * Compatibility entry point with self-contained options (no configured rules).
+ * The policy engine uses `inspectPayloadWith` with full rules.
+ */
+export function inspectPayload(
+  input: string,
+  format?: Format,
+  options: InspectOptions = {},
+  boundary: Boundary = "http",
+): Inspection<string> {
+  const ctx = makeDefaultContext({
+    maxBytes: options.maxBytes ?? 256 * 1024,
+    maxDepth: options.maxDepth ?? 64,
+    maxDurationMs: options.maxDurationMs ?? 5000,
+    formatExplicit: format !== undefined,
+  })
+  return inspectPayloadWith(input, format, ctx, boundary)
+}
+
+interface DefaultContextArgs {
+  maxBytes: number
+  maxDepth: number
+  maxDurationMs: number
+  formatExplicit: boolean
+}
+
+function makeDefaultContext(args: DefaultContextArgs): InspectContext {
+  const rules: ScanRules = {
+    fieldRules: {},
+    pathRules: [],
+    columnRules: {},
+    contentRules: [],
+    sensitiveFields: new Set<string>(),
+    sensitivePaths: [],
+    sensitiveColumns: new Set<string>(),
+  }
+  return {
+    maxBytes: args.maxBytes,
+    maxDepth: args.maxDepth,
+    deadline: Date.now() + args.maxDurationMs,
+    formatExplicit: args.formatExplicit,
+    rules,
+    observed: new Set<string>(),
+    detections: [],
+    bytesUsed: 0,
+  }
+}

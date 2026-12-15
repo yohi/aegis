@@ -1,31 +1,27 @@
-import type { Inspection } from "../types"
-import { CREDENTIAL_RULES } from "../scanners/patterns"
-import { REDACTED } from "./format"
+import { REDACTED } from "./markers"
+import { checkDeadline, scanContent, type InspectContext } from "./context"
 
 const SHELL_ASSIGNMENT = /\b(password|passwd|pwd|secret|token|api_key|apikey|authorization|auth|cookie|session|private_key)\s*=\s*(\S+)/gi
 
-export function inspectText(input: string): Inspection<string> {
-  let findings = 0
-  let output = input
+/**
+ * Inspects plain text and shell output. Shell-style credentials in
+ * assignments are replaced regardless of the key spelling; credential
+ * patterns and configured custom patterns are redacted in place through the
+ * shared content scanner.
+ *
+ * Returns the inspected text; findings are recorded into the shared counter
+ * and the decision is derived by the caller.
+ */
+export function inspectShellText(text: string, ctx: InspectContext, findings: { count: number }): string {
+  checkDeadline(ctx)
+  let out = text
 
-  for (const rule of CREDENTIAL_RULES) {
-    output = output.replace(rule.pattern, (match) => {
-      findings++
-      if (rule.category === "email") return REDACTED
-      if (rule.category === "synthetic-canary") return REDACTED
-      return `${rule.category}=${REDACTED}`
-    })
-  }
-
-  output = output.replace(SHELL_ASSIGNMENT, (match, key, value) => {
-    findings++
+  out = out.replace(SHELL_ASSIGNMENT, (match, key) => {
+    findings.count++
     return `${key}=${REDACTED}`
   })
 
-  return {
-    decision: findings > 0 ? "REDACT" : "ALLOW",
-    value: output,
-    findings,
-    boundary: "http",
-  }
+  const scanned = scanContent(out, ctx)
+  if (scanned.findings > 0) findings.count += scanned.findings
+  return scanned.value
 }

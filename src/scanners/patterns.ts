@@ -74,3 +74,13 @@ export function fieldRuleForKey(key: string): FieldRule | undefined {
   }
   return undefined
 }
+
+/**
+ * Content-scanning variants of the credential rules, compiled with the global
+ * flag. Non-global rules would only replace the first match per string, which
+ * would leave later secret occurrences in the value intact.
+ */
+export const CONTENT_RULES: readonly CredentialRule[] = CREDENTIAL_RULES.map((rule) => ({
+  ...rule,
+  pattern: new RegExp(rule.pattern.source, "gi"),
+}))

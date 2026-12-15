@@ -1,51 +1,200 @@
-import type { Inspection } from "../types"
 import { fieldRuleForKey } from "../scanners/patterns"
-import { REDACTED } from "./format"
+import { REDACTED } from "./markers"
+import {
+  columnRuleDecision,
+  observe,
+  scanContent,
+  checkDeadline,
+  recordDetection,
+  InspectionBlocked,
+  type InspectContext,
+} from "./context"
 
-export interface TableInspectOptions {
-  readonly delimiter: "," | "|"
+interface Cell {
+  /** Inclusive start offset in the original input. */
+  readonly start: number
+  /** Exclusive end offset in the original input. */
+  readonly end: number
+  /** Raw cell text, including any surrounding quotes. */
+  readonly raw: string
 }
 
-export function inspectTable(input: string, options: TableInspectOptions): Inspection<string> {
-  const delimiter = options.delimiter
-  const lines = input.split(/\r?\n/)
-  if (lines.length === 0) {
-    return { decision: "ALLOW", value: input, findings: 0, boundary: "tool" }
+interface ParsedTable {
+  readonly header: readonly Cell[]
+  readonly rows: readonly Cell[][]
+  readonly invalidQuote: boolean
+}
+
+/**
+ * Quote-aware delimited text parser (RFC 4180 style for CSV; for pipe-delimited
+ * SQL tables quotes are ordinary data). Returns offset spans so redaction can
+ * replace cells in place without restructuring the rest of the input.
+ */
+function parseDelimited(input: string, delimiter: string, respectQuotes: boolean): ParsedTable {
+  const rows: Cell[][] = []
+  let row: Cell[] = []
+  let cellStart = 0
+  let inQuotes = false
+  let invalidQuote = false
+
+  const endCell = (end: number) => {
+    row.push({ start: cellStart, end, raw: input.slice(cellStart, end) })
+  }
+  const endRow = () => {
+    rows.push(row)
+    row = []
   }
 
-  const headerLine = lines[0] ?? ""
-  const headers = headerLine.split(delimiter).map((cell) => cell.trim().replace(/^["']|["']$/g, ""))
-  const sensitiveIndexes: number[] = []
-  for (let i = 0; i < headers.length; i++) {
-    if (fieldRuleForKey(headers[i])) sensitiveIndexes.push(i)
-  }
-
-  if (sensitiveIndexes.length === 0) {
-    return { decision: "ALLOW", value: input, findings: 0, boundary: "tool" }
-  }
-
-  let findings = 0
-  const output: string[] = [headerLine]
-  for (let rowIndex = 1; rowIndex < lines.length; rowIndex++) {
-    const line = lines[rowIndex]
-    if (!line.trim()) {
-      output.push(line)
+  let i = 0
+  while (i < input.length) {
+    const ch = input[i]
+    if (inQuotes) {
+      if (ch === '"') {
+        if (respectQuotes && input[i + 1] === '"') {
+          i += 2
+          continue
+        }
+        inQuotes = false
+        i++
+        continue
+      }
+      if (i + 1 >= input.length) {
+        invalidQuote = true
+        break
+      }
+      i++
       continue
     }
-    const cells = line.split(delimiter)
-    for (const index of sensitiveIndexes) {
-      if (cells[index]?.trim()) {
-        cells[index] = REDACTED
-        findings++
+    if (ch === '"' && respectQuotes) {
+      if (i === cellStart) {
+        inQuotes = true
+        i++
+        continue
       }
+      // A quote inside an unquoted cell makes the column layout ambiguous.
+      invalidQuote = true
+      i++
+      continue
     }
-    output.push(cells.join(delimiter))
+    if (ch === delimiter) {
+      endCell(i)
+      i++
+      cellStart = i
+      continue
+    }
+    if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && input[i + 1] === "\n") i++
+      endCell(i)
+      i++
+      cellStart = i
+      endRow()
+      continue
+    }
+    i++
+  }
+  if (invalidQuote) {
+    return { header: [], rows: [], invalidQuote }
+  }
+  endCell(input.length)
+  endRow()
+  return { header: rows[0] ?? [], rows: rows.slice(1), invalidQuote }
+}
+
+function headerName(cell: Cell): string {
+  return cell.raw.trim().replace(/^"(.*)"$/s, "$1").trim()
+}
+
+/**
+ * Strict-by-default delimited table inspection. Returns the inspected text;
+ * findings are recorded into the shared counter and the decision is derived by
+ * the caller.
+ *
+ * - Sensitive columns (configured columnRules, source sensitiveColumns, and
+ *   built-in sensitive names) are redacted in place.
+ * - Every data cell is content-scanned for credential and custom patterns.
+ * - Invalid quoting, header/data column count mismatch, duplicate header
+ *   names, and unnamed columns make the layout ambiguous: explicit formats
+ *   fail closed, heuristic detections fall back to conservative text scanning.
+ */
+export function inspectTableCells(
+  text: string,
+  delimiter: "," | "|",
+  ctx: InspectContext,
+  findings: { count: number },
+): string {
+  checkDeadline(ctx)
+  const explicit = ctx.formatExplicit
+  const parsed = parseDelimited(text, delimiter, delimiter === ",")
+
+  const ambiguous = (reason: string): string => {
+    // F-008: structural ambiguity means the layout cannot be interpreted
+    // reliably, so column-based redaction cannot be guaranteed. Fail closed
+    // regardless of whether the format was heuristically detected or declared.
+    throw new InspectionBlocked(reason)
   }
 
-  return {
-    decision: findings > 0 ? "REDACT" : "ALLOW",
-    value: output.join("\n"),
-    findings,
-    boundary: "tool",
+  if (parsed.invalidQuote) return ambiguous("invalid_table_quoting")
+
+  const dataRows = parsed.rows.filter((row) => !(row.length === 1 && row[0].raw.trim() === ""))
+  const headerNames = parsed.header.map(headerName)
+
+  if (headerNames.some((name) => name === "")) {
+    if (dataRows.length > 0) return ambiguous("unnamed_table_columns")
+    return text
   }
+
+  const seen = new Set<string>()
+  for (const name of headerNames) {
+    const lc = name.toLowerCase()
+    if (seen.has(lc)) return ambiguous("duplicate_table_headers")
+    seen.add(lc)
+  }
+
+  for (const row of dataRows) {
+    if (row.length !== parsed.header.length) return ambiguous("table_column_count_mismatch")
+  }
+
+  for (const name of headerNames) observe(ctx, name)
+
+  const replaced = new Set<number>()
+  const replacements: Array<{ start: number; end: number; text: string }> = []
+
+  for (let col = 0; col < headerNames.length; col++) {
+    const name = headerNames[col]
+    let decision = columnRuleDecision(name, ctx)
+    if (decision === undefined && fieldRuleForKey(name)) decision = "REDACT"
+    if (decision === "BLOCK") throw new InspectionBlocked(`column_rule_block:${name}`)
+    if (decision !== "REDACT") continue
+    for (const row of dataRows) {
+      const cell = row[col]
+      if (!cell || cell.raw.trim() === "") continue
+      replacements.push({ start: cell.start, end: cell.end, text: REDACTED })
+      replaced.add(cell.start)
+      findings.count++
+      recordDetection(ctx, { category: "column-rule", ruleId: `column:${name}` })
+    }
+  }
+
+  for (const row of dataRows) {
+    for (const cell of row) {
+      if (replaced.has(cell.start)) continue
+      const scanned = scanContent(cell.raw, ctx)
+      if (scanned.findings > 0) {
+        replacements.push({ start: cell.start, end: cell.end, text: scanned.value })
+        findings.count += scanned.findings
+      }
+    }
+  }
+
+  if (replacements.length === 0) return text
+
+  replacements.sort((a, b) => a.start - b.start)
+  let output = ""
+  let cursor = 0
+  for (const replacement of replacements) {
+    output += text.slice(cursor, replacement.start) + replacement.text
+    cursor = replacement.end
+  }
+  output += text.slice(cursor)
+  return output
 }

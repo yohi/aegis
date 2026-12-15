@@ -19,6 +19,10 @@ export interface Inspection<T = unknown> {
   readonly value: T
   readonly findings: number
   readonly boundary: Boundary
+  /** Lowercased field/column names observed in the actual input (F-001). */
+  readonly observedNames?: readonly string[]
+  /** Set only when the decision came from an inspection failure (fail-closed). */
+  readonly failureReason?: string
 }
 
 export interface Detection {
