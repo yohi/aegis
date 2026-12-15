@@ -23,21 +23,32 @@ First release (separate approval required):
    package that could affect first publication. Confirm that `@yohi/aegis` has
    never been distributed and no conflicting package/version exists. If this
    cannot be established, stop. A registry HTTP 404 alone is not evidence.
-3. After separate authorization, prepare the exact commit for the first
-   master push (an explicitly approved empty commit on the verified master is
-   sufficient). Before pushing, set `AEGIS_RELEASE_ENABLED=true`,
-   `AEGIS_BOOTSTRAP_VERSION=0.1.0`, and
-   `AEGIS_BOOTSTRAP_ABSENCE_SHA` to that commit's full SHA. This last variable
-   records the Owner's positive absence evidence for that exact push, not an
-   API result. It is not a secret. Never set it just to bypass an UNKNOWN state.
-   Bootstrap also requires successful read-only empty tag/release inventories,
-   registry 404, passing CI, matching master SHA and no Git tags/releases.
-   A different SHA, dispatch, nonempty inventory, existing package or API
-   error other than the ambiguous registry 404 cannot use the attestation.
-4. Check the release, registry version, artifact digest and publication jobs.
-   Remove both bootstrap variables after the authorized attempt, whether
-   successful or not. To pause release mutations remove or disable
-   `AEGIS_RELEASE_ENABLED`. Do not retry a partially completed publication.
+3. Use a same-repository pull request targeting protected `master`. Wait for
+   its CI and inspect the full PR diff. The Owner approves the exact PR number,
+   current master base SHA, reviewed PR head SHA, and reviewed head Git tree
+   SHA. Before merging, set `AEGIS_BOOTSTRAP_VERSION=0.1.0` and
+   `AEGIS_BOOTSTRAP_APPROVAL` to a JSON object with exactly these keys:
+   `{"pr":42,"base":"<base SHA>","head":"<head SHA>","tree":"<tree SHA>"}`
+   (42 and placeholders are examples, not valid approval values). Obtain the
+   tree SHA from the reviewed Git commit, not from the PR merge preview.
+   Set `AEGIS_RELEASE_ENABLED=true` last, only after the Owner confirms
+   namespace absence and authorizes publication of that PR. Do not set the
+   retired `AEGIS_BOOTSTRAP_ABSENCE_SHA`; it cannot authorize release.
+4. The Owner merges the exact PR using **Create a merge commit**. Do not use
+   squash/rebase, bypass the ruleset, or push directly to master. The resulting
+   master push must start from the approved base; its exact commit must have
+   exactly two parents (approved base, approved head, in that order), and the
+   merge tree and reviewed head tree must match the approved tree. The
+   read-only PR API must confirm that the approved same-repository PR was
+   merged to master with that exact merge SHA and head. API errors, mismatched
+   parents/tree, changed PR, wrong event, or missing evidence block bootstrap.
+   Bootstrap also requires empty tag/release inventories, registry 404, passing
+   CI and a current master SHA match. It does not fabricate a baseline tag.
+5. Check the release, registry version, artifact digest and publication jobs.
+   Remove `AEGIS_BOOTSTRAP_VERSION` and `AEGIS_BOOTSTRAP_APPROVAL` after the
+   authorized attempt, whether successful or not; remove any retired absence
+   SHA variable if present. On partial or unknown results disable
+   `AEGIS_RELEASE_ENABLED` and stop. Do not retry automatically.
 
 Before any release mutation, the read-only release-state check verifies the
 exact `v0.1.0` Git tag and published, non-draft, non-prerelease GitHub Release;
@@ -50,7 +61,7 @@ The check reports one of four states:
 
 - `NOT_INITIALIZED`: empty repository tag and release inventories were
   verified and the Owner supplied package-absence evidence bound to the
-  authorized first master push. A registry 404 is never proof by itself.
+  authorized first master PR merge. A registry 404 is never proof by itself.
 - `INITIALIZED`: the initial release, package and asset evidence is complete
   and consistent. Ordinary master-push Release Please processing is allowed;
   manual dispatch is allowed only in this state.
@@ -64,7 +75,7 @@ missing evidence categories. Stop and ask the Human Owner to inspect the
 existing release state. Do not recreate or overwrite a tag, release, package
 version or asset automatically. Ordinary CI remains independent of this check.
 Same-repository pull requests also run the read-only inspection with
-`contents: read` and `packages: read` to observe registry access; the event
+`contents: read`, `packages: read` and `pull-requests: read` to observe registry access; the event
 cannot authorize any mutation, and the bootstrap attestation is not passed.
 GitHub's [authentication documentation](https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api)
 and [package list documentation](https://docs.github.com/en/rest/packages/packages#list-packages-for-a-user)
@@ -81,8 +92,9 @@ authorized label-driven Release PR only after the initial distribution is
 verified, not for first publication. Approve Release PR merges separately.
 Stable releases use `latest`, prereleases `next`.
 
-Do not set variables, create a tag, dispatch a release or publish as part of
-the infrastructure PR. If the first release or publish partially fails, the
+Creating the bootstrap adaptation PR does not authorize or activate release.
+The Owner may separately authorize its exact merge as the initial trigger
+only after its CI succeeds. No other PR or future push inherits that approval. If the first release or publish partially fails, the
 next release attempt is blocked as `PARTIAL` or `UNKNOWN`; stop and inspect the
 missing evidence rather than recreating tags or overwriting an immutable
 version.
