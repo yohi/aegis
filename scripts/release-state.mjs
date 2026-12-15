@@ -1,0 +1,418 @@
+import { appendFile } from "node:fs/promises";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const INITIAL_TAG = "v0.1.0";
+const PACKAGE_NAME = "@yohi/aegis";
+const PACKAGE_VERSION = "0.1.0";
+const ASSET_NAME = "aegis.tgz";
+const GITHUB_API = "https://api.github.com";
+const GITHUB_PACKAGES = "https://npm.pkg.github.com";
+
+const missing = (name) => ({ status: "missing", name });
+const failed = (name, statusCode) => ({ status: "error", name, statusCode });
+const hasStatus = (item, status) => item && item.status === status;
+
+function result(state, reason, missingEvidence = []) {
+  return { state, reason, missing: missingEvidence };
+}
+
+function hasSha512Integrity(integrity, bytes) {
+  if (typeof integrity !== "string" || !(bytes instanceof Uint8Array)) return false;
+
+  const expected = createHash("sha512").update(bytes).digest();
+  return integrity.split(/\s+/).some((entry) => {
+    const match = /^sha512-([A-Za-z0-9+/]+={0,2})$/.exec(entry);
+    if (!match) return false;
+    const actual = Buffer.from(match[1], "base64");
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  });
+}
+
+function sameBytes(left, right) {
+  if (!(left instanceof Uint8Array) || !(right instanceof Uint8Array) || left.length !== right.length) {
+    return false;
+  }
+  return timingSafeEqual(left, right);
+}
+
+/**
+ * Classifies evidence for the one-time baseline distribution. Evidence fields
+ * are the results of read-only lookups; no network access occurs here.
+ */
+export function classifyReleaseState(evidence) {
+  if (!evidence || typeof evidence !== "object") {
+    return result("UNKNOWN", "evidence_invalid", ["baseline_distribution"]);
+  }
+
+  const required = ["tag", "release", "package"];
+  const failedEvidence = required
+    .map((key) => evidence[key])
+    .filter((item) => hasStatus(item, "error"));
+  if (failedEvidence.length > 0) {
+    return result(
+      "UNKNOWN",
+      "evidence_query_failed",
+      failedEvidence.map((item) => `${item.name ?? "baseline_evidence"}:http_${item.statusCode ?? "unknown"}`),
+    );
+  }
+
+  if (required.some((key) => !hasStatus(evidence[key], "present") && !hasStatus(evidence[key], "missing"))) {
+    return result("UNKNOWN", "evidence_invalid", ["baseline_distribution"]);
+  }
+
+  if (required.every((key) => hasStatus(evidence[key], "missing"))) {
+    return result("NOT_INITIALIZED", "baseline_distribution_absent", [
+      "tag:v0.1.0",
+      "release:v0.1.0",
+      "package:@yohi/aegis@0.1.0",
+    ]);
+  }
+
+  const missingEvidence = required
+    .filter((key) => hasStatus(evidence[key], "missing"))
+    .map((key) => evidence[key].name);
+  if (missingEvidence.length > 0) {
+    return result("PARTIAL", "distribution_evidence_incomplete", missingEvidence);
+  }
+
+  const { tag, release, package: publishedPackage, asset } = evidence;
+  if (hasStatus(asset, "error")) {
+    return result("UNKNOWN", "evidence_query_failed", [
+      `${asset.name ?? "asset:aegis.tgz"}:http_${asset.statusCode ?? "unknown"}`,
+    ]);
+  }
+  const assetMetadata = Array.isArray(release.assets)
+    ? release.assets.filter((item) => item?.name === ASSET_NAME)
+    : [];
+  const hasValidAssetMetadata =
+    assetMetadata.length === 1 &&
+    Number.isSafeInteger(assetMetadata[0].id) &&
+    assetMetadata[0].id > 0 &&
+    assetMetadata[0].state === "uploaded" &&
+    Number.isSafeInteger(assetMetadata[0].size) &&
+    assetMetadata[0].size > 0;
+
+  const assetEvidenceMissing = [];
+  if (!hasStatus(asset, "present")) assetEvidenceMissing.push("asset:aegis.tgz");
+  if (!hasValidAssetMetadata) assetEvidenceMissing.push("release_asset_metadata:aegis.tgz");
+  if (assetEvidenceMissing.length > 0) {
+    return result("PARTIAL", "distribution_evidence_incomplete", assetEvidenceMissing);
+  }
+
+  if (typeof tag.commit !== "string" || !/^[a-f0-9]{40}$/.test(tag.commit)) {
+    return result("PARTIAL", "release_identity_mismatch", ["tag_commit:v0.1.0"]);
+  }
+
+  const bytesMatch =
+    asset.name === ASSET_NAME &&
+    asset.bytes instanceof Uint8Array &&
+    asset.bytes.byteLength === assetMetadata[0].size &&
+    sameBytes(publishedPackage.tarball, asset.bytes);
+  const integrityMatches =
+    hasSha512Integrity(publishedPackage.integrity, publishedPackage.tarball) &&
+    hasSha512Integrity(publishedPackage.integrity, asset.bytes);
+  const sha256Matches =
+    assetMetadata[0].digest === undefined ||
+    assetMetadata[0].digest === null ||
+    assetMetadata[0].digest ===
+      `sha256:${createHash("sha256").update(asset.bytes).digest("hex")}`;
+
+  if (
+    tag.name !== INITIAL_TAG ||
+    release.tag_name !== INITIAL_TAG ||
+    release.draft !== false ||
+    release.prerelease !== false ||
+    typeof release.published_at !== "string" ||
+    !Number.isFinite(Date.parse(release.published_at)) ||
+    publishedPackage.name !== PACKAGE_NAME ||
+    publishedPackage.version !== PACKAGE_VERSION ||
+    !bytesMatch ||
+    !integrityMatches ||
+    !sha256Matches
+  ) {
+    return result("PARTIAL", "release_identity_mismatch", ["tag_release_package_asset_identity"]);
+  }
+
+  return result("INITIALIZED", "baseline_distribution_verified");
+}
+
+/** Returns the only allowed mutation class for one release event. */
+export function releaseActionFor({ state, event, approvedVersion = "" }) {
+  if (event === "workflow_dispatch") {
+    return state === "INITIALIZED" ? "RELEASE" : "NONE";
+  }
+  if (event !== "push") return "NONE";
+  if (state === "INITIALIZED") return "RELEASE";
+  if (state === "NOT_INITIALIZED" && approvedVersion === PACKAGE_VERSION) {
+    return "BOOTSTRAP";
+  }
+  return "NONE";
+}
+
+async function readResponse(fetchImpl, url, token, accept, bodyType = "json") {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: {
+        Accept: accept,
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      redirect: "follow",
+    });
+  } catch {
+    return { status: "error", statusCode: "network" };
+  }
+
+  if (response.status === 404) return { status: "missing" };
+  if (!response.ok) return { status: "error", statusCode: response.status };
+
+  try {
+    const body = bodyType === "bytes"
+      ? new Uint8Array(await response.arrayBuffer())
+      : await response.json();
+    return { status: "present", body };
+  } catch {
+    return { status: "error", statusCode: "invalid_response" };
+  }
+}
+
+async function resolveTagCommit(fetchImpl, repository, token, reference) {
+  if (reference?.ref !== `refs/tags/${INITIAL_TAG}`) {
+    return { status: "error", name: "tag:v0.1.0", statusCode: "invalid_response" };
+  }
+  let object = reference.object;
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!object || typeof object.sha !== "string") {
+      return { status: "error", name: "tag:v0.1.0", statusCode: "invalid_response" };
+    }
+    if (object.type === "commit") {
+      return { status: "present", name: INITIAL_TAG, commit: object.sha };
+    }
+    if (object.type !== "tag") {
+      return { status: "error", name: "tag:v0.1.0", statusCode: "invalid_response" };
+    }
+    const tagged = await readResponse(
+      fetchImpl,
+      `${GITHUB_API}/repos/${repository}/git/tags/${encodeURIComponent(object.sha)}`,
+      token,
+      "application/vnd.github+json",
+    );
+    if (tagged.status !== "present") {
+      return failed("tag:v0.1.0", tagged.statusCode ?? 404);
+    }
+    object = tagged.body?.object;
+  }
+  return { status: "error", name: "tag:v0.1.0", statusCode: "tag_depth" };
+}
+
+function getJsonEvidence(response, name) {
+  if (response.status === "missing") return missing(name);
+  if (response.status !== "present" || !response.body || typeof response.body !== "object") {
+    return failed(name, response.statusCode ?? "invalid_response");
+  }
+  return { status: "present", name, ...response.body };
+}
+
+/**
+ * Reads the baseline Git tag, published release, package metadata and bytes.
+ * The injected fetch implementation lets tests exercise failures without
+ * contacting GitHub or the package registry.
+ */
+export async function inspectReleaseState({ owner, repo, token, fetchImpl = fetch }) {
+  if (
+    typeof owner !== "string" ||
+    !/^[A-Za-z0-9-]+$/.test(owner) ||
+    typeof repo !== "string" ||
+    !/^[A-Za-z0-9._-]+$/.test(repo) ||
+    typeof token !== "string" ||
+    token.length === 0
+  ) {
+    return result("UNKNOWN", "inspection_configuration_invalid", ["repository_or_read_token"]);
+  }
+
+  const repository = `${owner}/${repo}`;
+  const [refResponse, releaseResponse, packageResponse] = await Promise.all([
+    readResponse(
+      fetchImpl,
+      `${GITHUB_API}/repos/${repository}/git/ref/tags/${INITIAL_TAG}`,
+      token,
+      "application/vnd.github+json",
+    ),
+    readResponse(
+      fetchImpl,
+      `${GITHUB_API}/repos/${repository}/releases/tags/${INITIAL_TAG}`,
+      token,
+      "application/vnd.github+json",
+    ),
+    readResponse(
+      fetchImpl,
+      `${GITHUB_PACKAGES}/${encodeURIComponent(PACKAGE_NAME)}`,
+      token,
+      "application/vnd.npm.install-v1+json",
+    ),
+  ]);
+
+  const tag =
+    refResponse.status === "present"
+      ? await resolveTagCommit(fetchImpl, repository, token, refResponse.body)
+      : getJsonEvidence(refResponse, "tag:v0.1.0");
+  const release = getJsonEvidence(releaseResponse, "release:v0.1.0");
+  let publishedPackage = missing("package:@yohi/aegis@0.1.0");
+
+  if (
+    release.status === "present" &&
+    (typeof release.tag_name !== "string" ||
+      typeof release.draft !== "boolean" ||
+      typeof release.prerelease !== "boolean" ||
+      !Array.isArray(release.assets) ||
+      (release.published_at !== null && typeof release.published_at !== "string"))
+  ) {
+    return result("UNKNOWN", "evidence_invalid", ["release:v0.1.0"]);
+  }
+
+  if (packageResponse.status === "error") {
+    publishedPackage = failed("package:@yohi/aegis@0.1.0", packageResponse.statusCode);
+  } else if (packageResponse.status === "present") {
+    const packument = packageResponse.body;
+    if (
+      !packument ||
+      typeof packument !== "object" ||
+      typeof packument.name !== "string" ||
+      packument.name !== PACKAGE_NAME ||
+      !packument.versions ||
+      typeof packument.versions !== "object" ||
+      Array.isArray(packument.versions)
+    ) {
+      publishedPackage = failed("package:@yohi/aegis@0.1.0", "invalid_response");
+    } else if (packument.versions[PACKAGE_VERSION] === undefined) {
+      publishedPackage = missing("package:@yohi/aegis@0.1.0");
+    } else {
+      const version = packument.versions[PACKAGE_VERSION];
+      if (!version || typeof version !== "object" || !version.dist) {
+        publishedPackage = failed("package:@yohi/aegis@0.1.0", "invalid_response");
+      } else {
+        publishedPackage = {
+          status: "present",
+          name: version.name ?? packument.name,
+          version: version.version,
+          integrity: version.dist.integrity,
+          tarballUrl: version.dist.tarball,
+        };
+      }
+    }
+  }
+
+  if (tag.status !== "present" || release.status !== "present" || publishedPackage.status !== "present") {
+    return classifyReleaseState({ tag, release, package: publishedPackage });
+  }
+
+  const metadata = Array.isArray(release.assets)
+    ? release.assets.filter((item) => item?.name === ASSET_NAME)
+    : [];
+  if (metadata.length !== 1) {
+    return classifyReleaseState({
+      tag,
+      release,
+      package: { ...publishedPackage, tarball: new Uint8Array() },
+      asset: missing("asset:aegis.tgz"),
+    });
+  }
+
+  const asset = metadata[0];
+  if (!Number.isSafeInteger(asset.id) || asset.id <= 0) {
+    return result("UNKNOWN", "evidence_query_failed", ["release_asset_metadata:aegis.tgz"]);
+  }
+
+  let packageTarballUrl;
+  try {
+    packageTarballUrl = new URL(publishedPackage.tarballUrl);
+  } catch {
+    return result("UNKNOWN", "evidence_query_failed", ["package_tarball_url"]);
+  }
+  if (packageTarballUrl.origin !== GITHUB_PACKAGES || packageTarballUrl.protocol !== "https:") {
+    return result("UNKNOWN", "evidence_query_failed", ["package_tarball_origin"]);
+  }
+
+  const [assetResponse, packageTarballResponse] = await Promise.all([
+    readResponse(
+      fetchImpl,
+      `${GITHUB_API}/repos/${repository}/releases/assets/${asset.id}`,
+      token,
+      "application/octet-stream",
+      "bytes",
+    ),
+    readResponse(
+      fetchImpl,
+      packageTarballUrl.href,
+      token,
+      "application/octet-stream",
+      "bytes",
+    ),
+  ]);
+
+  if (assetResponse.status === "error" || packageTarballResponse.status === "error") {
+    const errors = [];
+    if (assetResponse.status === "error") errors.push(`asset:aegis.tgz:http_${assetResponse.statusCode}`);
+    if (packageTarballResponse.status === "error") errors.push(`package_tarball:http_${packageTarballResponse.statusCode}`);
+    return result("UNKNOWN", "evidence_query_failed", errors);
+  }
+
+  if (packageTarballResponse.status === "missing") {
+    return result("PARTIAL", "distribution_evidence_incomplete", ["package_tarball:@yohi/aegis@0.1.0"]);
+  }
+
+  return classifyReleaseState({
+    tag,
+    release,
+    package: { ...publishedPackage, tarball: packageTarballResponse.body },
+    asset:
+      assetResponse.status === "present"
+        ? { status: "present", name: asset.name, bytes: assetResponse.body }
+        : missing("asset:aegis.tgz"),
+  });
+}
+
+async function main() {
+  const token = process.env.GH_TOKEN;
+  const repository = process.env.GITHUB_REPOSITORY ?? "";
+  const [owner, repo] = repository.split("/");
+  const inspection = await inspectReleaseState({ owner, repo, token });
+  const action = releaseActionFor({
+    state: inspection.state,
+    event: process.env.GITHUB_EVENT_NAME ?? "",
+    approvedVersion: process.env.APPROVED_VERSION ?? "",
+  });
+  const output = process.env.GITHUB_OUTPUT;
+
+  if (output) {
+    const missingEvidence = JSON.stringify(inspection.missing);
+    await appendFile(
+      output,
+      `state=${inspection.state}\naction=${action}\nreason=${inspection.reason}\nmissing=${missingEvidence}\n`,
+      "utf8",
+    );
+  }
+
+  console.log(
+    `Initial release state: ${inspection.state}; action=${action}; reason=${inspection.reason}; missing=${JSON.stringify(inspection.missing)}`,
+  );
+  if (inspection.state === "PARTIAL" || inspection.state === "UNKNOWN") {
+    console.log("Human Owner review required; no release mutation attempted.");
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(() => {
+    console.log("Initial release state: UNKNOWN; reason=evidence_query_failed; missing=[\"baseline_distribution\"]");
+    if (process.env.GITHUB_OUTPUT) {
+      appendFile(
+        process.env.GITHUB_OUTPUT,
+        'state=UNKNOWN\naction=NONE\nreason=evidence_query_failed\nmissing=["baseline_distribution"]\n',
+        "utf8",
+      ).catch(() => {});
+    }
+  });
+}

@@ -21,9 +21,43 @@ jobs:
       artifact_name: aegis-package
       artifact_path: release-artifacts/aegis.tgz
 
+  release-state:
+    if: >-
+      ${{ vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      state: ${{ steps.inspect.outputs.state }}
+      action: ${{ steps.inspect.outputs.action }}
+      reason: ${{ steps.inspect.outputs.reason }}
+      missing: ${{ steps.inspect.outputs.missing }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Classify initial distribution using read-only evidence
+        id: inspect
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
+        run: node scripts/release-state.mjs
+
   bootstrap:
-    needs: build-and-test
-    if: ${{ vars.AEGIS_RELEASE_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.build-and-test.result == 'success' }}
+    needs: [build-and-test, release-state]
+    if: >-
+      ${{ vars.AEGIS_RELEASE_ENABLED == 'true' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      needs.build-and-test.result == 'success' &&
+      needs.release-state.result == 'success' &&
+      (needs.release-state.outputs.action == 'BOOTSTRAP' ||
+      needs.release-state.outputs.action == 'RELEASE') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -44,10 +78,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
+          RELEASE_ACTION: ${{ needs.release-state.outputs.action }}
         run: |
           set -euo pipefail
-          if [[ -n "$(git tag --list 'v*')" ]]; then
+          if [[ "$RELEASE_ACTION" == 'RELEASE' ]]; then
             echo 'existing=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$RELEASE_ACTION" != 'BOOTSTRAP' ]]; then
+            echo 'Bootstrap refused: release state is not safely classified.'
             exit 0
           fi
           if [[ "$APPROVED_VERSION" != "0.1.0" ]]; then
@@ -64,11 +103,13 @@ jobs:
           echo 'tag=v0.1.0' >> "$GITHUB_OUTPUT"
 
   release:
-    needs: [build-and-test, bootstrap]
+    needs: [build-and-test, bootstrap, release-state]
     if: >-
       ${{ !cancelled() && vars.AEGIS_RELEASE_ENABLED == 'true' &&
       github.ref == 'refs/heads/master' &&
-      (github.event_name == 'workflow_dispatch' ||
+      needs.release-state.result == 'success' &&
+      needs.release-state.outputs.action == 'RELEASE' &&
+      ((github.event_name == 'workflow_dispatch') ||
       (github.event_name == 'push' && needs.build-and-test.result == 'success' &&
       needs.bootstrap.result == 'success' && needs.bootstrap.outputs.existing == 'true')) }}
     permissions:
