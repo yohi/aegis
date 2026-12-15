@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, statSync, renameSync } from "node:fs"
 import type { Boundary, Decision } from "../types"
 
 export interface AuditEntry {
@@ -22,21 +22,56 @@ export interface AuditConfig {
   readonly path?: string
 }
 
+const MAX_FILE_BYTES = 10 * 1024 * 1024
+const SAFE_MESSAGE = "[redacted]"
+
 export function createAudit(config: AuditConfig): Audit {
   if (!config.enabled || !config.path) {
     return { record: () => {} }
   }
 
+  const path = config.path
+  let initialized = false
+
   return {
     record: (entry) => {
       try {
-        const line = JSON.stringify({ ...entry, timestamp: new Date().toISOString() })
-        // Writing to disk is done synchronously for simplicity in hooks.
-        // Errors are swallowed so audit failures never change the protection decision.
-        appendFileSync(config.path!, `${line}\n`)
+        if (!initialized) {
+          initialized = true
+          if (existsSync(path)) {
+            chmodSync(path, 0o600)
+            rotateIfNeeded(path)
+          }
+        }
+        const safe: Record<string, unknown> = {}
+        for (const [key, value] of Object.entries(entry)) {
+          safe[key] = typeof value === "string" ? sanitizeString(value) : value
+        }
+        safe.timestamp = new Date().toISOString()
+        const line = JSON.stringify(safe)
+        appendFileSync(path, `${line}\n`)
+        chmodSync(path, 0o600)
       } catch {
-        // ignore
+        // Audit failures must never change the protection decision.
       }
     },
+  }
+}
+
+function sanitizeString(value: string): string {
+  if (value.includes("AEGIS_FAKE_") || /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(value)) {
+    return SAFE_MESSAGE
+  }
+  return value
+}
+
+function rotateIfNeeded(path: string) {
+  try {
+    const stats = statSync(path)
+    if (stats.size > MAX_FILE_BYTES) {
+      renameSync(path, `${path}.1`)
+    }
+  } catch {
+    // ignore rotation errors
   }
 }
