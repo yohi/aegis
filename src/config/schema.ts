@@ -207,6 +207,26 @@ function validateStringRecord(
   return result
 }
 
+const KNOWN_CONFIG_KEYS: readonly string[] = [
+  "enabled",
+  "toolResult",
+  "http",
+  "sensitiveSources",
+  "fieldRules",
+  "pathRules",
+  "columnRules",
+  "allowlist",
+  "customPatterns",
+  "limits",
+  "failure",
+  "audit",
+]
+
+/**
+ * Validates a decision record and normalizes keys to lowercase so that the
+ * configured rules actually take effect in field/column matching (F-003):
+ * unnormalized keys would silently miss their targets.
+ */
 function validateDecisionRecord(
   value: unknown,
   name: string,
@@ -223,7 +243,7 @@ function validateDecisionRecord(
       errors.push(`${name}.${key} must be ALLOW, REDACT, or BLOCK`)
       continue
     }
-    result[key] = val
+    result[key.toLowerCase()] = val
   }
   return result
 }
@@ -292,6 +312,14 @@ export function validateConfig(input: unknown): ValidationResult {
     return { valid: false, errors, config: defaults }
   }
 
+  // Unknown keys are rejected instead of silently ignored (F-003): a typo
+  // such as "toolReslt" must not disable the intended protection silently.
+  for (const key of Object.keys(parsed)) {
+    if (!KNOWN_CONFIG_KEYS.includes(key)) {
+      errors.push(`unknown configuration key: ${key}`)
+    }
+  }
+
   const enabled = isBoolean(parsed.enabled) ? parsed.enabled : defaults.enabled
   const toolResult = {
     enabled: isObject(parsed.toolResult) && isBoolean(parsed.toolResult.enabled)
@@ -306,6 +334,18 @@ export function validateConfig(input: unknown): ValidationResult {
 
   if (parsed.enabled !== undefined && !isBoolean(parsed.enabled)) {
     errors.push("enabled must be a boolean")
+  }
+  if (isObject(parsed.toolResult) && parsed.toolResult.enabled !== undefined && !isBoolean(parsed.toolResult.enabled)) {
+    errors.push("toolResult.enabled must be a boolean")
+  }
+  if (isObject(parsed.http) && parsed.http.enabled !== undefined && !isBoolean(parsed.http.enabled)) {
+    errors.push("http.enabled must be a boolean")
+  }
+  if (parsed.toolResult !== undefined && !isObject(parsed.toolResult)) {
+    errors.push("toolResult must be an object")
+  }
+  if (parsed.http !== undefined && !isObject(parsed.http)) {
+    errors.push("http must be an object")
   }
 
   const limits = { ...defaults.limits }
@@ -338,9 +378,14 @@ export function validateConfig(input: unknown): ValidationResult {
   const failure = { ...defaults.failure }
   if (isObject(parsed.failure) && parsed.failure.defaultDecision !== undefined) {
     if (isDecision(parsed.failure.defaultDecision)) {
-      failure.defaultDecision = parsed.failure.defaultDecision
+      if (parsed.failure.defaultDecision === "ALLOW") {
+        // Inspection failures must never fail open (F-002/F-003).
+        errors.push("failure.defaultDecision must be REDACT or BLOCK; ALLOW would weaken fail-closed protection")
+      } else {
+        failure.defaultDecision = parsed.failure.defaultDecision
+      }
     } else {
-      errors.push("failure.defaultDecision must be ALLOW, REDACT, or BLOCK")
+      errors.push("failure.defaultDecision must be REDACT or BLOCK")
     }
   }
 
@@ -400,15 +445,50 @@ export function validateConfig(input: unknown): ValidationResult {
   return { valid: errors.length === 0, errors, config }
 }
 
+/**
+ * Loads configuration with fail-closed semantics (F-002).
+ *
+ * When the configuration is invalid, the returned config runs in Restricted
+ * Mode: all weakening values (guards disabled, ALLOW failure decisions,
+ * audit redirection) are dropped and the effective policy is strict BLOCK
+ * with every guard enabled. The plugin keeps registering hooks so the
+ * hardened policy is actually enforced.
+ */
 export function loadConfig(input: unknown): {
   readonly config: AegisConfig
   readonly restricted: boolean
   readonly errors: readonly string[]
 } {
   const result = validateConfig(input)
+  if (result.valid) {
+    return { config: result.config, restricted: false, errors: result.errors }
+  }
   return {
-    config: result.config,
-    restricted: !result.valid,
+    config: restrictConfig(result.config),
+    restricted: true,
     errors: result.errors,
+  }
+}
+
+/**
+ * Hardens a config for Restricted Mode by dropping every weakening value:
+ * guards forced on, the engine forced on, fail-closed BLOCK on inspection
+ * failures, and audit disabled (an invalid config must not control where
+ * evidence is written). Valid user rule maps survive but are gap-filled by
+ * the strict defaults and content scanning, so they cannot disable protection.
+ */
+function restrictConfig(config: AegisConfig): AegisConfig {
+  return {
+    ...config,
+    enabled: true,
+    toolResult: { enabled: true },
+    http: { enabled: true },
+    limits: {
+      maxBytes: Math.min(config.limits.maxBytes, defaultConfig().limits.maxBytes),
+      maxDepth: Math.min(config.limits.maxDepth, defaultConfig().limits.maxDepth),
+      maxDurationMs: Math.min(config.limits.maxDurationMs, defaultConfig().limits.maxDurationMs),
+    },
+    failure: { defaultDecision: "BLOCK" },
+    audit: { enabled: false },
   }
 }
