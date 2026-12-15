@@ -21,7 +21,7 @@ function field(name: string, category: string, description: string): FieldRule {
 }
 
 function credential(category: string, pattern: string, description: string): CredentialRule {
-  const re = new RegExp(pattern)
+  const re = new RegExp(pattern, "i")
   if (unsafeRegex(re)) throw new Error(`unsafe credential rule: ${category}`)
   return { id: `credential:${category}`, category, pattern: re, description }
 }
@@ -49,6 +49,7 @@ export const SENSITIVE_FIELD_RULES: readonly FieldRule[] = [
   field("github_token", "github-token", "Field name suggests a GitHub token"),
   field("database_url", "database-credential", "Field name suggests a database connection credential"),
   field("connection_string", "database-credential", "Field name suggests a database connection credential"),
+  field("email", "email", "Field name suggests an email address"),
 ]
 
 export const CREDENTIAL_RULES: readonly CredentialRule[] = [
