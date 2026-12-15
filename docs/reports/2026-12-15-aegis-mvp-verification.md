@@ -109,3 +109,51 @@ All verification commands passed. The MVP meets the approved design requirements
 ## Stop Condition
 
 Per the implementation plan, this work stops at `HUMAN_OWNER_MVP_ACCEPTANCE_DECISION`. No push, PR, merge, or release will be performed without explicit separate approval.
+
+---
+
+## Remediation Re-Verification (PR #2 Review Findings F-001..F-008)
+
+Date: 2026-12-15 (remediation of PR #2 review findings)
+Repository state: branch `feature/aegis-mvp`, base HEAD `cee1785f96e4754837b5e585d1984adc49120787` (approved commit), remediation uncommitted at re-verification time
+OpenCode version: 2.5.1 (`d98c6c183c72d0f9aa66108721b2a27c04936df2`, commit re-read from the mounted checkout, not from environment self-report)
+
+### Observed results
+
+| Command | Result |
+|---|---|
+| `bun run typecheck` | exit 0, no errors |
+| `bun test tests` | 96 pass, 0 fail (276 expect calls, 17 files; includes new F-001..F-008 regression tests) |
+| `bun test poc/*.test.ts` | 10 pass, 0 fail (PoC regression, independent copy) |
+| `bun run build` | exit 0; `server.js 47.30 KB` |
+| `bun run verify:fixtures` | exit 0; all 6 fixtures `PASS REDACT`, canaries absent; now runs the product parser (`src/parsers`) instead of the PoC copy |
+| `git diff --check` | exit 0, no whitespace errors |
+| Docker runtime harness (`--network none`, isolated) | exit 0; R-01..R-07 all PASS |
+
+### Docker runtime harness (remediation run)
+
+- Command as above, plus `-v <tmp>/rt-cases:/tmp/aegis-native-runtime`, `-v <tmp>/rt-reports:/reports`, `-e AEGIS_REPORT_PATH=/reports/report.json`.
+- `AEGIS_UPSTREAM_COMMIT` cross-checked: harness read `.git/HEAD` from the mounted checkout and failed-closed on mismatch; environment self-report alone is no longer accepted (F-007).
+- Harness records `productCodeSha256` (SHA-256 over sorted `src/**/*.ts`) and `commitObserved` so results are attributable to an exact code state (F-007).
+- Harness exits nonzero when any acceptance criterion FAILs (F-007).
+
+Observed identity: version 2.5.1, `commitObserved d98c6c183c72d0f9aa66108721b2a27c04936df2`, `productCodeSha256 af4533dd172a5452a67a43a8f5d5791bb82c8288155e9090e222e98487211a15`, Bun 1.4.2, external network access false, real credentials false.
+
+Acceptance: R-01..R-07 all PASS. Protected cases: provider never observed any canary (`canaryDetected: false`), `nonSensitivePreserved: true`, tool redaction evidence observed. Oversized case: HTTP guard blocked before the provider (0 provider requests).
+
+### Regression tests added (per review finding)
+
+- F-001: `tests/policies/allowlist.test.ts` (allowlist missing/empty, violation, satisfied, unverifiable, source-hint distrust)
+- F-002: `tests/config/restricted.test.ts` (weakening values dropped, ALLOW failure decision rejected, invalid limits/audit dropped, valid config unaffected)
+- F-003: `tests/config/custom-rules.test.ts` (custom pattern removal, ReDoS rejection, path/field/column rules effective and precedence, unknown keys rejected, key normalization)
+- F-004: `tests/parsers/structured.test.ts` (nested JSON/JSONL, MCP `content[].text`, shell, malformed nested formats)
+- F-005: `tests/hooks/http-lifecycle.test.ts` (fresh readable bodies, preserved identity, consistent Content-Length, streaming size limit, abort signal, shared-Response regression)
+- F-006: `tests/hooks/tool-failclosed.test.ts` (error message/details coverage, all-surface replacement on BLOCK, real injected failures: circular refs and throwing getters)
+- F-008: `tests/parsers/strict-table.test.ts` (quoted delimiters/newlines/escaped quotes, count mismatch, duplicate headers, invalid quotes, unnamed columns)
+- F-009: recorded as backlog only ([Issue #9](https://github.com/yohi/aegis/issues/9)), no code change
+
+### Notes
+
+- F-007 fix rewires `poc/verify-fixtures.ts` to the product parser; the PoC runtime assets themselves were not modified.
+- Production Ready remains **false**.
+

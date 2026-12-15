@@ -46,10 +46,24 @@ All example values above are synthetic and should be replaced with your own sour
 
 ## Protected Boundaries
 
-- **Tool Result Protection**: `tool.execute.after` inspects `output`, `content`, `metadata`, and `error`.
-- **HTTP Egress Protection**: `session.http.request` inspects the request body before it is sent to the provider.
-- **Structured Data**: JSON, JSONL, CSV, SQL result tables, plain text, shell output, and MCP structured results are handled.
-- **Secret Detection**: Field names, paths, column names, and credential patterns including passwords, tokens, API keys, AWS keys, GitHub tokens, and JWTs.
+- **Tool Result Protection**: `tool.execute.after` inspects `output`,
+  `content`, `metadata`, and `error` (`error.message`/`error.details`
+  included). A BLOCK decision or any internal failure replaces every exposed
+  surface.
+- **HTTP Egress Protection**: `session.http.request` inspects the request body
+  before it is sent to the provider. Method, URL, headers, and the abort
+  signal are preserved; the delivered request always carries a readable body
+  with a consistent `Content-Length`.
+- **Structured Data**: JSON, JSONL, CSV, SQL result tables, plain text, shell
+  output, and MCP structured results are handled semantically, including the
+  same formats nested inside string values. Ambiguous CSV/table layouts
+  (quote/row inconsistencies) fail closed.
+- **Secret Detection**: Field names, paths, column names, and credential
+  patterns including passwords, tokens, API keys, AWS keys, GitHub tokens, and
+  JWTs. Configured `fieldRules`, `pathRules`, `columnRules`, and
+  `customPatterns` participate with a deterministic precedence
+  (BLOCK > REDACT > ALLOW); custom patterns are compiled with ReDoS safety
+  checks.
 
 ## Unverified / Out-of-Scope Boundaries
 
