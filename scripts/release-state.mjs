@@ -235,7 +235,8 @@ function parseBootstrapApproval(value) {
   try {
     const a = JSON.parse(value);
     if (!a || typeof a !== "object" || Array.isArray(a) ||
-        Object.keys(a).sort().join(",") !== "base,head,pr,tree" ||
+        Object.keys(a).length !== 4 ||
+        !["base", "head", "pr", "tree"].every((key) => Object.hasOwn(a, key)) ||
         !Number.isSafeInteger(a.pr) || a.pr <= 0 ||
         !isSha(a.base) || !isSha(a.head) || !isSha(a.tree) || a.base === a.head) return null;
     return a;

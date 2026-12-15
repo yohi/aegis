@@ -478,3 +478,25 @@ test("an initialized distribution does not require bootstrap PR approval", async
     expect(actionFor(outcome?.state, event)).toBe("RELEASE")
   }
 })
+
+test("bootstrap approval accepts exactly the four own keys in any order", async () => {
+  const fetchImpl = async (input: string | URL | Request) => emptyRepository404(input)
+  const reordered = { tree: approvedTree, head: approvedHead, pr: 42, base: approvedBase }
+  const accepted = await inspect({ ...firstPush, approval: JSON.stringify(reordered), fetchImpl })
+  expect(accepted?.state).toBe("NOT_INITIALIZED")
+  expect(actionFor(accepted?.state, "push", "0.1.0")).toBe("BOOTSTRAP")
+
+  for (const invalid of [
+    { pr: 42, head: approvedHead, tree: approvedTree },
+    { ...approvedPr, extra: true },
+    { pr: 42, base: approvedBase, head: approvedHead, other: approvedTree },
+    { pr: 42, base: approvedBase, head: approvedHead, "tree,extra": approvedTree },
+    JSON.parse('{"pr":42,"base":"' + approvedBase + '","head":"' + approvedHead + '","__proto__":{"tree":"' + approvedTree + '"}}'),
+    [42, approvedBase, approvedHead, approvedTree],
+    null,
+  ]) {
+    const rejected = await inspect({ ...firstPush, approval: JSON.stringify(invalid), fetchImpl })
+    expect(rejected?.state).toBe("UNKNOWN")
+    expect(actionFor(rejected?.state, "push", "0.1.0")).toBe("NONE")
+  }
+})
