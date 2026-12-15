@@ -1,0 +1,7 @@
+{
+  "service": "fixture-api",
+  "api_key": "AEGIS_FAKE_KEY_123456789",
+  "account_email": "synthetic@example.invalid",
+  "public_status_marker": "AEGIS_PUBLIC_STATUS_7F31",
+  "status": "ok"
+}
