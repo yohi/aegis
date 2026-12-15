@@ -5,7 +5,7 @@ import { compilePattern } from "../utils/regex"
 
 export interface EvaluationContext {
   readonly sourceId?: string
-  readonly format?: "json" | "jsonl" | "csv" | "sql-table" | "text" | "shell" | "mcp"
+  readonly format?: "json" | "jsonl" | "csv" | "sql-table" | "text" | "shell" | "mcp" | "unknown"
   readonly boundary?: Boundary
 }
 
