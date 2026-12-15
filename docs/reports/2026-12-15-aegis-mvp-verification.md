@@ -70,7 +70,7 @@ mcp-result.json: redacted; findings=1; canaries=absent
 ```bash
 docker run --rm --network none \
   -v /tmp/opencode-v2.5.1:/opencode:ro \
-  -v /home/y_ohi/program/private/aegis:/aegis:ro \
+  -v "$PWD":/aegis:ro \
   -v /tmp/aegis-native-runtime-host:/tmp/aegis-native-runtime \
   -e AEGIS_OPENCODE_ROOT=/opencode \
   -e AEGIS_AEGIS_ROOT=/aegis \
