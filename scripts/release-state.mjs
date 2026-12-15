@@ -166,7 +166,7 @@ async function readResponse(fetchImpl, url, token, accept, bodyType = "json") {
     return { status: "error", statusCode: "network" };
   }
 
-  if (response.status === 404) return { status: "missing" };
+  if (response.status === 404) return { status: "not_found", statusCode: 404 };
   if (!response.ok) return { status: "error", statusCode: response.status };
 
   try {
@@ -209,11 +209,32 @@ async function resolveTagCommit(fetchImpl, repository, token, reference) {
 }
 
 function getJsonEvidence(response, name) {
-  if (response.status === "missing") return missing(name);
   if (response.status !== "present" || !response.body || typeof response.body !== "object") {
     return failed(name, response.statusCode ?? "invalid_response");
   }
   return { status: "present", name, ...response.body };
+}
+
+// A direct 404 is ambiguous. For repository resources, require a successful
+// empty inventory from the same repository before accepting absence.
+async function repositoryEvidence(fetchImpl, token, response, name, inventoryUrl) {
+  if (response.status !== "not_found") return getJsonEvidence(response, name);
+  const inventory = await readResponse(fetchImpl, inventoryUrl, token, "application/vnd.github+json");
+  if (inventory.status !== "present") return failed(name, inventory.statusCode ?? "inventory_unavailable");
+  if (!Array.isArray(inventory.body)) return failed(name, "invalid_inventory");
+  return inventory.body.length === 0 ? missing(name) : failed(name, "inventory_not_empty");
+}
+
+// A repository-scoped token cannot prove the absence of a package in the
+// owner's entire namespace. Only a separate Owner assertion of that fact,
+// bound to the exact first-release push, may resolve an ambiguous registry 404.
+// It is evidence from the Owner, not proof derived from the HTTP response.
+function hasOwnerAbsenceEvidence({ owner, repo, event, ref, headSha, approvedVersion, absenceSha }) {
+  return owner === "yohi" && repo === "aegis" &&
+    event === "push" && ref === "refs/heads/master" &&
+    approvedVersion === PACKAGE_VERSION &&
+    typeof headSha === "string" && /^[a-f0-9]{40}$/.test(headSha) &&
+    absenceSha === headSha;
 }
 
 /**
@@ -221,7 +242,10 @@ function getJsonEvidence(response, name) {
  * The injected fetch implementation lets tests exercise failures without
  * contacting GitHub or the package registry.
  */
-export async function inspectReleaseState({ owner, repo, token, fetchImpl = fetch }) {
+export async function inspectReleaseState({
+  owner, repo, token, fetchImpl = fetch,
+  event = "", ref = "", headSha = "", approvedVersion = "", absenceSha = "",
+}) {
   if (
     typeof owner !== "string" ||
     !/^[A-Za-z0-9-]+$/.test(owner) ||
@@ -258,9 +282,11 @@ export async function inspectReleaseState({ owner, repo, token, fetchImpl = fetc
   const tag =
     refResponse.status === "present"
       ? await resolveTagCommit(fetchImpl, repository, token, refResponse.body)
-      : getJsonEvidence(refResponse, "tag:v0.1.0");
-  const release = getJsonEvidence(releaseResponse, "release:v0.1.0");
-  let publishedPackage = missing("package:@yohi/aegis@0.1.0");
+      : await repositoryEvidence(fetchImpl, token, refResponse, "tag:v0.1.0",
+        `${GITHUB_API}/repos/${repository}/tags?per_page=1`);
+  const release = await repositoryEvidence(fetchImpl, token, releaseResponse, "release:v0.1.0",
+    `${GITHUB_API}/repos/${repository}/releases?per_page=1`);
+  let publishedPackage = failed("package:@yohi/aegis@0.1.0", "invalid_response");
 
   if (
     release.status === "present" &&
@@ -273,7 +299,18 @@ export async function inspectReleaseState({ owner, repo, token, fetchImpl = fetc
     return result("UNKNOWN", "evidence_invalid", ["release:v0.1.0"]);
   }
 
-  if (packageResponse.status === "error") {
+  if (packageResponse.status === "not_found") {
+    // Never turn an ambiguous 404 into absence based on the token or an
+    // access-filtered package list. Positive Owner evidence applies only to
+    // bootstrap, never to a partial or established distribution.
+    if (tag.status === "missing" && release.status === "missing" &&
+        hasOwnerAbsenceEvidence({ owner, repo, event, ref, headSha, approvedVersion, absenceSha })) {
+      return result("NOT_INITIALIZED", "owner_attested_package_absence", [
+        "tag:v0.1.0", "release:v0.1.0", "package:@yohi/aegis@0.1.0",
+      ]);
+    }
+    publishedPackage = failed("package:@yohi/aegis@0.1.0", "404_absence_unverified");
+  } else if (packageResponse.status === "error") {
     publishedPackage = failed("package:@yohi/aegis@0.1.0", packageResponse.statusCode);
   } else if (packageResponse.status === "present") {
     const packument = packageResponse.body;
@@ -288,7 +325,9 @@ export async function inspectReleaseState({ owner, repo, token, fetchImpl = fetc
     ) {
       publishedPackage = failed("package:@yohi/aegis@0.1.0", "invalid_response");
     } else if (packument.versions[PACKAGE_VERSION] === undefined) {
-      publishedPackage = missing("package:@yohi/aegis@0.1.0");
+      // A valid packument proves access, but an existing package namespace
+      // is not a pristine first distribution. Never bootstrap over it.
+      publishedPackage = failed("package:@yohi/aegis@0.1.0", "existing_package_without_baseline");
     } else {
       const version = packument.versions[PACKAGE_VERSION];
       if (!version || typeof version !== "object" || !version.dist) {
@@ -353,15 +392,11 @@ export async function inspectReleaseState({ owner, repo, token, fetchImpl = fetc
     ),
   ]);
 
-  if (assetResponse.status === "error" || packageTarballResponse.status === "error") {
+  if (assetResponse.status !== "present" || packageTarballResponse.status !== "present") {
     const errors = [];
-    if (assetResponse.status === "error") errors.push(`asset:aegis.tgz:http_${assetResponse.statusCode}`);
-    if (packageTarballResponse.status === "error") errors.push(`package_tarball:http_${packageTarballResponse.statusCode}`);
+    if (assetResponse.status !== "present") errors.push(`asset:aegis.tgz:http_${assetResponse.statusCode ?? "unknown"}`);
+    if (packageTarballResponse.status !== "present") errors.push(`package_tarball:http_${packageTarballResponse.statusCode ?? "unknown"}`);
     return result("UNKNOWN", "evidence_query_failed", errors);
-  }
-
-  if (packageTarballResponse.status === "missing") {
-    return result("PARTIAL", "distribution_evidence_incomplete", ["package_tarball:@yohi/aegis@0.1.0"]);
   }
 
   return classifyReleaseState({
@@ -379,7 +414,14 @@ async function main() {
   const token = process.env.GH_TOKEN;
   const repository = process.env.GITHUB_REPOSITORY ?? "";
   const [owner, repo] = repository.split("/");
-  const inspection = await inspectReleaseState({ owner, repo, token });
+  const inspection = await inspectReleaseState({
+    owner, repo, token,
+    event: process.env.GITHUB_EVENT_NAME ?? "",
+    ref: process.env.GITHUB_REF ?? "",
+    headSha: process.env.GITHUB_SHA ?? "",
+    approvedVersion: process.env.APPROVED_VERSION ?? "",
+    absenceSha: process.env.BOOTSTRAP_ABSENCE_SHA ?? "",
+  });
   const action = releaseActionFor({
     state: inspection.state,
     event: process.env.GITHUB_EVENT_NAME ?? "",

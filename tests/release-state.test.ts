@@ -235,14 +235,14 @@ test("T-09: the live inspector treats API permission errors as unknown", async (
   expect(outcome?.state).toBe("UNKNOWN")
 })
 
-test("T-01: the live inspector classifies all authenticated not-found evidence as uninitialized", async () => {
+test("T-01: all authenticated 404 responses are ambiguous, not proof of absence", async () => {
   const outcome = await inspect({
     owner: "yohi",
     repo: "aegis",
     token: "mock-read-token",
     fetchImpl: async () => new Response(null, { status: 404 }),
   })
-  expect(outcome?.state).toBe("NOT_INITIALIZED")
+  expect(outcome?.state).toBe("UNKNOWN")
 })
 
 test("T-08: the live inspector verifies the matching release, tag, package, and asset", async () => {
@@ -284,4 +284,102 @@ test("T-09: a package endpoint returning a different package is not treated as a
     },
   })
   expect(outcome?.state).toBe("UNKNOWN")
+})
+
+const firstPush = {
+  owner: "yohi",
+  repo: "aegis",
+  token: "mock-read-token",
+  event: "push",
+  ref: "refs/heads/master",
+  headSha: "b".repeat(40),
+  approvedVersion: "0.1.0",
+  absenceSha: "b".repeat(40),
+}
+
+function emptyRepository404(input: string | URL | Request) {
+  const url = String(input)
+  if (url.endsWith("/tags?per_page=1") || url.endsWith("/releases?per_page=1")) {
+    return new Response("[]")
+  }
+  return new Response(null, { status: 404 })
+}
+
+test("registry 404 and empty repository inventories do not prove package absence", async () => {
+  const outcome = await inspect({ ...firstPush, absenceSha: "", fetchImpl: async (input: string | URL | Request) => emptyRepository404(input) })
+  expect(outcome?.state).toBe("UNKNOWN")
+  expect(actionFor(outcome?.state, "push", "0.1.0")).toBe("NONE")
+})
+
+test("Owner absence evidence is specific to the approved first master push", async () => {
+  const fetchImpl = async (input: string | URL | Request) => emptyRepository404(input)
+  const outcome = await inspect({ ...firstPush, fetchImpl })
+  expect(outcome?.state).toBe("NOT_INITIALIZED")
+  expect(outcome?.reason).toBe("owner_attested_package_absence")
+  expect(actionFor(outcome?.state, "push", "0.1.0")).toBe("BOOTSTRAP")
+  for (const mismatch of [
+    { absenceSha: "c".repeat(40) }, { headSha: "" }, { approvedVersion: "" },
+    { event: "workflow_dispatch" }, { event: "pull_request" }, { ref: "refs/heads/other" },
+    { repo: "other" },
+  ]) {
+    expect((await inspect({ ...firstPush, ...mismatch, fetchImpl }))?.state).toBe("UNKNOWN")
+  }
+})
+
+test("Owner absence evidence cannot override an inaccessible or nonempty repository inventory", async () => {
+  for (const response of [
+    () => new Response(null, { status: 403 }),
+    () => new Response(null, { status: 404 }),
+    () => new Response(JSON.stringify([{ name: "v0.2.0" }])),
+    () => new Response("{}"),
+  ]) {
+    const outcome = await inspect({
+      ...firstPush,
+      fetchImpl: async (input: string | URL | Request) =>
+        String(input).endsWith("/tags?per_page=1") ? response() : emptyRepository404(input),
+    })
+    expect(outcome?.state).toBe("UNKNOWN")
+  }
+})
+
+test("Owner absence evidence cannot override registry authorization or service failures", async () => {
+  for (const status of [401, 403, 429, 500]) {
+    const outcome = await inspect({
+      ...firstPush,
+      fetchImpl: async (input: string | URL | Request) =>
+        String(input).startsWith("https://npm.pkg.github.com/") ? new Response(null, { status }) : emptyRepository404(input),
+    })
+    expect(outcome?.state).toBe("UNKNOWN")
+  }
+})
+
+test("Owner absence evidence cannot override an existing tag, release or package", async () => {
+  for (const existing of ["/git/ref/tags/v0.1.0", "/releases/tags/v0.1.0", "https://npm.pkg.github.com/%40yohi%2Faegis"]) {
+    const outcome = await inspect({
+      ...firstPush,
+      fetchImpl: async (input: string | URL | Request) =>
+        String(input).endsWith(existing) ? responseForInspector(String(input)) : emptyRepository404(input),
+    })
+    expect(["PARTIAL", "UNKNOWN"]).toContain(outcome?.state)
+    expect(actionFor(outcome?.state, "push", "0.1.0")).toBe("NONE")
+  }
+  const otherVersion = await inspect({
+    ...firstPush,
+    fetchImpl: async (input: string | URL | Request) =>
+      String(input).startsWith("https://npm.pkg.github.com/")
+        ? new Response(JSON.stringify({ name: "@yohi/aegis", versions: { "0.2.0": {} } }))
+        : emptyRepository404(input),
+  })
+  expect(otherVersion?.state).toBe("UNKNOWN")
+})
+
+test("a 404 for previously identified asset or tarball is ambiguous", async () => {
+  for (const missingUrl of ["/releases/assets/17", packageTarballUrl]) {
+    const outcome = await inspect({
+      ...firstPush,
+      fetchImpl: async (input: string | URL | Request) =>
+        String(input).endsWith(missingUrl) ? new Response(null, { status: 404 }) : responseForInspector(String(input)),
+    })
+    expect(outcome?.state).toBe("UNKNOWN")
+  }
 })

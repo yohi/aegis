@@ -23,9 +23,10 @@ jobs:
 
   release-state:
     if: >-
-      ${{ vars.AEGIS_RELEASE_ENABLED == 'true' &&
-      github.ref == 'refs/heads/master' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      (vars.AEGIS_RELEASE_ENABLED == 'true' && github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -47,6 +48,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
+          BOOTSTRAP_ABSENCE_SHA: ${{ github.event_name == 'push' && vars.AEGIS_BOOTSTRAP_ABSENCE_SHA || '' }}
         run: node scripts/release-state.mjs
 
   bootstrap:
@@ -79,6 +81,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APPROVED_VERSION: ${{ vars.AEGIS_BOOTSTRAP_VERSION }}
           RELEASE_ACTION: ${{ needs.release-state.outputs.action }}
+          BOOTSTRAP_ABSENCE_SHA: ${{ vars.AEGIS_BOOTSTRAP_ABSENCE_SHA }}
         run: |
           set -euo pipefail
           if [[ "$RELEASE_ACTION" == 'RELEASE' ]]; then
@@ -93,6 +96,7 @@ jobs:
             echo 'First release not authorized; no tag or release created.'
             exit 0
           fi
+          [[ "$BOOTSTRAP_ABSENCE_SHA" == "$GITHUB_SHA" ]]
           [[ -z "$(git tag --list)" ]]
           node -e 'const p=require("./package.json"),m=require("./.release-please-manifest.json"); if(p.name!=="@yohi/aegis"||p.version!=="0.1.0"||m["."]!==p.version||p.private!==false||p.publishConfig.registry!=="https://npm.pkg.github.com")process.exit(1)'
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
