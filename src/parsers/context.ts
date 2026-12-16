@@ -35,6 +35,7 @@ export interface ScanRules {
 
 export interface InspectContext {
   readonly maxBytes: number
+  readonly maxWorkBytes: number
   readonly maxDepth: number
   /** Monotonic wall-clock deadline; exceeding it fails closed. */
   readonly deadline: number
@@ -45,7 +46,7 @@ export interface InspectContext {
   readonly observed: Set<string>
   /** Collector for detection metadata (capped). */
   readonly detections: Detection[]
-  /** Approximate cumulative bytes consumed; exceeding maxBytes fails closed. */
+  /** Cumulative UTF-8 input/leaf/key bytes plus traversal units; not wire size. */
   bytesUsed: number
 }
 
@@ -126,11 +127,21 @@ export function observe(ctx: InspectContext, name: string) {
   ctx.observed.add(name.toLowerCase())
 }
 
-export function accountBytes(ctx: InspectContext, text: string) {
-  ctx.bytesUsed += new TextEncoder().encode(text).byteLength
-  if (ctx.bytesUsed > ctx.maxBytes) {
-    throw new InspectionBlocked("size_limit_exceeded")
+export function accountWork(ctx: InspectContext, units: number) {
+  ctx.bytesUsed += units
+  if (ctx.bytesUsed > ctx.maxWorkBytes) {
+    throw new InspectionBlocked("work_budget_exceeded")
   }
+}
+
+export function accountBytes(ctx: InspectContext, text: string) {
+  accountWork(ctx, new TextEncoder().encode(text).byteLength)
+}
+
+export function accountInput(ctx: InspectContext, text: string) {
+  const bytes = new TextEncoder().encode(text).byteLength
+  if (bytes > ctx.maxBytes) throw new InspectionBlocked("size_limit_exceeded")
+  accountWork(ctx, bytes)
 }
 
 export function checkDeadline(ctx: InspectContext) {
@@ -155,6 +166,7 @@ export function scanContent(text: string, ctx: InspectContext): ContentScanResul
   let out = text
   let findings = 0
   for (const rule of CONTENT_RULES) {
+    checkDeadline(ctx)
     out = out.replace(rule.pattern, (match) => {
       findings++
       recordDetection(ctx, { category: rule.category, ruleId: rule.id })
@@ -164,12 +176,14 @@ export function scanContent(text: string, ctx: InspectContext): ContentScanResul
     })
   }
   for (const rule of ctx.rules.contentRules) {
+    checkDeadline(ctx)
     out = out.replace(rule.pattern, () => {
       findings++
       recordDetection(ctx, { category: rule.category, ruleId: rule.id })
       return REDACTED
     })
   }
+  checkDeadline(ctx)
   return { value: out, findings }
 }
 

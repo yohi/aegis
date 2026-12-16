@@ -1,5 +1,5 @@
 import type { AegisConfig, SensitiveSourceConfig } from "../config/schema"
-import type { Boundary, Decision, DecisionResult, Detection } from "../types"
+import type { Boundary, Decision, DecisionResult, Detection, InspectionReason } from "../types"
 import { detectFormat, inspectPayloadWith, type Format } from "../parsers/format"
 import { inspectJson } from "../parsers/json"
 import { makePathRule, type ConfiguredRule, type InspectContext, type PathRule, type ScanRules } from "../parsers/context"
@@ -35,7 +35,7 @@ interface ResolvedSource {
  * 4. ALLOW is returned only when nothing above applies.
  */
 export class PolicyEngine {
-  readonly limits: Readonly<{ maxBytes: number; maxDepth: number; maxDurationMs: number }>
+  readonly limits: AegisConfig["limits"]
 
   constructor(private readonly config: AegisConfig) {
     this.limits = config.limits
@@ -50,7 +50,7 @@ export class PolicyEngine {
     const source = this.resolveSource(evalCtx.sourceId)
 
     if (source && source.config.type === "unknown" && evalCtx.format === undefined) {
-      return this.failDecision(source, [{ category: "policy", ruleId: "unknown-source" }])
+      return this.failDecision(source, [{ category: "policy", ruleId: "unknown-source" }], "UNKNOWN_SOURCE")
     }
 
     const formatExplicit = evalCtx.format !== undefined && evalCtx.format !== "unknown"
@@ -76,7 +76,7 @@ export class PolicyEngine {
       return { decision: "ALLOW", value, findings: [] }
     }
 
-    const inspectCtx = this.makeInspectContext(this.buildRules(source), false)
+    const inspectCtx = this.makeInspectContext(this.buildRules(source), false, true)
 
     let inspection
     try {
@@ -109,7 +109,7 @@ export class PolicyEngine {
     // 1. Inspection failures fail closed (database sources always BLOCK here:
     //    their allowlist cannot be verified on uninspectable input).
     if (inspection.failureReason !== undefined && inspection.decision === "BLOCK") {
-      return this.failDecision(source, inspectionsDetections(detections, inspection.failureReason))
+      return this.failDecision(source, inspectionsDetections(detections, inspection.failureReason), reasonFor(inspection.failureReason))
     }
 
     // 2. Database allowlist enforcement on the fields actually observed.
@@ -119,12 +119,13 @@ export class PolicyEngine {
         decision: "BLOCK",
         value: BLOCKED,
         findings: [{ category: "allowlist", ruleId: violation }],
+        reason: "DATABASE_ALLOWLIST",
       }
     }
 
     // 3. Inspection outcome: rules were applied and matched content was removed.
     if (inspection.decision === "BLOCK") {
-      return { decision: "BLOCK", value: BLOCKED, findings: detections.length > 0 ? [...detections] : [{ category: "policy", ruleId: "structured-block" }] }
+      return { decision: "BLOCK", value: BLOCKED, findings: detections.length > 0 ? [...detections] : [{ category: "policy", ruleId: "structured-block" }], reason: "POLICY_BLOCK" }
     }
     if (inspection.decision === "REDACT") {
       return { decision: "REDACT", value: inspection.value, findings: detections.length > 0 ? [...detections] : [{ category: "secret", ruleId: "policy-engine" }] }
@@ -150,12 +151,12 @@ export class PolicyEngine {
     return undefined
   }
 
-  private failDecision(source: ResolvedSource | undefined, findings: readonly Detection[]): DecisionResult {
+  private failDecision(source: ResolvedSource | undefined, findings: readonly Detection[], reason: InspectionReason): DecisionResult {
     // Failure decisions deliberately exclude ALLOW: a validated config can
     // only choose REDACT or BLOCK, so inspection failures never fail open.
     const fail = source?.config.type === "database" ? "BLOCK" : this.config.failure.defaultDecision
-    if (fail === "REDACT") return { decision: "REDACT", value: REDACTED, findings: [...findings] }
-    return { decision: "BLOCK", value: BLOCKED, findings: [...findings] }
+    if (fail === "REDACT") return { decision: "REDACT", value: REDACTED, findings: [...findings], reason }
+    return { decision: "BLOCK", value: BLOCKED, findings: [...findings], reason }
   }
 
   private isEmptyValue(value: unknown): boolean {
@@ -205,9 +206,12 @@ export class PolicyEngine {
     }
   }
 
-  private makeInspectContext(rules: ScanRules, formatExplicit: boolean): InspectContext {
+  private makeInspectContext(rules: ScanRules, formatExplicit: boolean, structured = false): InspectContext {
     return {
       maxBytes: this.config.limits.maxBytes,
+      // Structured tool surfaces have no wire length; keep their cumulative
+      // budget no larger than maxBytes. HTTP uses the separate work budget.
+      maxWorkBytes: structured ? Math.min(this.limits.maxBytes, this.limits.maxWorkBytes) : this.limits.maxWorkBytes,
       maxDepth: this.config.limits.maxDepth,
       deadline: Date.now() + this.config.limits.maxDurationMs,
       formatExplicit,
@@ -231,4 +235,24 @@ function lowerCaseKeys(record: Readonly<Record<string, Decision>>): Readonly<Rec
     out[key.toLowerCase()] = value
   }
   return out
+}
+
+function reasonFor(reason: string): InspectionReason {
+  switch (reason) {
+    case "size_limit_exceeded": return "INPUT_SIZE_LIMIT"
+    case "work_budget_exceeded": return "WORK_BUDGET_LIMIT"
+    case "max_depth_exceeded": return "DEPTH_LIMIT"
+    case "inspection_deadline_exceeded": return "DEADLINE"
+    case "json_parse_failed":
+    case "jsonl_parse_failed":
+    case "nested_json_parse_failed":
+    case "nested_jsonl_parse_failed": return "JSON_PARSE_FAILED"
+    case "invalid_table_quoting":
+    case "unnamed_table_columns":
+    case "duplicate_table_headers":
+    case "table_column_count_mismatch": return "TABLE_PARSE_FAILED"
+    default:
+      if (reason.startsWith("field_rule_block:") || reason.startsWith("column_rule_block:")) return "POLICY_BLOCK"
+      return "INTERNAL_ERROR"
+  }
 }

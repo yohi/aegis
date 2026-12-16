@@ -1,3 +1,5 @@
+import { REDACTED, BLOCKED } from "./markers"
+
 export type Format = "json" | "jsonl" | "csv" | "sql-table" | "text" | "shell" | "mcp" | "unknown"
 
 /**
@@ -20,6 +22,17 @@ export function detectFormat(text: string): Format {
   if (lines.length > 1 && lines.every((line) => line.trimStart().startsWith("{"))) {
     return "jsonl"
   }
+
+  // Our exact output markers are ordinary text, not malformed JSON arrays.
+  // Scan them normally, rather than granting a bypass based on a prefix.
+  if (trimmed === REDACTED || trimmed === BLOCKED ||
+      trimmed === "[AEGIS BLOCKED: sensitive data removed]") return "text"
+
+  // Narrow exception for familiar bracketed log prefixes followed by plain
+  // prose. Do not fall back to text for a malformed array, embedded JSON,
+  // assignments, quoted fields, or an ambiguous multiline/table layout.
+  if (lines.length === 1 &&
+      /^\[(?:INFO|WARN|WARNING|DEBUG|TRACE|ERROR|Justice|Freedom|Superpowers)\][ \t]+[^{}\[\]"'=:\r\n]+$/.test(trimmed)) return "text"
 
   if (firstLine.startsWith("{") || firstLine.startsWith("[")) return "json"
 

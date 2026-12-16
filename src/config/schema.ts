@@ -1,6 +1,13 @@
 import type { Decision } from "../types"
 import { unsafeRegex } from "../utils/regex"
 
+export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
+export const DEFAULT_MAX_WORK_BYTES = 32 * 1024 * 1024
+export const HARD_MAX_BYTES = 16 * 1024 * 1024
+export const HARD_MAX_WORK_BYTES = 64 * 1024 * 1024
+const HARD_MAX_DEPTH = 128
+const HARD_MAX_DURATION_MS = 30_000
+
 export type SourceType = "database" | "json" | "jsonl" | "csv" | "sql-table" | "shell" | "mcp" | "unknown"
 
 export interface SensitiveSourceConfig {
@@ -32,6 +39,7 @@ export interface AegisConfig {
   readonly customPatterns: Readonly<Record<string, CustomPatternConfig>>
   readonly limits: {
     readonly maxBytes: number
+    readonly maxWorkBytes: number
     readonly maxDepth: number
     readonly maxDurationMs: number
   }
@@ -91,7 +99,8 @@ export function defaultConfig(): AegisConfig {
     allowlist: {},
     customPatterns: {},
     limits: {
-      maxBytes: 256 * 1024,
+      maxBytes: DEFAULT_MAX_BYTES,
+      maxWorkBytes: DEFAULT_MAX_WORK_BYTES,
       maxDepth: 64,
       maxDurationMs: 5000,
     },
@@ -118,8 +127,8 @@ function isBoolean(value: unknown): value is boolean {
   return typeof value === "boolean"
 }
 
-function isNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value)
+function isBoundedInteger(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= max
 }
 
 function isString(value: unknown): value is string {
@@ -351,24 +360,31 @@ export function validateConfig(input: unknown): ValidationResult {
   const limits = { ...defaults.limits }
   if (isObject(parsed.limits)) {
     if (parsed.limits.maxBytes !== undefined) {
-      if (isNumber(parsed.limits.maxBytes) && parsed.limits.maxBytes > 0) {
+      if (isBoundedInteger(parsed.limits.maxBytes, HARD_MAX_BYTES)) {
         limits.maxBytes = parsed.limits.maxBytes
       } else {
-        errors.push("limits.maxBytes must be a positive number")
+        errors.push("limits.maxBytes must be a positive integer within the hard limit")
+      }
+    }
+    if (parsed.limits.maxWorkBytes !== undefined) {
+      if (isBoundedInteger(parsed.limits.maxWorkBytes, HARD_MAX_WORK_BYTES)) {
+        limits.maxWorkBytes = parsed.limits.maxWorkBytes
+      } else {
+        errors.push("limits.maxWorkBytes must be a positive integer within the hard limit")
       }
     }
     if (parsed.limits.maxDepth !== undefined) {
-      if (isNumber(parsed.limits.maxDepth) && parsed.limits.maxDepth > 0) {
+      if (isBoundedInteger(parsed.limits.maxDepth, HARD_MAX_DEPTH)) {
         limits.maxDepth = parsed.limits.maxDepth
       } else {
-        errors.push("limits.maxDepth must be a positive number")
+        errors.push("limits.maxDepth must be a positive integer within the hard limit")
       }
     }
     if (parsed.limits.maxDurationMs !== undefined) {
-      if (isNumber(parsed.limits.maxDurationMs) && parsed.limits.maxDurationMs > 0) {
+      if (isBoundedInteger(parsed.limits.maxDurationMs, HARD_MAX_DURATION_MS)) {
         limits.maxDurationMs = parsed.limits.maxDurationMs
       } else {
-        errors.push("limits.maxDurationMs must be a positive number")
+        errors.push("limits.maxDurationMs must be a positive integer within the hard limit")
       }
     }
   } else if (parsed.limits !== undefined) {
@@ -484,7 +500,8 @@ function restrictConfig(config: AegisConfig): AegisConfig {
     toolResult: { enabled: true },
     http: { enabled: true },
     limits: {
-      maxBytes: Math.min(config.limits.maxBytes, defaultConfig().limits.maxBytes),
+      maxBytes: Math.min(config.limits.maxBytes, DEFAULT_MAX_BYTES),
+      maxWorkBytes: Math.min(config.limits.maxWorkBytes, DEFAULT_MAX_WORK_BYTES),
       maxDepth: Math.min(config.limits.maxDepth, defaultConfig().limits.maxDepth),
       maxDurationMs: Math.min(config.limits.maxDurationMs, defaultConfig().limits.maxDurationMs),
     },
