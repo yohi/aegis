@@ -43,16 +43,16 @@ export class PolicyEngine {
 
   /** Inspects a raw text payload (HTTP boundary and other text bodies). */
   evaluate(payload: string, evalCtx: EvaluationContext = {}): DecisionResult {
-    if (!this.config.enabled) return { decision: "ALLOW", value: payload, findings: [] }
+    if (!this.config.enabled) return { decision: "ALLOW", value: payload, findings: [], inspectionFailed: false }
 
     if (payload === "" || (payload.trim() === "" && evalCtx.format !== "json" && evalCtx.format !== "jsonl" && evalCtx.format !== "mcp")) {
-      return { decision: "ALLOW", value: payload, findings: [] }
+      return { decision: "ALLOW", value: payload, findings: [], inspectionFailed: false }
     }
 
     const source = this.resolveSource(evalCtx.sourceId)
 
     if (source && source.config.type === "unknown" && evalCtx.format === undefined) {
-      return this.failDecision(source, [{ category: "policy", ruleId: "unknown-source" }], "UNKNOWN_SOURCE")
+      return this.failDecision(source, [{ category: "policy", ruleId: "unknown-source" }], "UNKNOWN_SOURCE", true)
     }
 
     const formatExplicit = evalCtx.format !== undefined && evalCtx.format !== "unknown"
@@ -66,16 +66,16 @@ export class PolicyEngine {
 
   /** Inspects a structured value, preserving its shape (tool result surfaces). */
   evaluateValue(value: unknown, evalCtx: EvaluationContext = {}): DecisionResult {
-    if (!this.config.enabled) return { decision: "ALLOW", value, findings: [] }
+    if (!this.config.enabled) return { decision: "ALLOW", value, findings: [], inspectionFailed: false }
 
     const source = this.resolveSource(evalCtx.sourceId)
 
     if (this.isEmptyValue(value)) {
       if (source && source.config.type === "database") {
         // Nothing observable in an empty payload; nothing to protect.
-        return { decision: "ALLOW", value, findings: [] }
+        return { decision: "ALLOW", value, findings: [], inspectionFailed: false }
       }
-      return { decision: "ALLOW", value, findings: [] }
+      return { decision: "ALLOW", value, findings: [], inspectionFailed: false }
     }
 
     const inspectCtx = this.makeInspectContext(this.buildRules(source), false, true, source?.config.type === "database")
@@ -111,7 +111,13 @@ export class PolicyEngine {
     // 1. Inspection failures fail closed (database sources always BLOCK here:
     //    their allowlist cannot be verified on uninspectable input).
     if (inspection.failureReason !== undefined && inspection.decision === "BLOCK") {
-      return this.failDecision(source, inspectionsDetections(detections, inspection.failureReason), reasonFor(inspection.failureReason))
+      const policyBlock = isPolicyBlock(inspection.failureReason)
+      return this.failDecision(
+        source,
+        inspectionsDetections(detections, inspection.failureReason),
+        reasonFor(inspection.failureReason),
+        !policyBlock,
+      )
     }
 
     // 2. Database allowlist enforcement on the fields actually observed.
@@ -122,17 +128,18 @@ export class PolicyEngine {
         value: BLOCKED,
         findings: [{ category: "allowlist", ruleId: violation }],
         reason: "DATABASE_ALLOWLIST",
+        inspectionFailed: false,
       }
     }
 
     // 3. Inspection outcome: rules were applied and matched content was removed.
     if (inspection.decision === "BLOCK") {
-      return { decision: "BLOCK", value: BLOCKED, findings: detections.length > 0 ? [...detections] : [{ category: "policy", ruleId: "structured-block" }], reason: "POLICY_BLOCK" }
+      return { decision: "BLOCK", value: BLOCKED, findings: detections.length > 0 ? [...detections] : [{ category: "policy", ruleId: "structured-block" }], reason: "POLICY_BLOCK", inspectionFailed: false }
     }
     if (inspection.decision === "REDACT") {
-      return { decision: "REDACT", value: inspection.value, findings: detections.length > 0 ? [...detections] : [{ category: "secret", ruleId: "policy-engine" }] }
+      return { decision: "REDACT", value: inspection.value, findings: detections.length > 0 ? [...detections] : [{ category: "secret", ruleId: "policy-engine" }], inspectionFailed: false }
     }
-    return { decision: "ALLOW", value: inspection.value, findings: [] }
+    return { decision: "ALLOW", value: inspection.value, findings: [], inspectionFailed: false }
   }
 
   /**
@@ -153,12 +160,17 @@ export class PolicyEngine {
     return undefined
   }
 
-  private failDecision(source: ResolvedSource | undefined, findings: readonly Detection[], reason: InspectionReason): DecisionResult {
+  private failDecision(
+    source: ResolvedSource | undefined,
+    findings: readonly Detection[],
+    reason: InspectionReason,
+    inspectionFailed = false,
+  ): DecisionResult {
     // Failure decisions deliberately exclude ALLOW: a validated config can
     // only choose REDACT or BLOCK, so inspection failures never fail open.
     const fail = source?.config.type === "database" ? "BLOCK" : this.config.failure.defaultDecision
-    if (fail === "REDACT") return { decision: "REDACT", value: REDACTED, findings: [...findings], reason }
-    return { decision: "BLOCK", value: BLOCKED, findings: [...findings], reason }
+    if (fail === "REDACT") return { decision: "REDACT", value: REDACTED, findings: [...findings], reason, inspectionFailed }
+    return { decision: "BLOCK", value: BLOCKED, findings: [...findings], reason, inspectionFailed }
   }
 
   private isEmptyValue(value: unknown): boolean {
@@ -229,7 +241,14 @@ export class PolicyEngine {
 function inspectionsDetections(detections: readonly Detection[], failureReason: string): Detection[] {
   return detections.length > 0
     ? [...detections]
-    : [{ category: "inspection-failure", ruleId: `failure:${failureReason}` }]
+    : [{
+        category: isPolicyBlock(failureReason) ? "policy" : "inspection-failure",
+        ruleId: `${isPolicyBlock(failureReason) ? "policy" : "failure"}:${failureReason}`,
+      }]
+}
+
+function isPolicyBlock(reason: string): boolean {
+  return reason.startsWith("field_rule_block:") || reason.startsWith("column_rule_block:")
 }
 
 function lowerCaseKeys(record: Readonly<Record<string, Decision>>): Readonly<Record<string, Decision>> {

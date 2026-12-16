@@ -6,6 +6,8 @@ declare module "@opencode/plugin" {
   export interface ToolExecuteAfterEvent {
     readonly status: "completed" | "error"
     readonly tool: string
+    readonly sessionID?: string
+    readonly agent?: string
     result?: {
       output?: unknown
       content?: unknown
@@ -48,6 +50,13 @@ declare module "@opencode/plugin" {
     readonly options: PluginOptions
     readonly tool: ToolDomain
     readonly session: SessionDomain
+    readonly rpc: {
+      register(definition: unknown, handlers: Record<string, never>): Promise<{
+        events: {
+          emit(name: string, data: unknown): Promise<void>
+        }
+      }>
+    }
   }
 
   export interface Plugin {
@@ -56,4 +65,32 @@ declare module "@opencode/plugin" {
   }
 
   export function define(plugin: Plugin): Plugin
+}
+
+declare module "@opencode/plugin/tui" {
+  export namespace Plugin {
+    interface Context {
+      readonly client: {
+        rpc(definition: unknown): {
+          events: {
+            on(name: string, handler: (event: { data: unknown }) => void): () => void
+          }
+        }
+      }
+      readonly ui: {
+        readonly toast: {
+          show(options: {
+            readonly title?: string
+            readonly message: string
+            readonly variant?: "info" | "success" | "warning" | "error"
+            readonly sessionID?: string
+          }): void
+        }
+      }
+    }
+    interface Definition {
+      readonly id: string
+      readonly setup: (context: Context) => (() => void) | void
+    }
+  }
 }

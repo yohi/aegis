@@ -4,6 +4,7 @@ import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import type { Format } from "../parsers/format"
 import { Decision, type InspectionReason } from "../types"
+import { createGuardEvent, publishGuardEvent, type GuardEventSink } from "../guard-event"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
 
@@ -40,12 +41,18 @@ function rebuildRequest(original: Request, body: string): Request {
   })
 }
 
-export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
+export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: GuardEventSink) {
   return async function httpGuard(event: SessionHttpRequestEvent): Promise<void> {
     const original = event.request
     const maxBytes = engine.limits.maxBytes
     let observedBytes: number | undefined
-    const block = (reason: InspectionReason, limitBytes?: number) => {
+    const block = (
+      reason: InspectionReason,
+      limitBytes?: number,
+      inspectionFailed = true,
+      category?: string,
+      findings = 0,
+    ) => {
       // Install the authoritative BLOCK response before diagnostics. An audit
       // or evidence failure must not permit the original body to escape.
       event.response = makeBlockedResponse(reason, observedBytes, limitBytes)
@@ -61,6 +68,20 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
       } catch {
         // Diagnostics cannot undo the short-circuit.
       }
+      publishGuardEvent(createGuardEvent({
+        boundary: "http",
+        decision: Decision.BLOCK,
+        action: "block",
+        reason,
+        inspectionFailed,
+        category: category ?? (reason === "DATABASE_ALLOWLIST" ? "allowlist" : reason === "POLICY_BLOCK" ? "policy" : "inspection-failure"),
+        findings,
+        observedBytes,
+        limitBytes,
+        sessionID: event.sessionID,
+        agent: event.agent,
+        executionKind: event.kind,
+      }), notify)
       recordEvidence("session.http.request", "blocked")
     }
 
@@ -81,7 +102,13 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
       // provider envelope. Block that HTTP request rather than send it.
       if (result.decision === Decision.BLOCK || result.reason) {
         const reason = result.reason ?? "POLICY_BLOCK"
-        block(reason, reason === "INPUT_SIZE_LIMIT" ? maxBytes : undefined)
+        block(
+          reason,
+          reason === "INPUT_SIZE_LIMIT" ? maxBytes : undefined,
+          result.inspectionFailed ?? false,
+          result.findings[0]?.category,
+          result.findings.length,
+        )
         return
       }
 
@@ -98,6 +125,19 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
         decision: result.decision,
         count: result.findings.length,
       })
+      publishGuardEvent(createGuardEvent({
+        boundary: "http",
+        decision: result.decision,
+        action: result.decision.toLowerCase() as "allow" | "redact",
+        reason: result.reason,
+        inspectionFailed: result.inspectionFailed,
+        category: result.findings[0]?.category,
+        findings: result.findings.length,
+        observedBytes,
+        sessionID: event.sessionID,
+        agent: event.agent,
+        executionKind: event.kind,
+      }), notify)
       recordEvidence("session.http.request", result.decision.toLowerCase())
     } catch (error) {
       if (error instanceof BodyReadError) {

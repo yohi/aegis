@@ -39,6 +39,7 @@ describe("F-001: database allowlist validates fields observed in the actual inpu
       format: "sql-table",
     })
     expect(result.decision).toBe("BLOCK")
+    expect(result.inspectionFailed).toBe(false)
     expect(String(result.value)).not.toContain("a@b.c")
   })
 
@@ -61,6 +62,7 @@ describe("F-001: database allowlist validates fields observed in the actual inpu
     // allowlist: it must fail closed.
     const declared = engine.evaluate('{"id":1', { sourceId: "users", format: "json" })
     expect(declared.decision).toBe("BLOCK")
+    expect(declared.inspectionFailed).toBe(true)
 
     // Heuristically ambiguous input is scanned conservatively but observed
     // field extraction is unavailable for tables without headers: fail closed.

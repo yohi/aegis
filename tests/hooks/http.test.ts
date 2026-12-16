@@ -34,12 +34,16 @@ describe("http egress guard", () => {
 
   test("redacts secret in JSON body", async () => {
     const audit = fakeAudit()
-    const guard = createHttpGuard(engine, audit)
+    const events: unknown[] = []
+    const guard = createHttpGuard(engine, audit, (event) => events.push(event))
     const event = makeRequest(JSON.stringify({ messages: [{ role: "user", content: "password=AEGIS_FAKE_PASSWORD_123456" }] }))
     await guard(event)
     expect(event.response).toBeUndefined()
     const body = await event.request.clone().text()
     expect(body).not.toContain("AEGIS_FAKE_PASSWORD_123456")
+    expect(events).toHaveLength(1)
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_PASSWORD_123456")
+    expect(events[0]).toMatchObject({ boundary: "http", decision: "REDACT", action: "redact" })
   })
 
   test("blocks bracketed opaque sensitive assignments without leaking the value", async () => {
@@ -52,6 +56,42 @@ describe("http egress guard", () => {
     expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
     expect(await event.response?.clone().text()).not.toContain(secret)
     expect(JSON.stringify(audit.entries())).not.toContain(secret)
+  })
+
+  test("reports the actual fixed category and finding count for a policy BLOCK", async () => {
+    const events: unknown[] = []
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+      pathRules: { ...config.pathRules, "*.password": "BLOCK" },
+    })
+    const event = makeRequest('{"password":"AEGIS_FAKE_BLOCKED_VALUE"}')
+
+    await createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(events[0]).toMatchObject({
+      decision: "BLOCK",
+      action: "block",
+      reason: "POLICY_BLOCK",
+      inspectionStatus: "complete",
+      category: "policy",
+      findings: 1,
+    })
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_BLOCKED_VALUE")
+  })
+
+  test("emits fixed failure diagnostics without weakening a BLOCK when delivery fails", async () => {
+    const secret = "synthetic-payload-canary"
+    const event = makeRequest(`{"password":"${secret}"`)
+    const guard = createHttpGuard(engine, fakeAudit(), () => {
+      throw new Error(secret)
+    })
+
+    await guard(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.response?.clone().text()).not.toContain(secret)
   })
 
   test("blocks duplicate-key mixed JSON before restoring it to an HTTP envelope", async () => {

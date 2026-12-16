@@ -3,6 +3,8 @@ import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import { Decision } from "../types"
+import type { Detection } from "../types"
+import { createGuardEvent, publishGuardEvent, type GuardEventSink } from "../guard-event"
 
 const BLOCKED_OUTPUT = { aegis: "BLOCKED" }
 const BLOCKED_CONTENT = [{ type: "text", text: "[AEGIS BLOCKED: sensitive data removed]" }]
@@ -40,7 +42,10 @@ function blockResultSurfaces(event: ToolExecuteAfterEvent): void {
   }
 }
 
-type SurfaceOutcome = { readonly kind: "allow" } | { readonly kind: "redact"; value: unknown } | { readonly kind: "block" }
+type SurfaceOutcome =
+  | { readonly kind: "allow" }
+  | { readonly kind: "redact"; value: unknown; detections: readonly Detection[]; reason?: import("../types").InspectionReason; category?: string; inspectionFailed?: boolean }
+  | { readonly kind: "block"; detections: readonly Detection[]; reason?: import("../types").InspectionReason; category?: string; inspectionFailed?: boolean }
 
 /**
  * Evaluates one structured surface via the policy engine. Reading the surface
@@ -53,15 +58,38 @@ function inspectSurface<T>(engine: PolicyEngine, read: () => T, sourceId: string
     const value = read()
     if (value === undefined) return { kind: "allow" }
     const result = engine.evaluateValue(value, { boundary: "tool", sourceId })
-    if (result.decision === Decision.BLOCK) return { kind: "block" }
-    if (result.decision === Decision.REDACT) return { kind: "redact", value: result.value }
+    if (result.decision === Decision.BLOCK) {
+      return {
+        kind: "block",
+        detections: result.findings,
+        reason: result.reason,
+        category: result.findings[0]?.category,
+        inspectionFailed: result.inspectionFailed,
+      }
+    }
+    if (result.decision === Decision.REDACT) {
+      return {
+        kind: "redact",
+        value: result.value,
+        detections: result.findings,
+        reason: result.reason,
+        category: result.findings[0]?.category,
+        inspectionFailed: result.inspectionFailed,
+      }
+    }
     return { kind: "allow" }
   } catch {
-    return { kind: "block" }
+    return {
+      kind: "block",
+      detections: [],
+      reason: "INTERNAL_ERROR",
+      category: "inspection-failure",
+      inspectionFailed: true,
+    }
   }
 }
 
-export function createToolGuard(engine: PolicyEngine, audit: Audit) {
+export function createToolGuard(engine: PolicyEngine, audit: Audit, notify?: GuardEventSink) {
   return function toolGuard(event: ToolExecuteAfterEvent): void {
     const sourceId = event.tool
     const boundary = "tool"
@@ -73,15 +101,27 @@ export function createToolGuard(engine: PolicyEngine, audit: Audit) {
         const messageOutcome = inspectSurface(engine, () => event.error?.message, sourceId)
         const detailsOutcome = inspectSurface(engine, () => event.error?.details, sourceId)
         const blocked = messageOutcome.kind === "block" || detailsOutcome.kind === "block"
+        const redacted = messageOutcome.kind === "redact" || detailsOutcome.kind === "redact"
+        const outcome = messageOutcome.kind !== "allow" ? messageOutcome : detailsOutcome
+        const findings = countFindings(messageOutcome, detailsOutcome)
 
         audit.record({
           boundary,
-          sourceId,
-          decision: blocked ? Decision.BLOCK : Decision.REDACT,
-          category: "secret",
-          ruleId: "tool-guard-error",
-          count: 1,
+          decision: blocked ? Decision.BLOCK : redacted ? Decision.REDACT : Decision.ALLOW,
+          count: findings,
         })
+        publishGuardEvent(createGuardEvent({
+          boundary,
+          decision: blocked ? Decision.BLOCK : redacted ? Decision.REDACT : Decision.ALLOW,
+          action: blocked ? "block" : redacted ? "redact" : "allow",
+          reason: outcome.kind === "allow" ? undefined : outcome.reason,
+          inspectionFailed: outcome.kind === "allow" ? undefined : outcome.inspectionFailed,
+          category: outcome.kind === "allow" ? undefined : outcome.category,
+          findings,
+          sessionID: (event as ToolExecuteAfterEvent & { sessionID?: string }).sessionID,
+          tool: sourceId,
+          agent: (event as ToolExecuteAfterEvent & { agent?: string }).agent,
+        }), notify)
         recordEvidence("tool.execute.after.error", blocked ? "block" : "redact")
 
         if (blocked) {
@@ -110,15 +150,28 @@ export function createToolGuard(engine: PolicyEngine, audit: Audit) {
         outcomes.content.kind === "block" ||
         outcomes.metadata.kind === "block"
       const redacted = Object.values(outcomes).some((o) => o.kind === "redact")
+      const outcome = Object.values(outcomes).find((o) => o.kind === "block") ??
+        Object.values(outcomes).find((o) => o.kind === "redact") ?? { kind: "allow" as const }
+      const decision = blocked ? Decision.BLOCK : redacted ? Decision.REDACT : Decision.ALLOW
+      const findings = countFindings(...Object.values(outcomes))
 
       audit.record({
         boundary,
-        sourceId,
-        decision: blocked ? Decision.BLOCK : redacted ? Decision.REDACT : Decision.ALLOW,
-        category: "secret",
-        ruleId: "tool-guard",
-        count: blocked || redacted ? 1 : 0,
+        decision,
+        count: findings,
       })
+      publishGuardEvent(createGuardEvent({
+        boundary,
+        decision,
+        action: blocked ? "block" : redacted ? "redact" : "allow",
+        reason: outcome.kind === "allow" ? undefined : outcome.reason,
+        inspectionFailed: outcome.kind === "allow" ? undefined : outcome.inspectionFailed,
+        category: outcome.kind === "allow" ? undefined : outcome.category,
+        findings,
+        sessionID: (event as ToolExecuteAfterEvent & { sessionID?: string }).sessionID,
+        tool: sourceId,
+        agent: (event as ToolExecuteAfterEvent & { agent?: string }).agent,
+      }), notify)
       recordEvidence("tool.execute.after", (blocked ? "block" : redacted ? "redact" : "allow") as string)
 
       if (blocked) {
@@ -148,9 +201,24 @@ export function createToolGuard(engine: PolicyEngine, audit: Audit) {
           ruleId: "guard-internal-error",
           count: 1,
         })
+        publishGuardEvent(createGuardEvent({
+          boundary,
+          decision: Decision.BLOCK,
+          action: "block",
+          reason: "INTERNAL_ERROR",
+          inspectionFailed: true,
+          category: "inspection-failure",
+          findings: 1,
+        }), notify)
       } catch {
         // The surfaces were already replaced unless event access itself failed.
       }
     }
   }
+}
+
+function countFindings(...outcomes: readonly SurfaceOutcome[]): number {
+  const detections = outcomes.flatMap((outcome) => outcome.kind === "allow" ? [] : outcome.detections)
+  if (detections.length === 0) return outcomes.some((outcome) => outcome.kind !== "allow") ? 1 : 0
+  return new Set(detections.map(({ category, ruleId, position }) => JSON.stringify([category, ruleId, position]))).size
 }

@@ -44,3 +44,15 @@ Database allowlists must be explicitly configured per sensitive source. The allo
 ## Provider Authentication Headers
 
 Aegis does not unconditionally mask Authorization headers. Provider authentication headers required for legitimate communication are preserved.
+
+## COUNT Mode and Session Approval
+
+COUNT Mode is not available in this release. OpenCode V2.5.1 exposes hooks for
+session prompt preparation, tool results, and HTTP requests, but does not
+provide the server plugin with a hook that can pause session creation before
+the first action for trusted Human approval. A TUI prompt or an RPC event
+after session creation cannot substitute for that missing contract.
+
+Aegis therefore remains in ENFORCE mode. A `mode: "count"` configuration is
+not an authorization mechanism and is rejected by the strict configuration
+validator. No COUNT approval state is persisted or reused.

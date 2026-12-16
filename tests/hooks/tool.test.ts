@@ -18,18 +18,24 @@ describe("tool result guard", () => {
 
   test("redacts result.output.api_key", () => {
     const audit = fakeAudit()
-    const guard = createToolGuard(engine, audit)
+    const events: unknown[] = []
+    const guard = createToolGuard(engine, audit, (event) => events.push(event))
     const event = {
       status: "completed",
       tool: "read_file",
       result: {
-        output: { api_key: "AEGIS_FAKE_KEY_123456789" },
+        output: { api_key: "AEGIS_FAKE_KEY_123456789", password: "AEGIS_FAKE_PASSWORD_234567" },
         content: [{ type: "text", text: "ok" }],
         metadata: {},
       },
     } as unknown as ToolExecuteAfterEvent
     guard(event)
     expect(JSON.stringify(event.result!.output)).not.toContain("AEGIS_FAKE_KEY_123456789")
+    expect(events).toHaveLength(1)
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_KEY_123456789")
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_PASSWORD_234567")
+    expect(events[0]).toMatchObject({ boundary: "tool", decision: "REDACT", action: "redact" })
+    expect(events[0]).toHaveProperty("findings", 2)
   })
 
   test("redacts result.content[].text", () => {

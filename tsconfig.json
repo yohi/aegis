@@ -17,5 +17,5 @@
       "@opencode/plugin": ["./types/opencode-plugin-stub.d.ts"]
     }
   },
-  "include": ["src/**/*.ts", "server.ts", "tests/**/*.ts", "scripts/**/*.ts", "types/**/*.d.ts"]
+  "include": ["src/**/*.ts", "server.ts", "tui.ts", "tests/**/*.ts", "scripts/**/*.ts", "types/**/*.d.ts"]
 }
