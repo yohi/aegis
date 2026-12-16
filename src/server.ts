@@ -52,7 +52,11 @@ const AegisPlugin: Plugin = {
     const notifyGuardEvent = (event: GuardEvent) => {
       const unique = dedupeGuardEvent(event)
       if (!unique) return
-      console.error(formatGuardDiagnostic(unique))
+      try {
+        console.error(formatGuardDiagnostic(unique))
+      } catch {
+        // Stderr is independent of the RPC/TUI channel.
+      }
       try {
         void emitGuardEvent?.(unique).catch(() => {})
       } catch {

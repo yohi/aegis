@@ -71,6 +71,12 @@ All example values above are synthetic and should be replaced with your own sour
   on stderr and, when the host loads the package's TUI part, a session-attributed
   toast. ALLOW is silent. Diagnostics use fixed reason/category vocabularies
   and never include payloads, matched values, headers, URLs, or parser messages.
+  HTTP byte counts mean bytes observed up to the decision; a short-circuited
+  body read may report a lower bound, not the full request size. Tool `findings`
+  are non-failure parser detections summed across inspected surfaces, so
+  overlapping surfaces may count the same underlying value more than once.
+  Inspection failures are conveyed through status and reason, not counted as
+  detections.
   Identical notifications are suppressed per session for 60 seconds with at
   most 128 signatures retained. Audit configuration is independent.
 

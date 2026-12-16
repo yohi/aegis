@@ -62,6 +62,59 @@ test("does not create diagnostics for ALLOW", () => {
   expect(event).toBeUndefined()
 })
 
+test("keeps configured byte limits and observed lower bounds above one megabyte", () => {
+  for (const limitBytes of [8 * 1024 * 1024, 16 * 1024 * 1024]) {
+    const event = createGuardEvent({
+      boundary: "http",
+      decision: "BLOCK",
+      action: "block",
+      reason: "HTTP_BODY_SIZE_LIMIT",
+      inspectionFailed: true,
+      findings: 1,
+      observedBytes: limitBytes + 257,
+      limitBytes,
+    })
+    expect(event).toMatchObject({
+      observedBytes: limitBytes + 257,
+      limitBytes,
+      findings: 1,
+    })
+    expect(formatGuardDiagnostic(event!)).toContain(`Observed bytes so far: ${limitBytes + 257} (limit: ${limitBytes}).`)
+  }
+})
+
+test("omits invalid byte measurements and rejects invalid finding counts", () => {
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const event = createGuardEvent({
+      boundary: "http",
+      decision: "BLOCK",
+      action: "block",
+      findings: 1,
+      observedBytes: invalid,
+      limitBytes: invalid,
+    })
+    expect(event?.observedBytes).toBeUndefined()
+    expect(event?.limitBytes).toBeUndefined()
+    expect(createGuardEvent({
+      boundary: "tool",
+      decision: "BLOCK",
+      action: "block",
+      findings: invalid,
+    })).toBeUndefined()
+  }
+})
+
+test("retains the bounded finding-count contract independently from byte measurements", () => {
+  const event = createGuardEvent({
+    boundary: "tool",
+    decision: "REDACT",
+    action: "redact",
+    findings: 1_000_001,
+    observedBytes: 1_000_001,
+  })
+  expect(event).toMatchObject({ findings: 1_000_000, observedBytes: 1_000_001 })
+})
+
 test("keeps an unverifiable allowlist failure distinct from a verified policy violation", () => {
   const verifiedViolation = createGuardEvent({
     boundary: "http",

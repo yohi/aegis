@@ -4,7 +4,7 @@ import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import type { Format } from "../parsers/format"
 import { Decision, type InspectionReason } from "../types"
-import { createGuardEvent, publishGuardEvent, type GuardEventSink } from "../guard-event"
+import { createAndPublishGuardEvent, type GuardEventSink } from "../guard-event"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
 
@@ -17,7 +17,7 @@ class BodyReadError extends Error {
 /** Fresh response per event; only fixed codes and numeric limits are exposed. */
 function makeBlockedResponse(reason: InspectionReason, observedBytes?: number, limitBytes?: number): Response {
   const detail = observedBytes === undefined ? "" :
-    ` (observed bytes: ${observedBytes}${limitBytes === undefined ? "" : `, limit: ${limitBytes}`})`
+    ` (observed bytes read so far: ${observedBytes}${limitBytes === undefined ? "" : `, limit: ${limitBytes}`})`
   return Response.json({
     error: {
       message: `Request blocked by Aegis inspection: ${reason}${detail}`,
@@ -52,25 +52,42 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
       inspectionFailed = true,
       category?: string,
       findings = 0,
-    ) => {
+      decision: Decision = Decision.BLOCK,
+    ): boolean => {
       // Install the authoritative BLOCK response before diagnostics. An audit
       // or evidence failure must not permit the original body to escape.
-      event.response = makeBlockedResponse(reason, observedBytes, limitBytes)
+      let protectedRequest = false
       try {
-        event.request = rebuildRequest(original, BLOCKED_BODY)
+        const response = makeBlockedResponse(reason, observedBytes, limitBytes)
+        event.response = response
+        protectedRequest = event.response === response
       } catch {
-        // Bodyless methods and aborted streams may resist replacement.
-        // The host's short-circuit response remains authoritative.
+        // Fall back to replacing the request body if the Host rejects response assignment.
       }
       try {
-        audit.record({ boundary: "http", decision: Decision.BLOCK,
-          failure: reason, observedBytes, limitBytes })
+        const blockedRequest = rebuildRequest(original, BLOCKED_BODY)
+        event.request = blockedRequest
+        protectedRequest = protectedRequest || event.request === blockedRequest
+      } catch {
+        // Bodyless methods and aborted streams may resist replacement.
+      }
+      if (!protectedRequest) return false
+      try {
+        audit.record({
+          boundary: "http",
+          decision,
+          action: "block",
+          failure: reason,
+          count: findings,
+          observedBytes,
+          limitBytes,
+        })
       } catch {
         // Diagnostics cannot undo the short-circuit.
       }
-      publishGuardEvent(createGuardEvent({
+      createAndPublishGuardEvent({
         boundary: "http",
-        decision: Decision.BLOCK,
+        decision,
         action: "block",
         reason,
         inspectionFailed,
@@ -81,8 +98,9 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
         sessionID: event.sessionID,
         agent: event.agent,
         executionKind: event.kind,
-      }), notify)
+      }, notify)
       recordEvidence("session.http.request", "blocked")
+      return true
     }
 
     try {
@@ -116,16 +134,28 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
       const outputBytes = new TextEncoder().encode(bodyOut).byteLength
       if (outputBytes > maxBytes) {
         observedBytes = outputBytes
-        block("HTTP_OUTPUT_SIZE_LIMIT", maxBytes)
+        block("HTTP_OUTPUT_SIZE_LIMIT", maxBytes, false, result.findings[0]?.category, result.findings.length, result.decision)
         return
       }
-      event.request = rebuildRequest(original, bodyOut)
-      audit.record({
-        boundary: "http",
-        decision: result.decision,
-        count: result.findings.length,
-      })
-      publishGuardEvent(createGuardEvent({
+      try {
+        const inspectedRequest = rebuildRequest(original, bodyOut)
+        event.request = inspectedRequest
+        if (event.request !== inspectedRequest) throw new Error("Host did not accept inspected request")
+      } catch {
+        block("INTERNAL_ERROR", undefined, false, result.findings[0]?.category, result.findings.length, result.decision)
+        return
+      }
+      try {
+        audit.record({
+          boundary: "http",
+          decision: result.decision,
+          action: result.decision.toLowerCase() as "allow" | "redact",
+          count: result.findings.length,
+        })
+      } catch {
+        // Audit is independent of the completed request protection action.
+      }
+      createAndPublishGuardEvent({
         boundary: "http",
         decision: result.decision,
         action: result.decision.toLowerCase() as "allow" | "redact",
@@ -137,7 +167,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
         sessionID: event.sessionID,
         agent: event.agent,
         executionKind: event.kind,
-      }), notify)
+      }, notify)
       recordEvidence("session.http.request", result.decision.toLowerCase())
     } catch (error) {
       if (error instanceof BodyReadError) {

@@ -15,6 +15,7 @@ export interface GuardEvent {
   readonly reason?: InspectionReason
   readonly category?: GuardCategory
   readonly findings: number
+  /** Bytes observed up to the decision; on interrupted HTTP reads this is a lower bound. */
   readonly observedBytes?: number
   readonly limitBytes?: number
   readonly sessionID?: string
@@ -80,6 +81,8 @@ export function createGuardEventDeduper(options: {
 
 export function createGuardEvent(input: GuardEventInput): GuardEvent | undefined {
   if (input.decision === "ALLOW") return undefined
+  const findings = safeFindings(input.findings)
+  if (findings === undefined) return undefined
 
   const failed = input.inspectionFailed ??
     (input.reason !== undefined && input.reason !== "POLICY_BLOCK" && input.reason !== "DATABASE_ALLOWLIST")
@@ -93,9 +96,9 @@ export function createGuardEvent(input: GuardEventInput): GuardEvent | undefined
     action: input.action,
     ...(input.reason ? { reason: input.reason } : {}),
     ...(safeCategory(input.category) ? { category: safeCategory(input.category) } : {}),
-    findings: safeCount(input.findings) ?? 0,
-    ...(safeCount(input.observedBytes) !== undefined ? { observedBytes: safeCount(input.observedBytes) } : {}),
-    ...(safeCount(input.limitBytes) !== undefined ? { limitBytes: safeCount(input.limitBytes) } : {}),
+    findings,
+    ...(safeBytes(input.observedBytes) !== undefined ? { observedBytes: safeBytes(input.observedBytes) } : {}),
+    ...(safeBytes(input.limitBytes) !== undefined ? { limitBytes: safeBytes(input.limitBytes) } : {}),
     ...(input.sessionID && SESSION_IDENTIFIER.test(input.sessionID) ? { sessionID: input.sessionID } : {}),
     ...(input.tool && IDENTIFIER.test(input.tool) ? { tool: input.tool } : {}),
     ...(input.agent && IDENTIFIER.test(input.agent) ? { agent: input.agent } : {}),
@@ -113,7 +116,7 @@ export function formatGuardDiagnostic(event: GuardEvent): string {
   const findings = `\nFindings: ${event.findings}.`
   const bytes = event.observedBytes === undefined
     ? ""
-    : `\nObserved bytes: ${event.observedBytes}${event.limitBytes === undefined ? "" : ` (limit: ${event.limitBytes})`}.`
+    : `\nObserved bytes so far: ${event.observedBytes}${event.limitBytes === undefined ? "" : ` (limit: ${event.limitBytes})`}.`
   return `Aegis Guard Event — ${boundary}\nPolicy Decision: ${event.decision}\nApplied Action: ${action}\nInspection: ${event.inspectionStatus}${reason}${category}${findings}${bytes}${nextStep(event)}`
 }
 
@@ -123,6 +126,14 @@ export function publishGuardEvent(event: GuardEvent | undefined, sink: GuardEven
     sink(event)
   } catch {
     // Diagnostics are best-effort and never affect a protection action.
+  }
+}
+
+export function createAndPublishGuardEvent(input: GuardEventInput, sink?: GuardEventSink): void {
+  try {
+    publishGuardEvent(createGuardEvent(input), sink)
+  } catch {
+    // Event construction and delivery are best-effort after protection applies.
   }
 }
 
@@ -136,9 +147,13 @@ function safeCategory(value: string | undefined): GuardCategory | undefined {
   return "other"
 }
 
-function safeCount(value: number | undefined): number | undefined {
+function safeFindings(value: number): number | undefined {
   if (value === undefined || !Number.isSafeInteger(value) || value < 0) return undefined
   return Math.min(value, 1_000_000)
+}
+
+function safeBytes(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
 function nextStep(event: GuardEvent): string {

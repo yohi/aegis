@@ -71,6 +71,75 @@ describe("native plugin entrypoint", () => {
     }
   })
 
+  test("keeps RPC delivery independent when stderr diagnostics fail", async () => {
+    const originalError = console.error
+    const toolHooks = new Map<string, (event: unknown) => void | Promise<void>>()
+    const rpcEvents: unknown[] = []
+    console.error = () => { throw new Error("synthetic stderr failure") }
+    try {
+      await AegisPlugin.setup({
+        options: {},
+        tool: { hook: async (name: string, callback: (event: unknown) => void | Promise<void>) => toolHooks.set(name, callback) },
+        session: { hook: async () => {} },
+        rpc: {
+          register: async () => ({
+            events: { emit: async (_name: string, data: unknown) => { rpcEvents.push(data) } },
+          }),
+        },
+      } as any)
+      await toolHooks.get("execute.after")?.({
+        status: "completed",
+        tool: "read_file",
+        sessionID: "ses_0123456789abcdef",
+        result: { output: { password: "AEGIS_FAKE_STDERR_CANARY" }, content: [], metadata: {} },
+      })
+    } finally {
+      console.error = originalError
+    }
+    expect(rpcEvents).toHaveLength(1)
+    expect(JSON.stringify(rpcEvents)).not.toContain("AEGIS_FAKE_STDERR_CANARY")
+  })
+
+  test("retains enforcement hooks when RPC registration fails", async () => {
+    const toolHooks = new Map<string, unknown>()
+    const sessionHooks = new Map<string, unknown>()
+    await AegisPlugin.setup({
+      options: {},
+      tool: { hook: async (name: string, callback: unknown) => toolHooks.set(name, callback) },
+      session: { hook: async (name: string, callback: unknown) => sessionHooks.set(name, callback) },
+      rpc: { register: async () => { throw new Error("synthetic RPC registration failure") } },
+    } as any)
+    expect(toolHooks.has("execute.after")).toBe(true)
+    expect(sessionHooks.has("http.request")).toBe(true)
+  })
+
+  test("keeps a protected result when RPC event emission fails", async () => {
+    const originalError = console.error
+    const toolHooks = new Map<string, (event: unknown) => void | Promise<void>>()
+    console.error = () => {}
+    try {
+      await AegisPlugin.setup({
+        options: {},
+        tool: { hook: async (name: string, callback: (event: unknown) => void | Promise<void>) => toolHooks.set(name, callback) },
+        session: { hook: async () => {} },
+        rpc: {
+          register: async () => ({
+            events: { emit: async () => { throw new Error("synthetic RPC emit failure") } },
+          }),
+        },
+      } as any)
+      const event = {
+        status: "completed",
+        tool: "read_file",
+        result: { output: { password: "AEGIS_FAKE_RPC_FAILURE_CANARY" }, content: [], metadata: {} },
+      }
+      await toolHooks.get("execute.after")?.(event)
+      expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_RPC_FAILURE_CANARY")
+    } finally {
+      console.error = originalError
+    }
+  })
+
   test("plugin id is aegis", () => {
     expect(AegisPlugin.id).toBe("aegis")
   })

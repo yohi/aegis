@@ -82,6 +82,158 @@ describe("tool result guard", () => {
     expect(event.error!.message).not.toContain("AEGIS_FAKE_PASSWORD_123456")
   })
 
+  test("aggregates Tool Error decisions separately from inspection status", () => {
+    const policyEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, secret: "BLOCK" },
+    })
+    const scenarios = [
+      {
+        error: { message: "password=AEGIS_FAKE_MESSAGE_ALLOW", details: "safe details" },
+        decision: "REDACT",
+        action: "redact",
+        inspectionStatus: "complete",
+      },
+      {
+        error: { message: "password=AEGIS_FAKE_MESSAGE_1", details: { secret: "AEGIS_FAKE_POLICY_1" } },
+        decision: "BLOCK",
+        action: "block",
+        inspectionStatus: "complete",
+      },
+      {
+        error: { message: "password=AEGIS_FAKE_MESSAGE_2", details: '{"password":' },
+        decision: "BLOCK",
+        action: "block",
+        inspectionStatus: "failed",
+        reason: "NESTED_JSON_PARSE_FAILED",
+      },
+      {
+        error: { message: '{"secret":"AEGIS_FAKE_POLICY_2"}', details: '{"password":' },
+        decision: "BLOCK",
+        action: "block",
+        inspectionStatus: "failed",
+        reason: "NESTED_JSON_PARSE_FAILED",
+      },
+      {
+        error: { message: '{"password":', details: '{"secret":"AEGIS_FAKE_POLICY_3"}' },
+        decision: "BLOCK",
+        action: "block",
+        inspectionStatus: "failed",
+        reason: "NESTED_JSON_PARSE_FAILED",
+      },
+    ] as const
+
+    for (const scenario of scenarios) {
+      const events: any[] = []
+      const event = {
+        status: "error",
+        tool: "read_file",
+        error: scenario.error,
+      } as unknown as ToolExecuteAfterEvent
+      createToolGuard(policyEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+      expect(events[0]).toMatchObject({
+        decision: scenario.decision,
+        action: scenario.action,
+        inspectionStatus: scenario.inspectionStatus,
+        ...("reason" in scenario && scenario.reason ? { reason: scenario.reason } : {}),
+      })
+      expect(JSON.stringify(event.error)).not.toContain("AEGIS_FAKE_")
+    }
+  })
+
+  test("retains failed inspection state when configured fail action safely redacts", () => {
+    const redactFailureEngine = new PolicyEngine({
+      ...config,
+      failure: { defaultDecision: "REDACT" },
+    })
+    const events: any[] = []
+    const event = {
+      status: "error",
+      tool: "read_file",
+      error: { message: '{"password":' },
+    } as unknown as ToolExecuteAfterEvent
+    createToolGuard(redactFailureEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events[0]).toMatchObject({
+      decision: "REDACT",
+      action: "redact",
+      inspectionStatus: "failed",
+      findings: 0,
+    })
+    expect(event.error?.message).toContain("[AEGIS_REDACTED]")
+  })
+
+  test("blocks a Tool Error when its error property is non-writable but its surfaces are mutable", () => {
+    const events: any[] = []
+    const event = {
+      status: "error",
+      tool: "read_file",
+      error: { message: '{"password":', details: "synthetic detail" },
+    } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "error", { value: event.error, writable: false })
+
+    createToolGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.error?.message).toBe("[AEGIS BLOCKED: sensitive data removed]")
+    expect(event.error?.details).toBeUndefined()
+    expect(events[0]).toMatchObject({ decision: "BLOCK", action: "block" })
+  })
+
+  test("selects a deterministic reason when Tool Error surfaces fail differently", () => {
+    const smallInputEngine = new PolicyEngine({
+      ...config,
+      limits: { ...config.limits, maxBytes: 64 },
+    })
+    const reasons: Array<string | undefined> = []
+    for (const error of [
+      { message: '{"password":', details: "x".repeat(200) },
+      { message: "x".repeat(200), details: '{"password":' },
+    ]) {
+      const events: any[] = []
+      const event = { status: "error", tool: "read_file", error } as unknown as ToolExecuteAfterEvent
+      createToolGuard(smallInputEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+      reasons.push(events[0]?.reason)
+      expect(events[0]).toMatchObject({ decision: "BLOCK", action: "block", inspectionStatus: "failed" })
+    }
+    expect(reasons).toEqual(["NESTED_JSON_PARSE_FAILED", "NESTED_JSON_PARSE_FAILED"])
+  })
+
+  test("aggregates Tool Result policy BLOCK and inspection failures across surfaces", () => {
+    const policyEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, secret: "BLOCK" },
+    })
+    const scenarios = [
+      {
+        output: { password: "AEGIS_FAKE_RESULT_REDACT" },
+        content: [{ type: "text", text: '{"secret":"AEGIS_FAKE_RESULT_BLOCK"}' }],
+      },
+      {
+        output: '{"password":',
+        content: [{ type: "text", text: '{"secret":"AEGIS_FAKE_RESULT_BLOCK"}' }],
+      },
+      {
+        output: { secret: "AEGIS_FAKE_RESULT_BLOCK" },
+        content: [{ type: "text", text: '{"password":' }],
+      },
+    ]
+    for (const result of scenarios) {
+      const events: any[] = []
+      const event = {
+        status: "completed",
+        tool: "read_file",
+        result: { ...result, metadata: {} },
+      } as unknown as ToolExecuteAfterEvent
+      createToolGuard(policyEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+      expect(events[0]).toMatchObject({
+        decision: "BLOCK",
+        action: "block",
+        inspectionStatus: scenarios.indexOf(result) === 0 ? "complete" : "failed",
+      })
+      expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_RESULT_")
+    }
+  })
+
   test("on REDACT no secret remains in output, content, metadata", () => {
     const audit = fakeAudit()
     const guard = createToolGuard(engine, audit)
@@ -99,6 +251,104 @@ describe("tool result guard", () => {
     expect(resultString).not.toContain("AEGIS_FAKE_PASSWORD_123456")
     expect(resultString).not.toContain("AEGIS_FAKE_TOKEN_123456")
     expect(resultString).toContain("[AEGIS_REDACTED]")
+  })
+
+  test("reports BLOCK action only after frozen result redaction falls back to BLOCK", () => {
+    const events: any[] = []
+    const observedAtNotify: unknown[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    const guard = createToolGuard(engine, { record: (entry) => auditEntries.push(entry) }, (guardEvent) => {
+      events.push(guardEvent)
+      observedAtNotify.push(event.result)
+    })
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: Object.freeze({
+        output: { password: "AEGIS_FAKE_FROZEN_PASSWORD" },
+        content: [{ type: "text", text: "safe" }],
+        metadata: {},
+      }),
+    } as unknown as ToolExecuteAfterEvent
+    guard(event)
+
+    expect(event.result?.output).toEqual({ aegis: "BLOCKED" })
+    expect(events[0]).toMatchObject({ decision: "REDACT", action: "block" })
+    expect(auditEntries[0]).toMatchObject({ decision: "REDACT", action: "block" })
+    expect(observedAtNotify[0]).toBe(event.result)
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_FROZEN_PASSWORD")
+  })
+
+  test("keeps redaction and notifies when Audit fails", () => {
+    const events: any[] = []
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: { password: "AEGIS_FAKE_AUDIT_PASSWORD" }, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+    createToolGuard(engine, { record: () => { throw new Error("synthetic audit failure") } },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_AUDIT_PASSWORD")
+    expect(events[0]).toMatchObject({ decision: "REDACT", action: "redact" })
+  })
+
+  test("keeps redaction when the notification sink throws", () => {
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: { password: "AEGIS_FAKE_NOTIFY_PASSWORD" }, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+    createToolGuard(engine, fakeAudit(), () => { throw new Error("synthetic notification failure") })(event)
+    expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_NOTIFY_PASSWORD")
+  })
+
+  test("keeps redaction when Guard Event construction fails", () => {
+    const originalToISOString = Date.prototype.toISOString
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: { password: "AEGIS_FAKE_EVENT_BUILD_PASSWORD" }, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+    Date.prototype.toISOString = () => { throw new Error("synthetic event construction failure") }
+    try {
+      createToolGuard(engine, fakeAudit(), () => {})(event)
+    } finally {
+      Date.prototype.toISOString = originalToISOString
+    }
+    expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_EVENT_BUILD_PASSWORD")
+  })
+
+  test("counts matching detections in separate records without signature collapse", () => {
+    const events: any[] = []
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: {
+        output: [
+          { password: "AEGIS_FAKE_RECORD_PASSWORD_1" },
+          { password: "AEGIS_FAKE_RECORD_PASSWORD_2" },
+        ],
+        content: [],
+        metadata: {},
+      },
+    } as unknown as ToolExecuteAfterEvent
+    createToolGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events[0]).toHaveProperty("findings", 2)
+    expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_RECORD_PASSWORD_")
+  })
+
+  test("suppresses notification for ALLOW across all Tool Result surfaces", () => {
+    const events: unknown[] = []
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: { status: "ok" }, content: [{ type: "text", text: "safe" }], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+    createToolGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+    expect(events).toHaveLength(0)
+    expect(event.result?.output).toEqual({ status: "ok" })
   })
 
   test("on BLOCK all surfaces are replaced with safe markers", () => {

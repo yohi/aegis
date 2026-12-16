@@ -1,5 +1,6 @@
 const string = { type: "string" } as const
 const nonNegativeInteger = { type: "integer", minimum: 0, maximum: 1_000_000 } as const
+const nonNegativeSafeInteger = { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER } as const
 
 export const GuardRpc = {
   id: "aegis.guard",
@@ -38,8 +39,8 @@ export const GuardRpc = {
           },
           category: { enum: ["credential", "policy", "allowlist", "inspection-failure", "other"] },
           findings: nonNegativeInteger,
-          observedBytes: nonNegativeInteger,
-          limitBytes: nonNegativeInteger,
+          observedBytes: nonNegativeSafeInteger,
+          limitBytes: nonNegativeSafeInteger,
           sessionID: { type: "string", pattern: "^ses_[A-Za-z0-9]{8,64}$" },
           tool: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$" },
           agent: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$" },

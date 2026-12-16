@@ -81,6 +81,66 @@ describe("http egress guard", () => {
     expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_BLOCKED_VALUE")
   })
 
+  test("reports BLOCK action when applying a REDACTed HTTP body fails", async () => {
+    const auditEntries: Record<string, unknown>[] = []
+    const events: any[] = []
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_CANARY"}')
+    Object.defineProperty(event, "request", { value: event.request, writable: false })
+    const audit = { record: (entry: Record<string, unknown>) => auditEntries.push(entry) }
+
+    await createHttpGuard(engine, audit, (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(events[0]).toMatchObject({
+      decision: "REDACT",
+      action: "block",
+      inspectionStatus: "complete",
+    })
+    expect(auditEntries[0]).toMatchObject({ decision: "REDACT", action: "block" })
+    expect(await event.response?.clone().text()).not.toContain("AEGIS_FAKE_HTTP_CANARY")
+  })
+
+  test("keeps HTTP REDACT action and the sanitized body when Audit fails", async () => {
+    const events: any[] = []
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_AUDIT_CANARY"}')
+    const audit = { record: () => { throw new Error("synthetic audit failure") } }
+
+    await createHttpGuard(engine, audit, (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response).toBeUndefined()
+    expect(await event.request.clone().text()).not.toContain("AEGIS_FAKE_HTTP_AUDIT_CANARY")
+    expect(events[0]).toMatchObject({ decision: "REDACT", action: "redact" })
+  })
+
+  test("keeps HTTP REDACT when the notification sink throws", async () => {
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_NOTIFY_CANARY"}')
+    await createHttpGuard(engine, fakeAudit(), () => { throw new Error("synthetic notification failure") })(event)
+    expect(event.response).toBeUndefined()
+    expect(await event.request.clone().text()).not.toContain("AEGIS_FAKE_HTTP_NOTIFY_CANARY")
+  })
+
+  test("reports HTTP output-limit BLOCK separately from the REDACT policy result", async () => {
+    const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    const outputLimitedEngine = new PolicyEngine({
+      ...config,
+      limits: { ...config.limits, maxBytes: 128 },
+      customPatterns: { expand: { pattern: "x", category: "synthetic" } },
+    })
+    const event = makeRequest(JSON.stringify({ note: "x".repeat(50) }))
+    await createHttpGuard(outputLimitedEngine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(events[0]).toMatchObject({
+      decision: "REDACT",
+      action: "block",
+      inspectionStatus: "complete",
+      reason: "HTTP_OUTPUT_SIZE_LIMIT",
+    })
+    expect(auditEntries[0]).toMatchObject({ decision: "REDACT", action: "block" })
+  })
+
   test("emits fixed failure diagnostics without weakening a BLOCK when delivery fails", async () => {
     const secret = "synthetic-payload-canary"
     const event = makeRequest(`{"password":"${secret}"`)
@@ -121,6 +181,30 @@ describe("http egress guard", () => {
     expect(event.response?.status).toBe(400)
     const body = await event.request.clone().text()
     expect(body).toBe("[AEGIS BLOCKED: inspection failed]")
+  })
+
+  test("keeps HTTP response and Guard Event byte measurements aligned at configured ceilings", async () => {
+    for (const maxBytes of [8 * 1024 * 1024, 16 * 1024 * 1024]) {
+      const events: Array<{ observedBytes?: number; limitBytes?: number }> = []
+      const body = "x".repeat(maxBytes + 1)
+      const event = makeRequest(body)
+      const limitedEngine = new PolicyEngine({
+        ...config,
+        limits: { ...config.limits, maxBytes },
+      })
+      await createHttpGuard(limitedEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+      const response = await event.response!.json() as {
+        error: { observed_bytes: number; limit_bytes: number; message: string }
+      }
+      expect(response.error.limit_bytes).toBe(maxBytes)
+      expect(events[0]?.limitBytes).toBe(maxBytes)
+      expect(events[0]?.observedBytes).toBeDefined()
+      expect(response.error.observed_bytes).toBe(events[0]!.observedBytes!)
+      expect(response.error.observed_bytes).toBeGreaterThan(1_000_000)
+      expect(response.error.message).toContain("observed bytes read so far")
+      expect(response.error.observed_bytes).toBeGreaterThan(maxBytes)
+    }
   })
 
   test("blocks redaction expansion without exposing payload in response or audit", async () => {

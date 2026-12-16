@@ -35,6 +35,8 @@ test("shows safe REDACT and BLOCK diagnostics as session-attributed TUI toasts",
     reason: "POLICY_BLOCK",
     category: secret,
     findings: 1,
+    observedBytes: 16 * 1024 * 1024 + 1,
+    limitBytes: 16 * 1024 * 1024,
     sessionID: "ses_fedcba9876543210",
   })
   receive?.({ data: redacted })
@@ -46,5 +48,6 @@ test("shows safe REDACT and BLOCK diagnostics as session-attributed TUI toasts",
   expect(JSON.stringify(toasts)).toContain("ses_fedcba9876543210")
   expect(JSON.stringify(toasts)).toContain("REDACT")
   expect(JSON.stringify(toasts)).toContain("BLOCK")
+  expect(JSON.stringify(toasts)).toContain("Observed bytes so far: 16777217 (limit: 16777216).")
   expect(JSON.stringify(toasts)).not.toContain(secret)
 })
