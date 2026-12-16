@@ -42,6 +42,36 @@ describe("http egress guard", () => {
     expect(body).not.toContain("AEGIS_FAKE_PASSWORD_123456")
   })
 
+  test("blocks bracketed opaque sensitive assignments without leaking the value", async () => {
+    const audit = fakeAudit()
+    const secret = "synthetic-database-value"
+    const event = makeRequest(`[INFO] database_url=${secret}`, { contentType: "text/plain" })
+    await createHttpGuard(engine, audit)(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    expect(await event.response?.clone().text()).not.toContain(secret)
+    expect(JSON.stringify(audit.entries())).not.toContain(secret)
+  })
+
+  test("blocks duplicate-key mixed JSON before restoring it to an HTTP envelope", async () => {
+    const audit = fakeAudit()
+    const secret = "synthetic-duplicate-property-value"
+    for (const redactEnvelope of [false, true]) {
+      const payload: Record<string, unknown> = {
+        messages: [{ role: "user", content: `[INFO] {"data":{"password":"${secret}"},"data":"public"}` }],
+      }
+      if (redactEnvelope) payload.password = "synthetic-envelope-redaction"
+      const event = makeRequest(JSON.stringify(payload))
+      await createHttpGuard(engine, audit)(event)
+
+      expect(event.response?.status).toBe(400)
+      expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+      expect(await event.response?.clone().text()).not.toContain(secret)
+      expect(JSON.stringify(audit.entries())).not.toContain(secret)
+    }
+  })
+
   test("blocks oversized body and does not send original", async () => {
     const audit = fakeAudit()
     const bigBody = "x".repeat(300 * 1024)

@@ -163,11 +163,14 @@ function inspectStructuredText(text: string, format: StructuredFormat, depth: nu
     } catch {
       throw new InspectionBlocked(reason)
     }
+    if (hasDuplicateObjectKeys(line, ctx)) throw new InspectionBlocked(reason)
     const before = findings.count
     const result = walkJsonParsed(parsed, depth, findings, ctx)
+    // Preserve the source only after duplicate members are ruled out and the
+    // complete parsed value has been walked without any redaction.
     if (before === findings.count) return line
     // Keep surrounding whitespace, including the newline before a closing
-    // Markdown fence, so a redacted fragment remains parseable on reentry.
+    // Markdown fence, when serializing the inspected representation.
     const leading = line.length - line.trimStart().length
     const trailing = line.trimEnd().length
     const output = line.slice(0, leading) + JSON.stringify(result ?? null) + line.slice(trailing)
@@ -181,6 +184,41 @@ function inspectStructuredText(text: string, format: StructuredFormat, depth: nu
     checkDeadline(ctx)
     return index % 2 || !line.trim() ? line : inspectOne(line, "nested_jsonl_parse_failed")
   }).join("")
+}
+
+/** Detect duplicate JSON object members before JSON.parse discards earlier ones. */
+function hasDuplicateObjectKeys(text: string, ctx: InspectContext): boolean {
+  accountWork(ctx, text.length)
+  const containers: Array<{ closing: "}" | "]"; keys?: Set<string> }> = []
+  let index = 0
+  while (index < text.length) {
+    if ((index & 4095) === 0) checkDeadline(ctx)
+    const ch = text[index]
+    if (ch === '"') {
+      const start = index++
+      let escaped = false
+      while (index < text.length) {
+        const current = text[index++]
+        if (escaped) escaped = false
+        else if (current === "\\") escaped = true
+        else if (current === '"') break
+      }
+      let next = index
+      while (/[\t\r\n ]/.test(text[next] ?? "") && next < text.length) next++
+      if (text[next] === ":" && containers.at(-1)?.closing === "}") {
+        const key = JSON.parse(text.slice(start, index)) as string
+        const keys = containers.at(-1)!.keys!
+        if (keys.has(key)) return true
+        keys.add(key)
+      }
+      continue
+    }
+    if (ch === "{") containers.push({ closing: "}", keys: new Set() })
+    else if (ch === "[") containers.push({ closing: "]" })
+    else if (ch === "}" || ch === "]") containers.pop()
+    index++
+  }
+  return false
 }
 
 function walkJsonParsed(parsed: unknown, depth: number, findings: { count: number }, ctx: InspectContext): unknown {

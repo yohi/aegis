@@ -110,6 +110,78 @@ describe("Issue #16: distinguish prose from structured data", () => {
     }
   })
 
+  test("bracketed assignments apply configured field and column protection", () => {
+    const redact = (key: string, rules = defaultConfig()) =>
+      new PolicyEngine(rules).evaluate(`[INFO] ${key}=${OPAQUE}`, { format: "text" })
+
+    for (const key of ["database_url", "password"]) {
+      const result = redact(key)
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+
+    const configuredField = defaultConfig()
+    const fieldResult = redact("private_endpoint", {
+      ...configuredField,
+      fieldRules: { ...configuredField.fieldRules, private_endpoint: "REDACT" },
+    })
+    expect(fieldResult.decision).toBe("BLOCK")
+
+    const configuredColumn = defaultConfig()
+    const columnResult = redact("internal_code", {
+      ...configuredColumn,
+      columnRules: { ...configuredColumn.columnRules, internal_code: "REDACT" },
+    })
+    expect(columnResult.decision).toBe("BLOCK")
+
+    const pathConfig = defaultConfig()
+    const pathResult = redact("internal_endpoint", {
+      ...pathConfig,
+      pathRules: { ...pathConfig.pathRules, "*.internal_endpoint": "REDACT" },
+    })
+    expect(pathResult.decision).toBe("BLOCK")
+
+    const sourceConfig = defaultConfig()
+    const sourceEngine = new PolicyEngine({
+      ...sourceConfig,
+      sensitiveSources: { service: { type: "json", sensitiveFields: ["service_password"] } },
+    })
+    const sourceResult = sourceEngine.evaluate(`[INFO] service_password=${OPAQUE}`, { format: "text", sourceId: "service" })
+    expect(sourceResult.decision).toBe("BLOCK")
+    expect(String(sourceResult.value)).not.toContain(OPAQUE)
+
+    const customConfig = defaultConfig()
+    const customResult = new PolicyEngine({
+      ...customConfig,
+      customPatterns: { synthetic: { pattern: "opaque-value-7731", category: "synthetic" } },
+    }).evaluate("[INFO] note=opaque-value-7731", { format: "text" })
+    expect(customResult.decision).toBe("REDACT")
+    expect(String(customResult.value)).not.toContain(OPAQUE)
+
+    const blocked = redact("blocked_value", {
+      ...defaultConfig(),
+      fieldRules: { ...defaultConfig().fieldRules, blocked_value: "BLOCK" },
+    })
+    expect(blocked.decision).toBe("BLOCK")
+  })
+
+  test("safe assignments and ordinary bracketed logs remain allowed", () => {
+    expect(nested("[INFO] retry_count=3").decision).toBe("ALLOW")
+    expect(nested("[INFO] Status: completed").decision).toBe("ALLOW")
+  })
+
+  test("duplicate keys in mixed JSON islands fail closed without restoring raw secrets", () => {
+    for (const text of [
+      '[INFO] details: {"data":{"password":"' + OPAQUE + '"},"data":"public"}',
+      '[INFO] details: ```json\n{"data":{"password":"' + OPAQUE + '"},"data":"public"}\n```',
+      '[INFO] details: ```jsonl\n{"data":{"password":"' + OPAQUE + '"},"data":"public"}\n```',
+    ]) {
+      const result = nested(text)
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
   test("database source never treats embedded fragments as proof for unrelated text", () => {
     const db = new PolicyEngine({
       ...defaultConfig(),

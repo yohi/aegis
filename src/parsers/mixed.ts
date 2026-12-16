@@ -106,6 +106,11 @@ function rejectLooseFields(text: string, ctx: InspectContext): void {
     checkDeadline(ctx)
     if (isSensitiveName(match[1], ctx)) throw new InspectionBlocked("ambiguous_mixed_fields")
   }
+  const assignment = /(?:^|[\s;,])([\w.-]{1,128})[ \t]*=[ \t]*([^\s;,]+)/g
+  for (const match of text.matchAll(assignment)) {
+    checkDeadline(ctx)
+    if (isSensitiveName(match[1], ctx)) throw new InspectionBlocked("ambiguous_mixed_fields")
+  }
   // An unquoted comma-separated array is neither a recognized prose label
   // nor JSON. In newly accepted bracketed prose it remains ambiguous.
   if (/\[[^\[\]\r\n]{0,256},[^\[\]\r\n]{0,256}\]/.test(text)) {
