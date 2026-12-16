@@ -213,7 +213,7 @@ export class PolicyEngine {
       // budget no larger than maxBytes. HTTP uses the separate work budget.
       maxWorkBytes: structured ? Math.min(this.limits.maxBytes, this.limits.maxWorkBytes) : this.limits.maxWorkBytes,
       maxDepth: this.config.limits.maxDepth,
-      deadline: Date.now() + this.config.limits.maxDurationMs,
+      deadline: performance.now() + this.config.limits.maxDurationMs,
       formatExplicit,
       rules,
       observed: new Set<string>(),

@@ -169,7 +169,7 @@ function makeDefaultContext(args: DefaultContextArgs): InspectContext {
     maxBytes: args.maxBytes,
     maxWorkBytes: args.maxWorkBytes,
     maxDepth: args.maxDepth,
-    deadline: Date.now() + args.maxDurationMs,
+    deadline: performance.now() + args.maxDurationMs,
     formatExplicit: args.formatExplicit,
     rules,
     observed: new Set<string>(),

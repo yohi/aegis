@@ -7,7 +7,8 @@ describe("configuration schema", () => {
     expect(config.enabled).toBe(true)
     expect(config.toolResult.enabled).toBe(true)
     expect(config.http.enabled).toBe(true)
-    expect(config.limits.maxBytes).toBe(256 * 1024)
+    expect(config.limits.maxBytes).toBe(8 * 1024 * 1024)
+    expect(config.limits.maxWorkBytes).toBe(32 * 1024 * 1024)
     expect(config.limits.maxDepth).toBe(64)
     expect(config.failure.defaultDecision).toBe("BLOCK")
     expect(config.audit.enabled).toBe(false)
@@ -42,4 +43,17 @@ describe("configuration schema", () => {
     expect(restricted).toBe(false)
     expect(config.enabled).toBe(true)
   })
+})
+
+test("resource settings are independent positive integers with absolute ceilings", () => {
+  expect(validateConfig({ limits: { maxBytes: 1024, maxWorkBytes: 4096 } }).valid).toBe(true)
+  for (const limits of [
+    { maxBytes: 16 * 1024 * 1024 + 1 },
+    { maxWorkBytes: 64 * 1024 * 1024 + 1 },
+    { maxBytes: 1.5 }, { maxWorkBytes: 0 }, { maxDepth: 129 }, { maxDurationMs: 30001 },
+  ]) {
+    const result = loadConfig({ limits })
+    expect(result.restricted).toBe(true)
+    expect(result.config.failure.defaultDecision).toBe("BLOCK")
+  }
 })

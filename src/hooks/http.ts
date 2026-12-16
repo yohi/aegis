@@ -54,8 +54,12 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
         // Bodyless methods and aborted streams may resist replacement.
         // The host's short-circuit response remains authoritative.
       }
-      audit.record({ boundary: "http", decision: Decision.BLOCK,
-        failure: reason, observedBytes, limitBytes })
+      try {
+        audit.record({ boundary: "http", decision: Decision.BLOCK,
+          failure: reason, observedBytes, limitBytes })
+      } catch {
+        // Diagnostics cannot undo the short-circuit.
+      }
       recordEvidence("session.http.request", "blocked")
     }
 
@@ -84,7 +88,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
       const outputBytes = new TextEncoder().encode(bodyOut).byteLength
       if (outputBytes > maxBytes) {
         observedBytes = outputBytes
-        block("HTTP_BODY_SIZE_LIMIT", maxBytes)
+        block("HTTP_OUTPUT_SIZE_LIMIT", maxBytes)
         return
       }
       event.request = rebuildRequest(original, bodyOut)
@@ -108,45 +112,48 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
 async function readBodyWithLimit(request: Request, maxBytes: number, durationMs: number): Promise<{ text: string; bytes: number }> {
   if (!request.body) return { text: "", bytes: 0 }
   const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
+  let bytes = new Uint8Array(Math.min(maxBytes, 64 * 1024))
   let total = 0
+  const deadline = performance.now() + durationMs
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new BodyReadError("HTTP_BODY_READ_TIMEOUT", total)), durationMs)
   })
-  try {
+  const consume = async () => {
     while (true) {
-      const { done, value } = await Promise.race([reader.read(), timeout])
-      if (done) break
-      total += value.byteLength
-      if (total > maxBytes) throw new BodyReadError("HTTP_BODY_SIZE_LIMIT", total)
-      chunks.push(value)
+      if (performance.now() > deadline) throw new BodyReadError("HTTP_BODY_READ_TIMEOUT", total)
+      const { done, value } = await reader.read()
+      if (done) return
+      if (total + value.byteLength > maxBytes) {
+        throw new BodyReadError("HTTP_BODY_SIZE_LIMIT", total + value.byteLength)
+      }
+      // Bounded growing buffer: do not retain one object per stream chunk.
+      const required = total + value.byteLength
+      if (required > bytes.length) {
+        const grown = new Uint8Array(Math.min(maxBytes, Math.max(required, bytes.length * 2)))
+        grown.set(bytes.subarray(0, total))
+        bytes = grown
+      }
+      bytes.set(value, total)
+      total = required
     }
+  }
+  try {
+    // One race for the entire stream avoids accumulating a timeout listener
+    // for every chunk. The in-loop deadline also covers rapid tiny chunks.
+    await Promise.race([consume(), timeout])
     try {
-      return { text: new TextDecoder("utf-8", { fatal: true }).decode(concat(chunks)), bytes: total }
+      return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, total)), bytes: total }
     } catch {
       throw new BodyReadError("INVALID_UTF8", total)
     }
   } catch (error) {
-    // Do not drain or wait for an untrusted, oversized or stalled stream.
     void reader.cancel().catch(() => {})
     throw error
   } finally {
     if (timer !== undefined) clearTimeout(timer)
     reader.releaseLock()
   }
-}
-
-function concat(chunks: Uint8Array[]): Uint8Array {
-  let length = 0
-  for (const chunk of chunks) length += chunk.byteLength
-  const result = new Uint8Array(length)
-  let offset = 0
-  for (const chunk of chunks) {
-    result.set(chunk, offset)
-    offset += chunk.length
-  }
-  return result
 }
 
 function formatFromContentType(contentType: string): ReturnType<typeof detectFormat> | undefined {

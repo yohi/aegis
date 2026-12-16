@@ -145,7 +145,7 @@ export function accountInput(ctx: InspectContext, text: string) {
 }
 
 export function checkDeadline(ctx: InspectContext) {
-  if (Date.now() > ctx.deadline) {
+  if (performance.now() > ctx.deadline) {
     throw new InspectionBlocked("inspection_deadline_exceeded")
   }
 }

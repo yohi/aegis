@@ -64,7 +64,7 @@ function walkJson(
 ): unknown {
   if (depth > ctx.maxDepth) throw new InspectionBlocked("max_depth_exceeded")
   checkDeadline(ctx)
-  accountWork(ctx, 1)
+  accountWork(ctx, 16)
 
   if (key !== undefined) {
     const decision = surfaceDecision(key, path, ctx)

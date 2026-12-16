@@ -44,10 +44,10 @@ describe("http egress guard", () => {
 
   test("blocks oversized body and does not send original", async () => {
     const audit = fakeAudit()
-    const guard = createHttpGuard(engine, audit)
     const bigBody = "x".repeat(300 * 1024)
     const event = makeRequest(bigBody)
-    await guard(event)
+    const boundedGuard = createHttpGuard(new PolicyEngine({ ...config, limits: { ...config.limits, maxBytes: 256 * 1024 } }), audit)
+    await boundedGuard(event)
     expect(event.response?.status).toBe(400)
     const body = await event.request.clone().text()
     expect(body).toBe("[AEGIS BLOCKED: inspection failed]")

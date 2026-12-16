@@ -40,7 +40,7 @@ export interface DecisionResult {
 
 /** Fixed diagnostic vocabulary; never expose arbitrary parser/field strings. */
 export type InspectionReason =
-  | "HTTP_BODY_SIZE_LIMIT" | "HTTP_BODY_READ_TIMEOUT" | "INVALID_UTF8"
+  | "HTTP_BODY_SIZE_LIMIT" | "HTTP_OUTPUT_SIZE_LIMIT" | "HTTP_BODY_READ_TIMEOUT" | "INVALID_UTF8"
   | "INPUT_SIZE_LIMIT" | "WORK_BUDGET_LIMIT" | "DEPTH_LIMIT" | "DEADLINE"
   | "JSON_PARSE_FAILED" | "TABLE_PARSE_FAILED" | "POLICY_BLOCK"
   | "DATABASE_ALLOWLIST" | "UNKNOWN_SOURCE" | "INTERNAL_ERROR"
