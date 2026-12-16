@@ -166,7 +166,11 @@ function inspectStructuredText(text: string, format: StructuredFormat, depth: nu
     const before = findings.count
     const result = walkJsonParsed(parsed, depth, findings, ctx)
     if (before === findings.count) return line
-    const output = JSON.stringify(result ?? null)
+    // Keep surrounding whitespace, including the newline before a closing
+    // Markdown fence, so a redacted fragment remains parseable on reentry.
+    const leading = line.length - line.trimStart().length
+    const trailing = line.trimEnd().length
+    const output = line.slice(0, leading) + JSON.stringify(result ?? null) + line.slice(trailing)
     accountWork(ctx, Math.max(0, utf8ByteLength(output) - utf8ByteLength(line)))
     return output
   }

@@ -138,7 +138,8 @@ function isSensitiveName(name: string, ctx: InspectContext): boolean {
   const column = columnRuleDecision(name, ctx)
   const lc = name.toLowerCase()
   const configuredPath = [...ctx.rules.pathRules, ...ctx.rules.sensitivePaths].some((rule) =>
-    rule.decision !== "ALLOW" && ["*", "**", lc].includes(rule.segments.at(-1)?.toLowerCase() ?? ""))
+    rule.decision !== "ALLOW" && (rule.segments.some((segment) => segment.toLowerCase() === lc) ||
+      (rule.segments.length === 1 && ["*", "**"].includes(rule.segments[0]))))
   return configuredPath || field === "BLOCK" || field === "REDACT" ||
     column === "BLOCK" || column === "REDACT" || Boolean(fieldRuleForKey(name))
 }

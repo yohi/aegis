@@ -73,6 +73,8 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(content).toContain(PUBLIC)
     expect(content).toContain(fence + "jsonl")
     expect(content).toContain("id,password\n1," + REDACTED)
+    expect(content).toContain('"}\n' + fence)
+    expect(engine.evaluate(String(result.value), { format: "json" }).decision).not.toBe("BLOCK")
   })
 
   test("malformed declared and nested data do not use a text fallback", () => {
