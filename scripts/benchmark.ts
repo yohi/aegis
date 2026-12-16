@@ -2,7 +2,15 @@ import { PolicyEngine } from "../src/policies/engine.ts"
 import { defaultConfig } from "../src/config/schema.ts"
 import { createToolGuard } from "../src/hooks/tool.ts"
 import { createHttpGuard } from "../src/hooks/http.ts"
-import type { ToolExecuteAfterEvent } from "@opencode/plugin"
+
+type ToolExecuteAfterEvent = {
+  status: "completed" | "error"
+  tool: string
+  sessionID?: string
+  agent?: string
+  result?: { output?: unknown; content?: unknown; metadata?: unknown }
+  error?: { message?: string; details?: unknown }
+}
 
 const config = defaultConfig()
 const engine = new PolicyEngine(config)
@@ -38,7 +46,7 @@ function makeHttpEvent(body: string): { sessionID: string; agent: string; model:
 function makeToolEvent(surface: unknown): ToolExecuteAfterEvent {
   return {
     tool: "read_fixture",
-    status: "success" as const,
+    status: "completed" as const,
     result: surface,
   } as unknown as ToolExecuteAfterEvent
 }

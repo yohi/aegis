@@ -62,6 +62,23 @@ test("does not create diagnostics for ALLOW", () => {
   expect(event).toBeUndefined()
 })
 
+test("keeps ALLOW diagnostics when the applied action is BLOCK", () => {
+  const event = createGuardEvent({
+    boundary: "http",
+    decision: "ALLOW",
+    action: "block",
+    reason: "INTERNAL_ERROR",
+    inspectionFailed: false,
+    findings: 0,
+  })
+
+  expect(event).toMatchObject({
+    decision: "ALLOW",
+    action: "block",
+    reason: "INTERNAL_ERROR",
+  })
+})
+
 test("keeps configured byte limits and observed lower bounds above one megabyte", () => {
   for (const limitBytes of [8 * 1024 * 1024, 16 * 1024 * 1024]) {
     const event = createGuardEvent({

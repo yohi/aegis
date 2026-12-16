@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
-import type { SessionHttpRequestEvent } from "@opencode/plugin"
+import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 
 function fakeAudit() {
   const entries: Record<string, unknown>[] = []
@@ -12,7 +12,7 @@ function fakeAudit() {
   }
 }
 
-function makeRequest(body: string, opts: { contentType?: string; auth?: string } = {}): SessionHttpRequestEvent {
+function makeRequest(body: string, opts: { contentType?: string; auth?: string } = {}): SessionHttpRequest {
   const headers: Record<string, string> = { "content-type": opts.contentType ?? "application/json" }
   if (opts.auth) headers["authorization"] = opts.auth
   return {
@@ -98,6 +98,37 @@ describe("http egress guard", () => {
     })
     expect(auditEntries[0]).toMatchObject({ decision: "REDACT", action: "block" })
     expect(await event.response?.clone().text()).not.toContain("AEGIS_FAKE_HTTP_CANARY")
+  })
+
+  test("preserves the engine REDACT decision when an inspection failure applies BLOCK", async () => {
+    const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    const redactFailureEngine = new PolicyEngine({
+      ...config,
+      failure: { defaultDecision: "REDACT" },
+    })
+    const event = makeRequest('{"password":')
+
+    await createHttpGuard(redactFailureEngine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(auditEntries[0]).toMatchObject({ decision: "REDACT", action: "block" })
+    expect(events[0]).toMatchObject({ decision: "REDACT", action: "block" })
+  })
+
+  test("emits a Guard Event when ALLOW request replacement fails and BLOCK is applied", async () => {
+    const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    const event = makeRequest('{"status":"ok"}')
+    Object.defineProperty(event, "request", { value: event.request, writable: false })
+
+    await createHttpGuard(engine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(auditEntries[0]).toMatchObject({ decision: "ALLOW", action: "block" })
+    expect(events[0]).toMatchObject({ decision: "ALLOW", action: "block" })
   })
 
   test("keeps HTTP REDACT action and the sanitized body when Audit fails", async () => {

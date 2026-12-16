@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import AegisPlugin from "../src/server"
+import { defaultConfig } from "../src/config/schema"
+import { PolicyEngine } from "../src/policies/engine"
 
 describe("native plugin entrypoint", () => {
   test("registers tool and http hooks", async () => {
@@ -69,6 +71,70 @@ describe("native plugin entrypoint", () => {
         sessionID: "ses_0123456789abcdef",
         tool: "read_file",
       })
+    } finally {
+      console.error = originalError
+    }
+  })
+
+  test("deduplicates same-session HTTP events despite changed canary, findings, and bytes", async () => {
+    const originalError = console.error
+    const sessionHooks = new Map<string, (event: any) => void | Promise<void>>()
+    const rpcEvents: Array<{ name: string; data: any }> = []
+    console.error = () => {}
+    try {
+      await AegisPlugin.setup({
+        options: {},
+        tool: { hook: async () => {} },
+        session: {
+          hook: async (name: string, callback: (event: any) => void | Promise<void>) =>
+            sessionHooks.set(name, callback),
+        },
+        rpc: {
+          register: async () => ({
+            events: {
+              emit: async (name: string, data: unknown) => { rpcEvents.push({ name, data }) },
+            },
+          }),
+        },
+      } as any)
+      const hook = sessionHooks.get("http.request")
+      const firstBody = '{"password":"AEGIS_FAKE_HTTP_DEDUPE_1"}'
+      const secondBody = '{"password":"AEGIS_FAKE_HTTP_DEDUPE_2","token":"AEGIS_FAKE_HTTP_DEDUPE_3"}'
+      const engine = new PolicyEngine(defaultConfig())
+      const firstResult = engine.evaluate(firstBody, { boundary: "http", format: "json" })
+      const secondResult = engine.evaluate(secondBody, { boundary: "http", format: "json" })
+      const firstBytes = new TextEncoder().encode(firstBody).byteLength
+      const secondBytes = new TextEncoder().encode(secondBody).byteLength
+      const makeEvent = (body: string) => ({
+        sessionID: "ses_0123456789abcdef",
+        agent: "build",
+        model: "aegis-mock-model",
+        kind: "primary",
+        request: new Request("http://127.0.0.1/v1/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+        }),
+      })
+
+      await hook?.(makeEvent(firstBody))
+      await hook?.(makeEvent(secondBody))
+
+      expect(firstResult.decision).toBe("REDACT")
+      expect(secondResult.decision).toBe(firstResult.decision)
+      expect(firstResult.findings).toHaveLength(1)
+      expect(secondResult.findings).toHaveLength(2)
+      expect(secondResult.findings[0]?.category).toBe(firstResult.findings[0]?.category)
+      expect(secondBytes).toBeGreaterThan(firstBytes)
+      expect(rpcEvents).toHaveLength(1)
+      expect(rpcEvents[0]?.name).toBe("guard")
+      expect(rpcEvents[0]?.data).toMatchObject({
+        decision: "REDACT",
+        action: "redact",
+        findings: 1,
+        observedBytes: firstBytes,
+      })
+      expect(JSON.stringify(rpcEvents)).not.toContain("AEGIS_FAKE_HTTP_DEDUPE_")
     } finally {
       console.error = originalError
     }

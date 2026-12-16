@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import type { Plugin, PluginContext } from "@opencode/plugin"
+import type { Plugin as OpenCodePlugin } from "@opencode/plugin"
 import { loadConfig, defaultConfig } from "./config/schema"
 import { recordEvidence } from "./utils/evidence"
 import { PolicyEngine } from "./policies/engine"
@@ -19,9 +19,9 @@ function readExternalConfig(): unknown {
   }
 }
 
-const AegisPlugin: Plugin = {
+const AegisPlugin: OpenCodePlugin.Plugin = {
   id: "aegis",
-  async setup(ctx: PluginContext) {
+  async setup(ctx: OpenCodePlugin.Context) {
     const optionsConfig = ctx.options?.config
     const externalConfig = readExternalConfig()
     const rawConfig = optionsConfig ?? externalConfig ?? {}
@@ -71,7 +71,7 @@ const AegisPlugin: Plugin = {
     await ctx.session.hook("http.request", createHttpGuard(engine, audit, notifyGuardEvent))
     try {
       const rpc = await ctx.rpc.register(GuardRpc, {})
-      emitGuardEvent = (event) => rpc.events.emit("guard", event)
+      emitGuardEvent = (event) => rpc.events.emit("guard", event as unknown as Record<string, unknown>)
     } catch {
       // RPC is an observability channel only. Guard hooks still register and
       // enforce when the TUI event transport is unavailable.

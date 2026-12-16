@@ -164,7 +164,7 @@ export class PolicyEngine {
     source: ResolvedSource | undefined,
     findings: readonly Detection[],
     reason: InspectionReason,
-    inspectionFailed = false,
+    inspectionFailed: boolean,
   ): DecisionResult {
     // Failure decisions deliberately exclude ALLOW: a validated config can
     // only choose REDACT or BLOCK, so inspection failures never fail open.

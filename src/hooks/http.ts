@@ -1,4 +1,4 @@
-import type { SessionHttpRequestEvent } from "@opencode/plugin"
+import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
@@ -42,7 +42,7 @@ function rebuildRequest(original: Request, body: string): Request {
 }
 
 export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: GuardEventSink) {
-  return async function httpGuard(event: SessionHttpRequestEvent): Promise<void> {
+  return async function httpGuard(event: SessionHttpRequest): Promise<void> {
     const original = event.request
     const maxBytes = engine.limits.maxBytes
     let observedBytes: number | undefined
@@ -126,6 +126,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
           result.inspectionFailed ?? false,
           result.findings[0]?.category,
           result.findings.length,
+          result.decision,
         )
         return
       }

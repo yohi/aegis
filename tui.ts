@@ -7,7 +7,7 @@ const AegisTuiPlugin: TuiPlugin.Definition = {
   setup(context) {
     const rpc = context.client.rpc(GuardRpc)
     return rpc.events.on("guard", (event) => {
-      const guard = event.data as GuardEvent
+      const guard = event.data as unknown as GuardEvent
       context.ui.toast.show({
         title: guard.action === "block" ? "Aegis — BLOCK" : "Aegis — REDACT",
         message: formatGuardDiagnostic(guard),

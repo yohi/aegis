@@ -3,7 +3,15 @@ import { createToolGuard } from "../../src/hooks/tool"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
 import { Decision } from "../../src/types"
-import type { ToolExecuteAfterEvent } from "@opencode/plugin"
+
+type ToolExecuteAfterEvent = {
+  status: "completed" | "error"
+  tool: string
+  sessionID?: string
+  agent?: string
+  result?: { output?: unknown; content?: unknown; metadata?: unknown }
+  error?: { message?: string; details?: unknown }
+}
 
 function fakeAudit() {
   const entries: Record<string, unknown>[] = []

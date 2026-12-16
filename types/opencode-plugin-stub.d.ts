@@ -2,24 +2,83 @@
 // The real types are provided by the OpenCode host at runtime; this stub is
 // used only for local type checking and unit tests.
 
-declare module "@opencode/plugin" {
-  export interface ToolExecuteAfterEvent {
-    readonly status: "completed" | "error"
-    readonly tool: string
-    readonly sessionID?: string
-    readonly agent?: string
-    result?: {
-      output?: unknown
-      content?: unknown
-      metadata?: unknown
-    }
-    error?: {
-      message?: string
-      details?: unknown
-    }
+declare namespace OpenCodePluginStub {
+  type PortableRpcDefinition = {
+    readonly id: string
+    readonly methods: Readonly<Record<string, {
+      readonly input: unknown
+      readonly output: unknown
+    }>> & { readonly events?: never }
+    readonly events: Readonly<Record<string, { readonly schema: unknown }>>
   }
 
-  export interface SessionHttpRequestEvent {
+  type RpcHandlers<Definition extends PortableRpcDefinition> = {
+    readonly [Name in keyof Definition["methods"]]: (
+      input: unknown,
+      context: {
+        readonly signal: AbortSignal
+        readonly error: (name: string, message: string, data?: unknown) => unknown
+      },
+    ) => Promise<unknown>
+  }
+
+  type RpcClient<Definition extends PortableRpcDefinition> = {
+    readonly [Name in keyof Definition["methods"]]: (input: unknown) => Promise<unknown>
+  } & {
+    readonly events: {
+      on<Name extends keyof Definition["events"] & string>(
+        name: Name,
+        handler: (event: {
+          readonly type: string
+          readonly data: unknown
+          readonly location: unknown
+        }) => Promise<void> | void,
+        options?: { readonly signal?: AbortSignal },
+      ): () => void
+  }
+}
+}
+
+declare module "@opencode/plugin" {
+  export namespace Plugin {
+    export interface Context {
+      readonly options: Readonly<Record<string, unknown>>
+      readonly tool: {
+        readonly hook: (
+          name: "execute.after",
+          callback: (event: import("@opencode/plugin/promise/tool").ToolHooks["execute.after"]) => Promise<void> | void,
+        ) => Promise<unknown>
+      }
+      readonly session: {
+        readonly hook: (
+          name: "http.request",
+          callback: (event: import("@opencode/plugin/promise/session").SessionHttpRequest) => Promise<void> | void,
+        ) => Promise<unknown>
+      }
+      readonly rpc: {
+        register<const Definition extends OpenCodePluginStub.PortableRpcDefinition>(
+          definition: Definition,
+          handlers: OpenCodePluginStub.RpcHandlers<Definition>,
+        ): Promise<{
+          readonly dispose: () => Promise<void>
+          readonly events: {
+            emit(name: keyof Definition["events"] & string, data: unknown): Promise<void>
+          }
+        }>
+      }
+    }
+
+    export interface Plugin {
+      readonly id: string
+      readonly setup: (context: Context) => Promise<void> | void
+    }
+
+    export function define(plugin: Plugin): Plugin
+  }
+}
+
+declare module "@opencode/plugin/promise/session" {
+  export interface SessionHttpRequest {
     readonly sessionID: string
     readonly agent: string
     readonly model: string
@@ -27,55 +86,46 @@ declare module "@opencode/plugin" {
     request: Request
     response?: Response
   }
+}
 
-  export interface ToolDomain {
-    hook: <Name extends "execute.after" | "execute.before" | "inspect" | "transform">(
-      name: Name,
-      callback: (event: ToolExecuteAfterEvent) => Promise<void> | void,
-    ) => Promise<void>
-  }
-
-  export interface SessionDomain {
-    hook: <Name extends "http.request" | "http.response" | "experimental.ws.send" | "experimental.ws.receive">(
-      name: Name,
-      callback: (event: SessionHttpRequestEvent) => Promise<void> | void,
-    ) => Promise<void>
-  }
-
-  export interface PluginOptions {
-    [key: string]: unknown
-  }
-
-  export interface PluginContext {
-    readonly options: PluginOptions
-    readonly tool: ToolDomain
-    readonly session: SessionDomain
-    readonly rpc: {
-      register(definition: unknown, handlers: Record<string, never>): Promise<{
-        events: {
-          emit(name: string, data: unknown): Promise<void>
+declare module "@opencode/plugin/promise/tool" {
+  export interface ToolHooks {
+    readonly "execute.after":
+      | {
+          readonly status: "completed"
+          readonly tool: string
+          readonly sessionID?: string
+          readonly agent?: string
+          readonly messageID?: string
+          readonly id?: string
+          result: {
+            output?: unknown
+            content?: unknown
+            metadata?: unknown
+          }
         }
-      }>
-    }
+      | {
+          readonly status: "error"
+          readonly tool: string
+          readonly sessionID?: string
+          readonly agent?: string
+          readonly messageID?: string
+          readonly id?: string
+          error: {
+            message?: string
+            details?: unknown
+          }
+        }
   }
-
-  export interface Plugin {
-    readonly id: string
-    readonly setup: (context: PluginContext) => Promise<void> | void
-  }
-
-  export function define(plugin: Plugin): Plugin
 }
 
 declare module "@opencode/plugin/tui" {
   export namespace Plugin {
     interface Context {
       readonly client: {
-        rpc(definition: unknown): {
-          events: {
-            on(name: string, handler: (event: { data: unknown }) => void): () => void
-          }
-        }
+        rpc<Definition extends OpenCodePluginStub.PortableRpcDefinition>(
+          definition: Definition,
+        ): OpenCodePluginStub.RpcClient<Definition>
       }
       readonly ui: {
         readonly toast: {
@@ -83,6 +133,7 @@ declare module "@opencode/plugin/tui" {
             readonly title?: string
             readonly message: string
             readonly variant?: "info" | "success" | "warning" | "error"
+            readonly duration?: number
             readonly sessionID?: string
           }): void
         }
@@ -90,7 +141,7 @@ declare module "@opencode/plugin/tui" {
     }
     interface Definition {
       readonly id: string
-      readonly setup: (context: Context) => (() => void) | void
+      readonly setup: (context: Context) => Promise<(() => void) | void> | (() => void) | void
     }
   }
 }

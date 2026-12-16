@@ -2,14 +2,14 @@ import { describe, expect, test } from "bun:test"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig, loadConfig } from "../../src/config/schema"
-import type { SessionHttpRequestEvent } from "@opencode/plugin"
+import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 
 const CANARY = "AEGIS_FAKE_KEY_123456789"
 const PUBLIC = "AEGIS_PUBLIC_STATUS_7F31"
 const BLOCK = "[AEGIS BLOCKED: inspection failed]"
 const encoder = new TextEncoder()
 
-function event(body: string | Uint8Array | ReadableStream<Uint8Array>, mime = "application/json", responses = true): SessionHttpRequestEvent {
+function event(body: string | Uint8Array | ReadableStream<Uint8Array>, mime = "application/json", responses = true): SessionHttpRequest {
   return {
     sessionID: "synthetic", agent: "synthetic", model: "synthetic", kind: "compaction",
     request: new Request(responses ? "http://127.0.0.1/v1/responses" : "http://127.0.0.1/v1/chat/completions", {
@@ -26,7 +26,7 @@ function guard(limits: Record<string, number> = {}, extra: Record<string, unknow
   return { run, entries }
 }
 
-async function blocked(e: SessionHttpRequestEvent, code: string) {
+async function blocked(e: SessionHttpRequest, code: string) {
   expect(e.response?.status).toBe(400)
   const detail = await e.response!.json() as { error: { code: string; type: string; message: string; observed_bytes?: number; limit_bytes?: number } }
   expect(detail.error.type).toBe("aegis_blocked")

@@ -1,4 +1,3 @@
-import type { ToolExecuteAfterEvent } from "@opencode/plugin"
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
@@ -10,6 +9,21 @@ const BLOCKED_OUTPUT = { aegis: "BLOCKED" }
 const BLOCKED_CONTENT = [{ type: "text", text: "[AEGIS BLOCKED: sensitive data removed]" }]
 const BLOCKED_METADATA = { aegis: "BLOCKED" }
 const BLOCKED_ERROR = { message: "[AEGIS BLOCKED: sensitive data removed]" }
+type ToolExecuteAfterEvent = {
+  status: "completed" | "error"
+  tool: string
+  sessionID?: string
+  agent?: string
+  result?: {
+    output?: unknown
+    content?: unknown
+    metadata?: unknown
+  }
+  error?: {
+    message?: string
+    details?: unknown
+  }
+}
 
 function blockedResult() {
   return { output: BLOCKED_OUTPUT, content: BLOCKED_CONTENT, metadata: BLOCKED_METADATA }
@@ -213,7 +227,9 @@ function applyErrorOutcomes(
     const current = event.error
     const redactedError = {
       ...current,
-      ...(message.kind === "redact" && typeof message.value === "string" ? { message: message.value } : {}),
+      message: message.kind === "redact" && typeof message.value === "string"
+        ? message.value
+        : current?.message,
       ...(details.kind === "redact" ? { details: details.value } : {}),
     }
     event.error = redactedError

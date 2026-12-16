@@ -45,6 +45,16 @@ export type GuardEventSink = (event: GuardEvent) => void
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
 const SESSION_IDENTIFIER = /^ses_[A-Za-z0-9]{8,64}$/
 const EXECUTION_KINDS = new Set<string>(["primary", "compaction", "title", "generate"])
+const BOUNDARY_LABELS: Record<Boundary, string> = {
+  tool: "Tool Result",
+  http: "HTTP Egress",
+  ws: "WebSocket",
+}
+const ACTION_LABELS: Record<GuardAction, string> = {
+  allow: "allow",
+  redact: "redact (processing continues)",
+  block: "block (processing stops)",
+}
 
 export function createGuardEventDeduper(options: {
   readonly maxEntries?: number
@@ -80,10 +90,13 @@ export function createGuardEventDeduper(options: {
 }
 
 export function createGuardEvent(input: GuardEventInput): GuardEvent | undefined {
-  if (input.decision === "ALLOW") return undefined
+  if (input.decision === "ALLOW" && input.action === "allow") return undefined
   const findings = safeFindings(input.findings)
   if (findings === undefined) return undefined
 
+  const category = safeCategory(input.category)
+  const observedBytes = safeBytes(input.observedBytes)
+  const limitBytes = safeBytes(input.limitBytes)
   const failed = input.inspectionFailed ??
     (input.reason !== undefined && input.reason !== "POLICY_BLOCK" && input.reason !== "DATABASE_ALLOWLIST")
   return {
@@ -95,10 +108,10 @@ export function createGuardEvent(input: GuardEventInput): GuardEvent | undefined
     decision: input.decision,
     action: input.action,
     ...(input.reason ? { reason: input.reason } : {}),
-    ...(safeCategory(input.category) ? { category: safeCategory(input.category) } : {}),
+    ...(category ? { category } : {}),
     findings,
-    ...(safeBytes(input.observedBytes) !== undefined ? { observedBytes: safeBytes(input.observedBytes) } : {}),
-    ...(safeBytes(input.limitBytes) !== undefined ? { limitBytes: safeBytes(input.limitBytes) } : {}),
+    ...(observedBytes !== undefined ? { observedBytes } : {}),
+    ...(limitBytes !== undefined ? { limitBytes } : {}),
     ...(input.sessionID && SESSION_IDENTIFIER.test(input.sessionID) ? { sessionID: input.sessionID } : {}),
     ...(input.tool && IDENTIFIER.test(input.tool) ? { tool: input.tool } : {}),
     ...(input.agent && IDENTIFIER.test(input.agent) ? { agent: input.agent } : {}),
@@ -109,14 +122,12 @@ export function createGuardEvent(input: GuardEventInput): GuardEvent | undefined
 }
 
 export function formatGuardDiagnostic(event: GuardEvent): string {
-  const boundary = event.boundary === "http" ? "HTTP Egress" : event.boundary === "tool" ? "Tool Result" : "WebSocket"
-  const action = event.action === "redact" ? "redact (processing continues)" : "block (processing stops)"
+  const boundary = BOUNDARY_LABELS[event.boundary]
+  const action = ACTION_LABELS[event.action]
   const reason = event.reason ? `\nReason: ${event.reason}.` : ""
   const category = event.category ? `\nCategory: ${event.category}.` : ""
   const findings = `\nFindings: ${event.findings}.`
-  const bytes = event.observedBytes === undefined
-    ? ""
-    : `\nObserved bytes so far: ${event.observedBytes}${event.limitBytes === undefined ? "" : ` (limit: ${event.limitBytes})`}.`
+  const bytes = formatObservedBytes(event.observedBytes, event.limitBytes)
   return `Aegis Guard Event — ${boundary}\nPolicy Decision: ${event.decision}\nApplied Action: ${action}\nInspection: ${event.inspectionStatus}${reason}${category}${findings}${bytes}${nextStep(event)}`
 }
 
@@ -154,6 +165,12 @@ function safeFindings(value: number): number | undefined {
 
 function safeBytes(value: number | undefined): number | undefined {
   return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function formatObservedBytes(observedBytes: number | undefined, limitBytes: number | undefined): string {
+  if (observedBytes === undefined) return ""
+  const limit = limitBytes === undefined ? "" : ` (limit: ${limitBytes})`
+  return `\nObserved bytes so far: ${observedBytes}${limit}.`
 }
 
 function nextStep(event: GuardEvent): string {

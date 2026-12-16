@@ -2,7 +2,15 @@ import { describe, expect, test } from "bun:test"
 import { createToolGuard } from "../../src/hooks/tool"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig, type AegisConfig } from "../../src/config/schema"
-import type { ToolExecuteAfterEvent } from "@opencode/plugin"
+
+type ToolExecuteAfterEvent = {
+  status: "completed" | "error"
+  tool: string
+  sessionID?: string
+  agent?: string
+  result?: { output?: unknown; content?: unknown; metadata?: unknown }
+  error?: { message?: string; details?: unknown }
+}
 
 function fakeAudit() {
   const entries: Record<string, unknown>[] = []
@@ -80,6 +88,25 @@ describe("tool result guard", () => {
     } as unknown as ToolExecuteAfterEvent
     guard(event)
     expect(event.error!.message).not.toContain("AEGIS_FAKE_PASSWORD_123456")
+  })
+
+  test("retains an allowed non-enumerable message when details are redacted", () => {
+    const error = new Error("database query failed") as Error & { details: unknown }
+    Object.defineProperty(error, "details", {
+      value: { password: "AEGIS_FAKE_ERROR_DETAIL" },
+      enumerable: true,
+      configurable: true,
+    })
+    const event = {
+      status: "error",
+      tool: "query_db",
+      error,
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(engine, fakeAudit())(event)
+
+    expect(event.error?.message).toBe("database query failed")
+    expect(JSON.stringify(event.error?.details)).not.toContain("AEGIS_FAKE_ERROR_DETAIL")
   })
 
   test("aggregates Tool Error decisions separately from inspection status", () => {
