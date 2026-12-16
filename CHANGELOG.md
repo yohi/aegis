@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.2](https://github.com/yohi/aegis/compare/v0.1.1...v0.1.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* distinguish bracketed prose from structured inspection ([d616235](https://github.com/yohi/aegis/commit/d616235613859f4b2369fdc09a2c2554725533bc))
+* inspect mixed prose and structured fragments without blanket JSON rejection ([f1aff23](https://github.com/yohi/aegis/commit/f1aff237a96f3d82cf73656bd409fd07995ec923))
+* preserve mixed fragment boundaries on reinspection ([8643477](https://github.com/yohi/aegis/commit/8643477e5a7a70b896cd684be12a20eef26127d5))
+* 混在テキストの機密代入と重複JSONキーを保護 ([d882c60](https://github.com/yohi/aegis/commit/d882c60e6c632a96e9474c449cd44d4e7c45489e))
+
 ## [0.1.1](https://github.com/yohi/aegis/compare/v0.1.0...v0.1.1) (2026-12-16)
 
 
