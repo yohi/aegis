@@ -1,5 +1,5 @@
 import { REDACTED } from "./markers"
-import { checkDeadline, scanContent, type InspectContext } from "./context"
+import { checkDeadline, replaceWithBudget, scanContent, type InspectContext } from "./context"
 
 const SHELL_ASSIGNMENT = /\b(password|passwd|pwd|secret|token|api_key|apikey|authorization|auth|cookie|session|private_key)\s*=\s*(\S+)/gi
 
@@ -16,10 +16,10 @@ export function inspectShellText(text: string, ctx: InspectContext, findings: { 
   checkDeadline(ctx)
   let out = text
 
-  out = out.replace(SHELL_ASSIGNMENT, (match, key) => {
-    findings.count++
+  out = replaceWithBudget(out, SHELL_ASSIGNMENT, (_match, captures) => {
+    const key = captures[0]
     return `${key}=${REDACTED}`
-  })
+  }, ctx, () => { findings.count++ })
 
   const scanned = scanContent(out, ctx)
   if (scanned.findings > 0) findings.count += scanned.findings

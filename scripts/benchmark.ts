@@ -73,14 +73,13 @@ const mediumJson = JSON.stringify({
     content: `message ${i} password=AEGIS_FAKE_PASSWORD_${i.toString().padStart(6, "0")} ${PUBLIC_MARKER}`,
   })),
 })
-// Aegis counts the raw payload once and then each nested string leaf once,
-// so a single large nested string is budgeted twice. 100 KiB stays under the
-// default maxBytes (256 KiB) after double-counting; 200 KiB does not.
+// Separate input and inspection-work budgets. Use a representative large
+// synthetic conversation, not an artificially unbroken token string.
 const largeJson = JSON.stringify({
-  messages: [{ role: "user", content: `hello world ${PUBLIC_MARKER} ` + "x".repeat(100 * 1024) }],
+  messages: [{ role: "user", content: `hello world ${PUBLIC_MARKER} ` + "Synthetic project context. ".repeat(20000) }],
 })
 const oversizeJson = JSON.stringify({
-  messages: [{ role: "user", content: "x".repeat(300 * 1024) }],
+  messages: [{ role: "user", content: "x".repeat(config.limits.maxBytes + 1) }],
 })
 
 // Generate a synthetic object whose depth exceeds the configured maxDepth.
@@ -173,11 +172,11 @@ await measureAsync("http_medium_redact", async () => {
 
 await measureAsync("http_large_allow", async () => {
   await httpGuard(makeHttpEvent(largeJson))
-}, 100)
+}, 20)
 
 await measureAsync("http_oversize_block", async () => {
   await httpGuard(makeHttpEvent(oversizeJson))
-}, 100)
+}, 10)
 
 await measureAsync("http_deep_block", async () => {
   await httpGuard(makeHttpEvent(deepJson))

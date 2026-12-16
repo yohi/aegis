@@ -10,6 +10,8 @@ export interface AuditEntry {
   readonly category?: string
   readonly count?: number
   readonly failure?: string
+  readonly observedBytes?: number
+  readonly limitBytes?: number
   readonly message?: string
 }
 

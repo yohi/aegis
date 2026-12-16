@@ -77,7 +77,8 @@ describe("provider compatibility — HTTP egress guard over provider protocol sh
 
     test("blocks oversized chat completion body", async () => {
       const audit = fakeAudit()
-      const guard = createHttpGuard(engine, audit)
+      const config = defaultConfig()
+      const guard = createHttpGuard(new PolicyEngine({ ...config, limits: { ...config.limits, maxBytes: 256 * 1024 } }), audit)
       const payload = { model: "gpt-6-luna", messages: [{ role: "user", content: `${CANARY} ${PUBLIC_MARKER}\n${"x".repeat(300 * 1024)}` }] }
       const event = makeEvent(JSON.stringify(payload), { url: "http://127.0.0.1/v1/chat/completions" })
       await guard(event)
@@ -129,7 +130,8 @@ describe("provider compatibility — HTTP egress guard over provider protocol sh
 
     test("blocks oversized responses body", async () => {
       const audit = fakeAudit()
-      const guard = createHttpGuard(engine, audit)
+      const config = defaultConfig()
+      const guard = createHttpGuard(new PolicyEngine({ ...config, limits: { ...config.limits, maxBytes: 256 * 1024 } }), audit)
       const payload = { model: "gpt-6-luna", input: [{ role: "user", content: `${CANARY} ${"x".repeat(300 * 1024)}` }] }
       const event = makeEvent(JSON.stringify(payload), { url: "http://127.0.0.1/v1/responses" })
       await guard(event)

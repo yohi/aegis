@@ -3,7 +3,8 @@ import { detectFormat, type Format } from "./detect"
 import { inspectJson } from "./json"
 import { inspectTableCells } from "./table"
 import { inspectShellText } from "./text"
-import { accountBytes, InspectionBlocked, type InspectContext, type ScanRules } from "./context"
+import { accountInput, checkDeadline, InspectionBlocked, type InspectContext, type ScanRules } from "./context"
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_WORK_BYTES } from "../config/schema"
 import { BLOCKED, REDACTED } from "./markers"
 
 export { detectFormat, REDACTED, BLOCKED }
@@ -11,6 +12,7 @@ export type { Format }
 
 export interface InspectOptions {
   readonly maxBytes?: number
+  readonly maxWorkBytes?: number
   readonly maxDepth?: number
   readonly maxDurationMs?: number
 }
@@ -27,7 +29,8 @@ export function inspectPayloadWith(
   boundary: Boundary = "http",
 ): Inspection<string> {
   try {
-    accountBytes(ctx, input)
+    accountInput(ctx, input)
+    checkDeadline(ctx)
     const target = format ?? detectFormat(input)
     const findings = { count: 0 }
     switch (target) {
@@ -41,14 +44,17 @@ export function inspectPayloadWith(
           // delimiter signal, so it fails closed as well.
           return { decision: "BLOCK", value: BLOCKED, findings: 0, boundary, failureReason: "json_parse_failed" }
         }
+        checkDeadline(ctx)
         const result = inspectJson(parsed, ctx)
         const value = result.decision === "BLOCK" ? BLOCKED : typeof result.value === "string" ? result.value : JSON.stringify(result.value)
+        checkDeadline(ctx)
         return { ...result, value, boundary }
       }
       case "jsonl": {
         const lines = input.split(/\r?\n/)
         const output: string[] = []
         for (const line of lines) {
+          checkDeadline(ctx)
           if (!line.trim()) {
             output.push(line)
             continue
@@ -132,7 +138,8 @@ export function inspectPayload(
   boundary: Boundary = "http",
 ): Inspection<string> {
   const ctx = makeDefaultContext({
-    maxBytes: options.maxBytes ?? 256 * 1024,
+    maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
+    maxWorkBytes: options.maxWorkBytes ?? DEFAULT_MAX_WORK_BYTES,
     maxDepth: options.maxDepth ?? 64,
     maxDurationMs: options.maxDurationMs ?? 5000,
     formatExplicit: format !== undefined,
@@ -142,6 +149,7 @@ export function inspectPayload(
 
 interface DefaultContextArgs {
   maxBytes: number
+  maxWorkBytes: number
   maxDepth: number
   maxDurationMs: number
   formatExplicit: boolean
@@ -159,8 +167,9 @@ function makeDefaultContext(args: DefaultContextArgs): InspectContext {
   }
   return {
     maxBytes: args.maxBytes,
+    maxWorkBytes: args.maxWorkBytes,
     maxDepth: args.maxDepth,
-    deadline: Date.now() + args.maxDurationMs,
+    deadline: performance.now() + args.maxDurationMs,
     formatExplicit: args.formatExplicit,
     rules,
     observed: new Set<string>(),

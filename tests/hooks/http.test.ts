@@ -44,13 +44,36 @@ describe("http egress guard", () => {
 
   test("blocks oversized body and does not send original", async () => {
     const audit = fakeAudit()
-    const guard = createHttpGuard(engine, audit)
     const bigBody = "x".repeat(300 * 1024)
     const event = makeRequest(bigBody)
-    await guard(event)
+    const boundedGuard = createHttpGuard(new PolicyEngine({ ...config, limits: { ...config.limits, maxBytes: 256 * 1024 } }), audit)
+    await boundedGuard(event)
     expect(event.response?.status).toBe(400)
     const body = await event.request.clone().text()
     expect(body).toBe("[AEGIS BLOCKED: inspection failed]")
+  })
+
+  test("blocks redaction expansion without exposing payload in response or audit", async () => {
+    const audit = fakeAudit()
+    const secret = "synthetic-sensitive-value"
+    const expandingEngine = new PolicyEngine({
+      ...config,
+      limits: { ...config.limits, maxWorkBytes: 160 },
+      customPatterns: {
+        first: { pattern: "x", category: "first" },
+        second: { pattern: ".", category: "second" },
+        third: { pattern: ".", category: "third" },
+      },
+    })
+    const event = makeRequest(`{"note":"x","canary":"${secret}"}`)
+    await createHttpGuard(expandingEngine, audit)(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    const response = await event.response?.clone().text()
+    expect(response).toContain("WORK_BUDGET_LIMIT")
+    expect(response).not.toContain(secret)
+    expect(JSON.stringify(audit.entries())).not.toContain(secret)
   })
 
   test("does not mask Authorization header value", async () => {

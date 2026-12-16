@@ -2,38 +2,36 @@ import type { SessionHttpRequestEvent } from "@opencode/plugin"
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
-import { detectFormat } from "../parsers/format"
-import { Decision } from "../types"
+import type { Format } from "../parsers/format"
+import { Decision, type InspectionReason } from "../types"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
 
-class SizeLimitError extends Error {}
-
-/**
- * Builds a fresh Response per event (F-005): a shared Response instance would
- * have its body consumed by the first blocked request and fail afterwards.
- */
-function makeBlockedResponse(): Response {
-  return Response.json(
-    { error: { message: "Request blocked by Aegis inspection", type: "aegis_blocked" } },
-    { status: 400 },
-  )
+class BodyReadError extends Error {
+  constructor(readonly reason: InspectionReason, readonly observedBytes?: number) {
+    super(reason)
+  }
 }
 
-/**
- * Rebuilds the outgoing request around a (possibly replaced) body while
- * preserving method, URL, headers and the abort signal (F-005).
- *
- * The body stream of the original request is always fully consumed here, so
- * the event always carries a request whose body can still be read exactly
- * once downstream. Content-Length is recomputed from the actual body bytes
- * so the declared length stays consistent.
- */
+/** Fresh response per event; only fixed codes and numeric limits are exposed. */
+function makeBlockedResponse(reason: InspectionReason, observedBytes?: number, limitBytes?: number): Response {
+  const detail = observedBytes === undefined ? "" :
+    ` (observed bytes: ${observedBytes}${limitBytes === undefined ? "" : `, limit: ${limitBytes}`})`
+  return Response.json({
+    error: {
+      message: `Request blocked by Aegis inspection: ${reason}${detail}`,
+      type: "aegis_blocked",
+      code: reason,
+      observed_bytes: observedBytes,
+      limit_bytes: limitBytes,
+    },
+  }, { status: 400 })
+}
+
 function rebuildRequest(original: Request, body: string): Request {
   const headers = new Headers(original.headers)
   headers.delete("content-length")
-  const byteLength = new TextEncoder().encode(body).byteLength
-  headers.set("content-length", String(byteLength))
+  headers.set("content-length", String(new TextEncoder().encode(body).byteLength))
   return new Request(original.url, {
     method: original.method,
     headers,
@@ -44,98 +42,125 @@ function rebuildRequest(original: Request, body: string): Request {
 
 export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
   return async function httpGuard(event: SessionHttpRequestEvent): Promise<void> {
-    const sourceId = event.agent
-    const boundary = "http"
-    const maxBytes = 256 * 1024
-
-    let original: Request = event.request
-
-    try {
-      const body = await readBodyWithLimit(original, maxBytes)
-      if (body.length === 0) {
-        // Nothing to inspect; the original request is left untouched.
-        return
-      }
-      const contentType = original.headers.get("content-type") ?? ""
-      const format = formatFromContentType(contentType) ?? detectFormat(body)
-      const result = engine.evaluate(body, { boundary, format, sourceId })
-
-      audit.record({
-        boundary,
-        sourceId,
-        decision: result.decision,
-        category: result.findings[0]?.category,
-        ruleId: result.findings[0]?.ruleId,
-        count: result.findings.length,
-      })
-      recordEvidence("session.http.request", result.decision.toLowerCase())
-
-      if (result.decision === Decision.BLOCK) {
-        // Replace the request body as well so the original payload cannot be
-        // sent by any path.
-        event.request = rebuildRequest(original, BLOCKED_BODY)
-        event.response = makeBlockedResponse()
-        return
-      }
-
-      // ALLOW and REDACT both hand downstream a fresh request with a readable
-      // body (REDACT carries the redacted one; ALLOW carries the original
-      // bytes unchanged).
-      const bodyOut = result.decision === Decision.REDACT ? (result.value as string) : body
-      event.request = rebuildRequest(original, bodyOut)
-    } catch (error) {
-      audit.record({
-        boundary,
-        sourceId,
-        decision: Decision.BLOCK,
-        failure: error instanceof SizeLimitError ? "size_limit" : "internal_error",
-      })
-      recordEvidence("session.http.request", "blocked")
+    const original = event.request
+    const maxBytes = engine.limits.maxBytes
+    let observedBytes: number | undefined
+    const block = (reason: InspectionReason, limitBytes?: number) => {
+      // Install the authoritative BLOCK response before diagnostics. An audit
+      // or evidence failure must not permit the original body to escape.
+      event.response = makeBlockedResponse(reason, observedBytes, limitBytes)
       try {
         event.request = rebuildRequest(original, BLOCKED_BODY)
       } catch {
-        // Original request may be unreadable; the blocked response below is
-        // the authoritative outcome.
+        // Bodyless methods and aborted streams may resist replacement.
+        // The host's short-circuit response remains authoritative.
       }
-      event.response = makeBlockedResponse()
+      try {
+        audit.record({ boundary: "http", decision: Decision.BLOCK,
+          failure: reason, observedBytes, limitBytes })
+      } catch {
+        // Diagnostics cannot undo the short-circuit.
+      }
+      recordEvidence("session.http.request", "blocked")
+    }
+
+    try {
+      if (!original.body) return
+      const read = await readBodyWithLimit(original, maxBytes, engine.limits.maxDurationMs)
+      observedBytes = read.bytes
+      const body = read.text
+      if (body.length === 0) {
+        event.request = rebuildRequest(original, body)
+        return
+      }
+      const contentType = original.headers.get("content-type") ?? ""
+      const format = formatFromContentType(contentType)
+      const result = engine.evaluate(body, { boundary: "http", format, sourceId: event.agent })
+
+      // A whole-payload REDACT after an inspection failure is not a valid
+      // provider envelope. Block that HTTP request rather than send it.
+      if (result.decision === Decision.BLOCK || result.reason) {
+        const reason = result.reason ?? "POLICY_BLOCK"
+        block(reason, reason === "INPUT_SIZE_LIMIT" ? maxBytes : undefined)
+        return
+      }
+
+      const bodyOut = result.decision === Decision.REDACT ? (result.value as string) : body
+      const outputBytes = new TextEncoder().encode(bodyOut).byteLength
+      if (outputBytes > maxBytes) {
+        observedBytes = outputBytes
+        block("HTTP_OUTPUT_SIZE_LIMIT", maxBytes)
+        return
+      }
+      event.request = rebuildRequest(original, bodyOut)
+      audit.record({
+        boundary: "http",
+        decision: result.decision,
+        count: result.findings.length,
+      })
+      recordEvidence("session.http.request", result.decision.toLowerCase())
+    } catch (error) {
+      if (error instanceof BodyReadError) {
+        observedBytes = error.observedBytes
+        block(error.reason, error.reason === "HTTP_BODY_SIZE_LIMIT" ? maxBytes : undefined)
+      } else {
+        block("INTERNAL_ERROR")
+      }
     }
   }
 }
 
-async function readBodyWithLimit(request: Request, maxBytes: number): Promise<string> {
-  if (!request.body) return ""
+async function readBodyWithLimit(request: Request, maxBytes: number, durationMs: number): Promise<{ text: string; bytes: number }> {
+  if (!request.body) return { text: "", bytes: 0 }
   const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
+  let bytes = new Uint8Array(Math.min(maxBytes, 64 * 1024))
   let total = 0
-  try {
+  const deadline = performance.now() + durationMs
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new BodyReadError("HTTP_BODY_READ_TIMEOUT", total)), durationMs)
+  })
+  const consume = async () => {
     while (true) {
+      if (performance.now() > deadline) throw new BodyReadError("HTTP_BODY_READ_TIMEOUT", total)
       const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > maxBytes) throw new SizeLimitError()
-      chunks.push(value)
+      if (done) return
+      if (total + value.byteLength > maxBytes) {
+        throw new BodyReadError("HTTP_BODY_SIZE_LIMIT", total + value.byteLength)
+      }
+      // Bounded growing buffer: do not retain one object per stream chunk.
+      const required = total + value.byteLength
+      if (required > bytes.length) {
+        const grown = new Uint8Array(Math.min(maxBytes, Math.max(required, bytes.length * 2)))
+        grown.set(bytes.subarray(0, total))
+        bytes = grown
+      }
+      bytes.set(value, total)
+      total = required
     }
+  }
+  try {
+    // One race for the entire stream avoids accumulating a timeout listener
+    // for every chunk. The in-loop deadline also covers rapid tiny chunks.
+    await Promise.race([consume(), timeout])
+    try {
+      return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, total)), bytes: total }
+    } catch {
+      throw new BodyReadError("INVALID_UTF8", total)
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    throw error
   } finally {
+    if (timer !== undefined) clearTimeout(timer)
     reader.releaseLock()
   }
-  return new TextDecoder().decode(concat(chunks))
 }
 
-function concat(chunks: Uint8Array[]): Uint8Array {
-  let length = 0
-  for (const chunk of chunks) length += chunk.byteLength
-  const result = new Uint8Array(length)
-  let offset = 0
-  for (const chunk of chunks) {
-    result.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return result
-}
-
-function formatFromContentType(contentType: string): ReturnType<typeof detectFormat> | undefined {
-  if (contentType.includes("application/json")) return "json"
-  if (contentType.includes("text/plain")) return "text"
-  if (contentType.includes("text/csv")) return "csv"
+function formatFromContentType(contentType: string): Format | undefined {
+  const mime = contentType.split(";")[0].trim().toLowerCase()
+  if (mime === "application/json" || mime.endsWith("+json")) return "json"
+  if (mime === "text/plain") return "text"
+  if (mime === "text/csv") return "csv"
   return undefined
 }

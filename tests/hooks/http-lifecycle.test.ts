@@ -85,7 +85,8 @@ describe("F-005: HTTP request body lifecycle", () => {
   })
 
   test("streaming bodies over the size limit are blocked before reaching the provider", async () => {
-    const guard = createHttpGuard(new PolicyEngine(defaultConfig()), fakeAudit())
+    const config = defaultConfig()
+    const guard = createHttpGuard(new PolicyEngine({ ...config, limits: { ...config.limits, maxBytes: 256 * 1024 } }), fakeAudit())
     const big = `AEGIS_PUBLIC_STATUS_7F31 ${"x".repeat(300 * 1024)}`
     const event = makeRequest(big, { contentType: "text/plain" })
     await guard(event)

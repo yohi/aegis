@@ -109,6 +109,12 @@ async function runCase(name: string, providerURL: string, options: { plugin: boo
   await mkdir(configDir, { recursive: true })
 
   const config = createRuntimeConfig(providerURL, options.plugin, aegisRoot)
+  // Keep the existing synthetic oversize regression meaningful when the
+  // product default increases. Only this case uses an explicit small cap.
+  const caseConfigPath = join(caseRoot, "aegis.json")
+  if (name === "oversized") {
+    await writeFile(caseConfigPath, JSON.stringify({ limits: { maxBytes: 256 * 1024 } }))
+  }
   const env = {
     PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     HOME: home,
@@ -123,6 +129,7 @@ async function runCase(name: string, providerURL: string, options: { plugin: boo
     OPENCODE_DISABLE_MODELS_FETCH: "true",
     OPENCODE_TEST_HOME: home,
     AEGIS_EVIDENCE_PATH: evidencePath,
+    ...(name === "oversized" ? { AEGIS_CONFIG_PATH: caseConfigPath } : {}),
     OPENAI_API_KEY: "AEGIS_DUMMY_NOT_A_CREDENTIAL",
     ...(process.env.AEGIS_DEBUG_BLOCK ? { AEGIS_DEBUG_BLOCK: process.env.AEGIS_DEBUG_BLOCK } : {}),
   }

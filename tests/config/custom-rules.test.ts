@@ -24,6 +24,116 @@ describe("F-003: accepted config keys actually affect protection", () => {
     expect(JSON.stringify(result.value)).toContain("keep")
   })
 
+  test("blocks custom redaction expansion before generated output exceeds the work budget", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 128 },
+      customPatterns: {
+        first: { pattern: "x", category: "first" },
+        second: { pattern: ".", category: "second" },
+        third: { pattern: ".", category: "third" },
+      },
+    }))
+
+    const result = engine.evaluate("x".repeat(8), { format: "text" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("WORK_BUDGET_LIMIT")
+    expect(result.value).not.toContain("x")
+  })
+
+  test("allows bounded custom redaction and counts multibyte output as UTF-8 bytes", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 256 },
+      customPatterns: {
+        multibyte: { pattern: "猫", category: "animal" },
+      },
+    }))
+
+    const result = engine.evaluate("猫 ok", { format: "text" })
+
+    expect(result.decision).toBe("REDACT")
+    expect(result.value).toBe("[AEGIS_REDACTED] ok")
+  })
+
+  test("does not charge a length-decreasing redaction as output expansion", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 30 },
+      customPatterns: {
+        compact: { pattern: "x+", category: "compact" },
+      },
+    }))
+
+    const result = engine.evaluate("x".repeat(30), { format: "text" })
+
+    expect(result.decision).toBe("REDACT")
+    expect(result.value).toBe("[AEGIS_REDACTED]")
+  })
+
+  test("uses UTF-8 byte counts for the generated replacement budget", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 17 },
+      customPatterns: {
+        multibyte: { pattern: "猫", category: "animal" },
+      },
+    }))
+
+    const result = engine.evaluate("猫界", { format: "text" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("WORK_BUDGET_LIMIT")
+  })
+
+  test("allows a generated multibyte payload at its exact UTF-8 budget", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 19 },
+      customPatterns: {
+        multibyte: { pattern: "猫", category: "animal" },
+      },
+    }))
+
+    const result = engine.evaluate("猫界", { format: "text" })
+
+    expect(result.decision).toBe("REDACT")
+    expect(result.value).toBe("[AEGIS_REDACTED]界")
+  })
+
+  test("zero-length custom matches terminate and remain within the work budget", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 32 },
+      customPatterns: {
+        zeroLength: { pattern: "(?=x)", category: "boundary" },
+      },
+    }))
+
+    const result = engine.evaluate("xx", { format: "text" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("WORK_BUDGET_LIMIT")
+  })
+
+  test("bounds shell-assignment replacement before constructing its output", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 20 },
+    }))
+
+    const result = engine.evaluate("password=x", { format: "shell" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("WORK_BUDGET_LIMIT")
+  })
+
+  test("bounds reconstructed table output after sensitive-cell replacement", () => {
+    const engine = new PolicyEngine(withConfig({
+      limits: { ...defaultConfig().limits, maxWorkBytes: 800 },
+      columnRules: { password: "REDACT" },
+    }))
+
+    const result = engine.evaluate(`password\n${Array(10).fill("x").join("\n")}`, { format: "csv" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("WORK_BUDGET_LIMIT")
+  })
+
   test("ReDoS-unsafe custom patterns are rejected at validation and never compiled", () => {
     const result = validateConfig({ customPatterns: { evil: { pattern: "(a+)+$", category: "x" } } })
     expect(result.valid).toBe(false)

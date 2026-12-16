@@ -10,6 +10,7 @@ import {
   observe,
   scanContent,
   accountBytes,
+  accountWork,
   checkDeadline,
   recordDetection,
   InspectionBlocked,
@@ -30,6 +31,7 @@ export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
   try {
     const seen = new WeakSet<object>()
     const result = walkJson(value, undefined, [], 0, findings, ctx, seen)
+    checkDeadline(ctx)
     return {
       decision: findings.count > 0 ? "REDACT" : "ALLOW",
       value: result,
@@ -63,6 +65,7 @@ function walkJson(
 ): unknown {
   if (depth > ctx.maxDepth) throw new InspectionBlocked("max_depth_exceeded")
   checkDeadline(ctx)
+  accountWork(ctx, 16)
 
   if (key !== undefined) {
     const decision = surfaceDecision(key, path, ctx)
@@ -74,7 +77,7 @@ function walkJson(
     }
   }
 
-  if (typeof value === "string") return inspectStringLeaf(value, path, findings, ctx)
+  if (typeof value === "string") return inspectStringLeaf(value, depth, findings, ctx)
 
   if (Array.isArray(value)) {
     if (value.length === 0) return value
@@ -93,6 +96,7 @@ function walkJson(
     seen.add(value)
     const out: Record<string, unknown> = {}
     for (const [name, item] of Object.entries(value)) {
+      accountBytes(ctx, name)
       observe(ctx, name)
       out[name] = walkJson(item, name, [...path, name], depth + 1, findings, ctx, seen)
     }
@@ -125,7 +129,7 @@ function surfaceDecision(key: string, path: string[], ctx: InspectContext): "ALL
  * replace it with the inspected text so the surrounding JSON structure is
  * preserved (F-004).
  */
-function inspectStringLeaf(text: string, path: string[], findings: { count: number }, ctx: InspectContext): string {
+function inspectStringLeaf(text: string, depth: number, findings: { count: number }, ctx: InspectContext): string {
   accountBytes(ctx, text)
   checkDeadline(ctx)
   const format = detectFormat(text)
@@ -137,12 +141,13 @@ function inspectStringLeaf(text: string, path: string[], findings: { count: numb
       // Heuristically detected JSON that does not parse is ambiguous: fail closed.
       throw new InspectionBlocked("nested_json_parse_failed")
     }
-    return JSON.stringify(walkJsonParsed(parsed, findings, ctx) ?? null)
+    return JSON.stringify(walkJsonParsed(parsed, depth, findings, ctx) ?? null)
   }
   if (format === "jsonl") {
     const lines = text.split(/\r?\n/)
     const output: string[] = []
     for (const line of lines) {
+      checkDeadline(ctx)
       if (!line.trim()) {
         output.push(line)
         continue
@@ -153,7 +158,7 @@ function inspectStringLeaf(text: string, path: string[], findings: { count: numb
       } catch {
         throw new InspectionBlocked("nested_jsonl_parse_failed")
       }
-      output.push(JSON.stringify(walkJsonParsed(parsed, findings, ctx) ?? null))
+      output.push(JSON.stringify(walkJsonParsed(parsed, depth, findings, ctx) ?? null))
     }
     return output.join("\n")
   }
@@ -163,7 +168,7 @@ function inspectStringLeaf(text: string, path: string[], findings: { count: numb
   return inspectShellText(text, ctx, findings)
 }
 
-function walkJsonParsed(parsed: unknown, findings: { count: number }, ctx: InspectContext): unknown {
+function walkJsonParsed(parsed: unknown, depth: number, findings: { count: number }, ctx: InspectContext): unknown {
   const nested = new WeakSet<object>()
-  return walkJson(parsed, undefined, [], 0, findings, ctx, nested)
+  return walkJson(parsed, undefined, [], depth + 1, findings, ctx, nested)
 }

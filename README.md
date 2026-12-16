@@ -26,7 +26,8 @@ Create an `aegis.json` file and point `AEGIS_CONFIG_PATH` to it, or pass `config
   "toolResult": { "enabled": true },
   "http": { "enabled": true },
   "limits": {
-    "maxBytes": 262144,
+    "maxBytes": 8388608,
+    "maxWorkBytes": 33554432,
     "maxDepth": 64,
     "maxDurationMs": 5000
   },
@@ -44,7 +45,7 @@ Create an `aegis.json` file and point `AEGIS_CONFIG_PATH` to it, or pass `config
 }
 ```
 
-All example values above are synthetic and should be replaced with your own source identifiers and allowlists.
+All example values above are synthetic and should be replaced with your own source identifiers and allowlists. For large OpenCode contexts and compaction, the default HTTP input/output cap is 8 MiB and the independent inspection work budget is 32 MiB-equivalent units. An explicitly configured older 256 KiB cap remains effective; review it before using large contexts. BLOCK responses now report a fixed reason code (and byte count/limit when applicable), without exposing the request body. See the configuration reference for hard ceilings and limitations.
 
 ## Protected Boundaries
 
