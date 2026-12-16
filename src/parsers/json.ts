@@ -31,6 +31,7 @@ export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
   try {
     const seen = new WeakSet<object>()
     const result = walkJson(value, undefined, [], 0, findings, ctx, seen)
+    checkDeadline(ctx)
     return {
       decision: findings.count > 0 ? "REDACT" : "ALLOW",
       value: result,

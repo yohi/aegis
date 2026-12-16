@@ -131,16 +131,18 @@ describe("Issue #16: bounded compaction-like HTTP payloads", () => {
     expect(e.response).toBeUndefined()
     const once = await e.request.text()
     expect(once).not.toContain(CANARY)
-    // The first redaction may place a marker after a bracketed log prefix.
-    const again = event(JSON.stringify({ input: ["[AEGIS_REDACTED]", "[INFO] Processing request"] }))
+    // Reinspect the actual redacted body, not a newly generated substitute.
+    const again = event(once)
     await run(again)
     expect(again.response).toBeUndefined()
+    expect(await again.request.text()).toBe(once)
   })
 
   test("declared malformed JSON and ambiguous nested JSON remain blocked without payload diagnostics", async () => {
     const { run, entries } = guard()
     for (const body of [
       '{"private_field_' + CANARY + '":',
+      '   ',
       JSON.stringify({ content: '[INFO] {"password":"' + CANARY + '"}' }),
       JSON.stringify({ content: '["secret", ' + CANARY }),
       JSON.stringify({ content: '{"password":' }),

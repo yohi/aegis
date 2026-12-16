@@ -135,10 +135,14 @@ export function accountWork(ctx: InspectContext, units: number) {
 }
 
 export function accountBytes(ctx: InspectContext, text: string) {
+  // UTF-8 bytes cannot be fewer than UTF-16 code units; reject obviously
+  // over-budget strings before allocating an encoded copy.
+  if (text.length > ctx.maxWorkBytes - ctx.bytesUsed) throw new InspectionBlocked("work_budget_exceeded")
   accountWork(ctx, new TextEncoder().encode(text).byteLength)
 }
 
 export function accountInput(ctx: InspectContext, text: string) {
+  if (text.length > ctx.maxBytes) throw new InspectionBlocked("size_limit_exceeded")
   const bytes = new TextEncoder().encode(text).byteLength
   if (bytes > ctx.maxBytes) throw new InspectionBlocked("size_limit_exceeded")
   accountWork(ctx, bytes)

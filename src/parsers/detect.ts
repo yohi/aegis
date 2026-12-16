@@ -28,11 +28,18 @@ export function detectFormat(text: string): Format {
   if (trimmed === REDACTED || trimmed === BLOCKED ||
       trimmed === "[AEGIS BLOCKED: sensitive data removed]") return "text"
 
-  // Narrow exception for familiar bracketed log prefixes followed by plain
-  // prose. Do not fall back to text for a malformed array, embedded JSON,
-  // assignments, quoted fields, or an ambiguous multiline/table layout.
-  if (lines.length === 1 &&
-      /^\[(?:INFO|WARN|WARNING|DEBUG|TRACE|ERROR|Justice|Freedom|Superpowers)\][ \t]+[^{}\[\]"'=:\r\n]+$/.test(trimmed)) return "text"
+  // Narrow exception for familiar bracketed log prefixes and our markers
+  // followed by plain prose. Mask exact markers for classification only;
+  // the actual input still goes through the content scanner. Never treat a
+  // malformed array, quoted field, assignment, or table as plain prose.
+  const logPrefix = /^\[(?:INFO|WARN|WARNING|DEBUG|TRACE|ERROR|Justice|Freedom|Superpowers)\][ \t]+/
+  if (lines.length === 1 && (logPrefix.test(trimmed) || trimmed.startsWith(REDACTED + " ") ||
+      trimmed.startsWith(BLOCKED + " ") || trimmed.startsWith("[AEGIS BLOCKED: sensitive data removed] "))) {
+    const prose = trimmed.replace(logPrefix, "")
+      .replaceAll(REDACTED, "redacted").replaceAll(BLOCKED, "blocked")
+      .replaceAll("[AEGIS BLOCKED: sensitive data removed]", "blocked")
+    if (prose.length > 0 && !/[{}\[\]"'=:|,\r\n]/.test(prose)) return "text"
+  }
 
   if (firstLine.startsWith("{") || firstLine.startsWith("[")) return "json"
 

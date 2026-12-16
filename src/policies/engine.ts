@@ -45,7 +45,9 @@ export class PolicyEngine {
   evaluate(payload: string, evalCtx: EvaluationContext = {}): DecisionResult {
     if (!this.config.enabled) return { decision: "ALLOW", value: payload, findings: [] }
 
-    if (payload.trim() === "") return { decision: "ALLOW", value: payload, findings: [] }
+    if (payload === "" || (payload.trim() === "" && evalCtx.format !== "json" && evalCtx.format !== "jsonl" && evalCtx.format !== "mcp")) {
+      return { decision: "ALLOW", value: payload, findings: [] }
+    }
 
     const source = this.resolveSource(evalCtx.sourceId)
 

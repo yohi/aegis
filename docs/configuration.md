@@ -9,9 +9,10 @@ Configuration is loaded from OpenCode plugin options (`ctx.options.config`) or f
 | `enabled` | boolean | `true` | Master switch for Aegis protection. |
 | `toolResult.enabled` | boolean | `true` | Enable Tool Result protection. |
 | `http.enabled` | boolean | `true` | Enable HTTP egress protection. |
-| `limits.maxBytes` | number | `262144` | Maximum inspected payload size in bytes. |
-| `limits.maxDepth` | number | `64` | Maximum JSON nesting depth. |
-| `limits.maxDurationMs` | number | `5000` | Maximum inspection duration (advisory). |
+| `limits.maxBytes` | integer | `8388608` (8 MiB) | Maximum HTTP input and reconstructed output bytes; also caps the cumulative structured tool-surface budget. Hard ceiling 16 MiB. |
+| `limits.maxWorkBytes` | integer | `33554432` | Independent cumulative inspection work units; hard ceiling 64 MiB-equivalent units. |
+| `limits.maxDepth` | integer | `64` | Maximum nesting depth, including nested encoded JSON. Hard ceiling 128. |
+| `limits.maxDurationMs` | integer | `5000` | Per-phase body-read and inspection deadline; hard ceiling 30000 ms. Inspection checks are cooperative, not preemptive. |
 | `failure.defaultDecision` | `ALLOW` \| `REDACT` \| `BLOCK` | `BLOCK` | Decision used when inspection fails. |
 | `audit.enabled` | boolean | `false` | Enable audit logging. |
 | `audit.path` | string | `undefined` | Audit log file path. |
@@ -37,3 +38,19 @@ Configuration is loaded from OpenCode plugin options (`ctx.options.config`) or f
 | `sensitiveFields` | string[] | Field names considered sensitive. |
 
 For `database` sources, an allowlist is mandatory. If the allowlist cannot be verified, the payload is blocked.
+
+
+## Large contexts and BLOCK diagnostics (Issue #16)
+
+HTTP reads use the validated maxBytes limit; there is no separate fixed 256 KiB cap. Byte counts are UTF-8, not model tokens. The parser separately charges work units for raw input bytes, decoded string/key bytes, JSON traversal (16 units per node), and table cell bookkeeping (64 units per cell). Nested decoding consumes the shared budget and depth; the budget is an approximation of work, not a bound on exact heap usage or CPU time. The tool-value budget is the smaller of maxBytes and maxWorkBytes because tool objects have no wire size. Configured smaller limits remain effective. Limits must be positive integers within the hard ceilings; invalid configurations enter Restricted Mode with limits capped at defaults. HTTP body reads are bounded and cancel on overflow or timeout. Regex and JSON parsing are synchronous; a cooperative inspection deadline cannot interrupt an individual expensive operation.
+
+The HTTP guard returns a fresh HTTP 400 response with type `aegis_blocked` and a fixed `error.code`:
+- HTTP_BODY_SIZE_LIMIT / HTTP_OUTPUT_SIZE_LIMIT / INPUT_SIZE_LIMIT: input or reconstructed output exceeds its byte cap.
+- WORK_BUDGET_LIMIT: accumulated inspection work exceeds the independent work budget.
+- DEPTH_LIMIT / DEADLINE / HTTP_BODY_READ_TIMEOUT: resource limit or stalled body.
+- INVALID_UTF8 / JSON_PARSE_FAILED / TABLE_PARSE_FAILED: invalid or ambiguous data.
+- POLICY_BLOCK / DATABASE_ALLOWLIST / UNKNOWN_SOURCE / INTERNAL_ERROR: policy refusal or inspection failure.
+
+`observed_bytes` is the observed input byte count (a lower bound when a stream is stopped early), or output count for HTTP_OUTPUT_SIZE_LIMIT. `limit_bytes` is present for byte-limit failures. The message exposes the fixed reason and available numeric counts, not raw payloads, field names, URLs, headers, or exception strings. HTTP audit BLOCK entries also use fixed codes; diagnosis does not require audit logging. A whole-payload REDACT fallback on inspection failure is blocked at HTTP rather than sent as an invalid provider envelope. Tool failure handling remains configurable.
+
+Exact Aegis markers and a narrow set of familiar bracketed plain-text log prefixes are scanned as text, including after redaction. Ambiguous structured content and declared malformed JSON/CSV still fail closed. This does not claim arbitrary code, Markdown, provider schemas, or all mixed structured text can be interpreted safely.

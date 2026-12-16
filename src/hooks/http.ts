@@ -2,7 +2,7 @@ import type { SessionHttpRequestEvent } from "@opencode/plugin"
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
-import { detectFormat } from "../parsers/format"
+import type { Format } from "../parsers/format"
 import { Decision, type InspectionReason } from "../types"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
@@ -15,7 +15,8 @@ class BodyReadError extends Error {
 
 /** Fresh response per event; only fixed codes and numeric limits are exposed. */
 function makeBlockedResponse(reason: InspectionReason, observedBytes?: number, limitBytes?: number): Response {
-  const detail = limitBytes === undefined ? "" : ` (observed bytes: ${observedBytes ?? "unknown"}, limit: ${limitBytes})`
+  const detail = observedBytes === undefined ? "" :
+    ` (observed bytes: ${observedBytes}${limitBytes === undefined ? "" : `, limit: ${limitBytes}`})`
   return Response.json({
     error: {
       message: `Request blocked by Aegis inspection: ${reason}${detail}`,
@@ -73,7 +74,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit) {
         return
       }
       const contentType = original.headers.get("content-type") ?? ""
-      const format = formatFromContentType(contentType) ?? detectFormat(body)
+      const format = formatFromContentType(contentType)
       const result = engine.evaluate(body, { boundary: "http", format, sourceId: event.agent })
 
       // A whole-payload REDACT after an inspection failure is not a valid
@@ -156,7 +157,7 @@ async function readBodyWithLimit(request: Request, maxBytes: number, durationMs:
   }
 }
 
-function formatFromContentType(contentType: string): ReturnType<typeof detectFormat> | undefined {
+function formatFromContentType(contentType: string): Format | undefined {
   const mime = contentType.split(";")[0].trim().toLowerCase()
   if (mime === "application/json" || mime.endsWith("+json")) return "json"
   if (mime === "text/plain") return "text"

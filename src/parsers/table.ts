@@ -5,6 +5,7 @@ import {
   observe,
   scanContent,
   checkDeadline,
+  accountWork,
   recordDetection,
   InspectionBlocked,
   type InspectContext,
@@ -30,7 +31,7 @@ interface ParsedTable {
  * SQL tables quotes are ordinary data). Returns offset spans so redaction can
  * replace cells in place without restructuring the rest of the input.
  */
-function parseDelimited(input: string, delimiter: string, respectQuotes: boolean): ParsedTable {
+function parseDelimited(input: string, delimiter: string, respectQuotes: boolean, ctx: InspectContext): ParsedTable {
   const rows: Cell[][] = []
   let row: Cell[] = []
   let cellStart = 0
@@ -38,6 +39,8 @@ function parseDelimited(input: string, delimiter: string, respectQuotes: boolean
   let invalidQuote = false
 
   const endCell = (end: number) => {
+    // Bound per-cell bookkeeping even for extremely dense delimiter input.
+    accountWork(ctx, 64)
     row.push({ start: cellStart, end, raw: input.slice(cellStart, end) })
   }
   const endRow = () => {
@@ -47,6 +50,7 @@ function parseDelimited(input: string, delimiter: string, respectQuotes: boolean
 
   let i = 0
   while (i < input.length) {
+    if ((i & 4095) === 0) checkDeadline(ctx)
     const ch = input[i]
     if (inQuotes) {
       if (ch === '"') {
@@ -113,8 +117,8 @@ function headerName(cell: Cell): string {
  *   built-in sensitive names) are redacted in place.
  * - Every data cell is content-scanned for credential and custom patterns.
  * - Invalid quoting, header/data column count mismatch, duplicate header
- *   names, and unnamed columns make the layout ambiguous: explicit formats
- *   fail closed, heuristic detections fall back to conservative text scanning.
+ *   names, and unnamed columns make the layout ambiguous: both declared
+ *   and heuristically detected tables fail closed.
  */
 export function inspectTableCells(
   text: string,
@@ -123,8 +127,7 @@ export function inspectTableCells(
   findings: { count: number },
 ): string {
   checkDeadline(ctx)
-  const explicit = ctx.formatExplicit
-  const parsed = parseDelimited(text, delimiter, delimiter === ",")
+  const parsed = parseDelimited(text, delimiter, delimiter === ",", ctx)
 
   const ambiguous = (reason: string): string => {
     // F-008: structural ambiguity means the layout cannot be interpreted
@@ -151,6 +154,7 @@ export function inspectTableCells(
   }
 
   for (const row of dataRows) {
+    checkDeadline(ctx)
     if (row.length !== parsed.header.length) return ambiguous("table_column_count_mismatch")
   }
 
@@ -160,6 +164,7 @@ export function inspectTableCells(
   const replacements: Array<{ start: number; end: number; text: string }> = []
 
   for (let col = 0; col < headerNames.length; col++) {
+    checkDeadline(ctx)
     const name = headerNames[col]
     let decision = columnRuleDecision(name, ctx)
     if (decision === undefined && fieldRuleForKey(name)) decision = "REDACT"
@@ -176,6 +181,7 @@ export function inspectTableCells(
   }
 
   for (const row of dataRows) {
+    checkDeadline(ctx)
     for (const cell of row) {
       if (replaced.has(cell.start)) continue
       const scanned = scanContent(cell.raw, ctx)
@@ -196,5 +202,6 @@ export function inspectTableCells(
     cursor = replacement.end
   }
   output += text.slice(cursor)
+  checkDeadline(ctx)
   return output
 }
