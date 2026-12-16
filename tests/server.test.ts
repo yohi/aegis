@@ -27,7 +27,8 @@ describe("native plugin entrypoint", () => {
     const originalError = console.error
     const toolHooks = new Map<string, (event: unknown) => void | Promise<void>>()
     const rpcEvents: Array<{ name: string; data: unknown }> = []
-    console.error = () => {}
+    const stderr: string[] = []
+    console.error = (...values: unknown[]) => { stderr.push(values.join(" ")) }
     try {
       await AegisPlugin.setup({
         options: {},
@@ -59,6 +60,8 @@ describe("native plugin entrypoint", () => {
       expect(rpcEvents).toHaveLength(1)
       expect(rpcEvents[0]?.name).toBe("guard")
       expect(JSON.stringify(rpcEvents[0]?.data)).not.toContain(canary)
+      expect(stderr.join(" ")).toContain("Applied Action: redact")
+      expect(stderr.join(" ")).not.toContain(canary)
       expect(rpcEvents[0]?.data).toMatchObject({
         boundary: "tool",
         decision: "REDACT",
