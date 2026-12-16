@@ -9,7 +9,7 @@ const PUBLIC = "AEGIS_PUBLIC_STATUS_7F31"
 const BLOCK = "[AEGIS BLOCKED: inspection failed]"
 const encoder = new TextEncoder()
 
-function event(body: BodyInit, mime = "application/json", responses = true): SessionHttpRequestEvent {
+function event(body: string | Uint8Array | ReadableStream<Uint8Array>, mime = "application/json", responses = true): SessionHttpRequestEvent {
   return {
     sessionID: "synthetic", agent: "synthetic", model: "synthetic", kind: "compaction",
     request: new Request(responses ? "http://127.0.0.1/v1/responses" : "http://127.0.0.1/v1/chat/completions", {
