@@ -1,8 +1,7 @@
 import type { Boundary, Inspection } from "../types"
 import { detectFormat, type Format } from "./detect"
-import { inspectJson } from "./json"
+import { inspectJson, inspectMixedContent } from "./json"
 import { inspectTableCells } from "./table"
-import { inspectShellText } from "./text"
 import { accountInput, checkDeadline, InspectionBlocked, type InspectContext, type ScanRules } from "./context"
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_WORK_BYTES } from "../config/schema"
 import { BLOCKED, REDACTED } from "./markers"
@@ -94,7 +93,7 @@ export function inspectPayloadWith(
       case "shell":
       case "text":
       case "unknown": {
-        const value = inspectShellText(input, ctx, findings)
+        const value = inspectMixedContent(input, ctx, findings, 0)
         return {
           decision: findings.count > 0 ? "REDACT" : "ALLOW",
           value,
@@ -171,6 +170,7 @@ function makeDefaultContext(args: DefaultContextArgs): InspectContext {
     maxDepth: args.maxDepth,
     deadline: performance.now() + args.maxDurationMs,
     formatExplicit: args.formatExplicit,
+    databaseSource: false,
     rules,
     observed: new Set<string>(),
     detections: [],

@@ -1,9 +1,9 @@
 import type { Inspection } from "../types"
 import { fieldRuleForKey } from "../scanners/patterns"
 import { REDACTED, BLOCKED } from "./markers"
-import { detectFormat } from "./detect"
+import { detectFormat, isBracketedText } from "./detect"
+import { inspectMixedText, type StructuredFormat } from "./mixed"
 import { inspectTableCells } from "./table"
-import { inspectShellText } from "./text"
 import {
   fieldRuleDecision,
   pathDecision,
@@ -13,6 +13,7 @@ import {
   accountWork,
   checkDeadline,
   recordDetection,
+  utf8ByteLength,
   InspectionBlocked,
   type InspectContext,
 } from "./context"
@@ -133,39 +134,49 @@ function inspectStringLeaf(text: string, depth: number, findings: { count: numbe
   accountBytes(ctx, text)
   checkDeadline(ctx)
   const format = detectFormat(text)
-  if (format === "json" || format === "mcp") {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      // Heuristically detected JSON that does not parse is ambiguous: fail closed.
-      throw new InspectionBlocked("nested_json_parse_failed")
-    }
-    return JSON.stringify(walkJsonParsed(parsed, depth, findings, ctx) ?? null)
+  if (format === "json" || format === "mcp" || format === "jsonl" || format === "csv" || format === "sql-table") {
+    return inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
   }
-  if (format === "jsonl") {
-    const lines = text.split(/\r?\n/)
-    const output: string[] = []
-    for (const line of lines) {
-      checkDeadline(ctx)
-      if (!line.trim()) {
-        output.push(line)
-        continue
-      }
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(line)
-      } catch {
-        throw new InspectionBlocked("nested_jsonl_parse_failed")
-      }
-      output.push(JSON.stringify(walkJsonParsed(parsed, depth, findings, ctx) ?? null))
-    }
-    return output.join("\n")
+  return inspectMixedContent(text, ctx, findings, depth)
+}
+
+/** Inspect actual embedded structures under the same budgets and field rules. */
+export function inspectMixedContent(text: string, ctx: InspectContext, findings: { count: number }, depth: number): string {
+  // A raw or nested bracketed prose value must not become allowlist proof for
+  // an authoritative database source merely because a parser finds a fragment.
+  if (ctx.databaseSource && isBracketedText(text)) {
+    throw new InspectionBlocked("database_mixed_content_unverifiable")
   }
+  return inspectMixedText(text, ctx, findings, depth, (fragment, format) =>
+    inspectStructuredText(fragment, format, depth, findings, ctx))
+}
+
+function inspectStructuredText(text: string, format: StructuredFormat, depth: number,
+  findings: { count: number }, ctx: InspectContext): string {
   if (format === "csv" || format === "sql-table") {
     return inspectTableCells(text, format === "csv" ? "," : "|", ctx, findings)
   }
-  return inspectShellText(text, ctx, findings)
+  const inspectOne = (line: string, reason: string): string => {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      throw new InspectionBlocked(reason)
+    }
+    const before = findings.count
+    const result = walkJsonParsed(parsed, depth, findings, ctx)
+    if (before === findings.count) return line
+    const output = JSON.stringify(result ?? null)
+    accountWork(ctx, Math.max(0, utf8ByteLength(output) - utf8ByteLength(line)))
+    return output
+  }
+  if (format === "json") return inspectOne(text, "nested_json_parse_failed")
+
+  const lines = text.split(/(\r?\n)/)
+  return lines.map((line, index) => {
+    checkDeadline(ctx)
+    return index % 2 || !line.trim() ? line : inspectOne(line, "nested_jsonl_parse_failed")
+  }).join("")
 }
 
 function walkJsonParsed(parsed: unknown, depth: number, findings: { count: number }, ctx: InspectContext): unknown {

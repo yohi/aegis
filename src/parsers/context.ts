@@ -41,6 +41,8 @@ export interface InspectContext {
   readonly deadline: number
   /** True when the caller named the format explicitly (content type, API contract). */
   readonly formatExplicit: boolean
+  /** Authoritative database sources must not infer allowlist proof from mixed prose. */
+  readonly databaseSource: boolean
   readonly rules: ScanRules
   /** Collector for lowercased field/column names observed in the actual input (F-001). */
   readonly observed: Set<string>

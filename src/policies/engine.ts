@@ -58,7 +58,7 @@ export class PolicyEngine {
     const formatExplicit = evalCtx.format !== undefined && evalCtx.format !== "unknown"
     const format = formatExplicit ? (evalCtx.format as Format) : undefined
 
-    const inspectCtx = this.makeInspectContext(this.buildRules(source), formatExplicit)
+    const inspectCtx = this.makeInspectContext(this.buildRules(source), formatExplicit, false, source?.config.type === "database")
     const inspection = inspectPayloadWith(payload, format, inspectCtx, evalCtx.boundary ?? "http")
 
     return this.decide(source, inspection, inspectCtx.detections)
@@ -78,7 +78,7 @@ export class PolicyEngine {
       return { decision: "ALLOW", value, findings: [] }
     }
 
-    const inspectCtx = this.makeInspectContext(this.buildRules(source), false, true)
+    const inspectCtx = this.makeInspectContext(this.buildRules(source), false, true, source?.config.type === "database")
 
     let inspection
     try {
@@ -208,7 +208,7 @@ export class PolicyEngine {
     }
   }
 
-  private makeInspectContext(rules: ScanRules, formatExplicit: boolean, structured = false): InspectContext {
+  private makeInspectContext(rules: ScanRules, formatExplicit: boolean, structured = false, databaseSource = false): InspectContext {
     return {
       maxBytes: this.config.limits.maxBytes,
       // Structured tool surfaces have no wire length; keep their cumulative
@@ -217,6 +217,7 @@ export class PolicyEngine {
       maxDepth: this.config.limits.maxDepth,
       deadline: performance.now() + this.config.limits.maxDurationMs,
       formatExplicit,
+      databaseSource,
       rules,
       observed: new Set<string>(),
       detections: [],
@@ -245,10 +246,12 @@ function reasonFor(reason: string): InspectionReason {
     case "work_budget_exceeded": return "WORK_BUDGET_LIMIT"
     case "max_depth_exceeded": return "DEPTH_LIMIT"
     case "inspection_deadline_exceeded": return "DEADLINE"
-    case "json_parse_failed":
-    case "jsonl_parse_failed":
-    case "nested_json_parse_failed":
-    case "nested_jsonl_parse_failed": return "JSON_PARSE_FAILED"
+    case "json_parse_failed": return "HTTP_JSON_PARSE_FAILED"
+    case "jsonl_parse_failed": return "HTTP_JSONL_PARSE_FAILED"
+    case "nested_json_parse_failed": return "NESTED_JSON_PARSE_FAILED"
+    case "nested_jsonl_parse_failed": return "NESTED_JSONL_PARSE_FAILED"
+    case "ambiguous_mixed_fields": return "AMBIGUOUS_STRUCTURED_TEXT"
+    case "database_mixed_content_unverifiable": return "DATABASE_ALLOWLIST"
     case "invalid_table_quoting":
     case "unnamed_table_columns":
     case "duplicate_table_headers":
