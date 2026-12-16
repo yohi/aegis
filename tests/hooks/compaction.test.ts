@@ -138,19 +138,20 @@ describe("Issue #16: bounded compaction-like HTTP payloads", () => {
     expect(await again.request.text()).toBe(once)
   })
 
-  test("declared malformed JSON and ambiguous nested JSON remain blocked without payload diagnostics", async () => {
+  test("declared malformed JSON and ambiguous nested JSON retain distinct safe diagnostics", async () => {
     const { run, entries } = guard()
-    for (const body of [
-      '{"private_field_' + CANARY + '":',
-      '   ',
-      JSON.stringify({ content: '[INFO] {"password":"' + CANARY + '"}' }),
-      JSON.stringify({ content: '["secret", ' + CANARY }),
-      JSON.stringify({ content: '{"password":' }),
-    ]) {
+    for (const [body, code] of [
+      ['{"private_field_' + CANARY + '":', "HTTP_JSON_PARSE_FAILED"],
+      ['   ', "HTTP_JSON_PARSE_FAILED"],
+      [JSON.stringify({ content: '[INFO] {"password":"' + CANARY }), "NESTED_JSON_PARSE_FAILED"],
+      [JSON.stringify({ content: '["secret", ' + CANARY }), "NESTED_JSON_PARSE_FAILED"],
+      [JSON.stringify({ content: '{"password":' }), "NESTED_JSON_PARSE_FAILED"],
+      [JSON.stringify({ content: '{"id":1}\n{not json}' }), "NESTED_JSONL_PARSE_FAILED"],
+    ] as const) {
       const e = event(body)
       await run(e)
       const response = e.response!.clone()
-      await blocked(e, "JSON_PARSE_FAILED")
+      await blocked(e, code)
       expect(await response.text()).not.toContain(CANARY)
     }
     expect(JSON.stringify(entries)).not.toContain(CANARY)
@@ -196,6 +197,6 @@ describe("Issue #16: bounded compaction-like HTTP payloads", () => {
   test("whole-payload REDACT on inspection failure is never sent as malformed provider JSON", async () => {
     const e = event('{"secret":')
     await guard({}, { failure: { defaultDecision: "REDACT" } }).run(e)
-    await blocked(e, "JSON_PARSE_FAILED")
+    await blocked(e, "HTTP_JSON_PARSE_FAILED")
   })
 })
