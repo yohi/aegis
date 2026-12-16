@@ -80,7 +80,8 @@ export function isBracketedText(text: string): boolean {
       if (!tail || /^[\s.,:;!?]/.test(tail)) return true
     }
   }
-  const match = /^\[([\p{L}\p{N}_./ -]{1,128})\]/u.exec(value)
+  const match = /^\[([\p{L}\p{N}_./ -]{1,128})\]/u.exec(value) ??
+    /^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\]/.exec(value)
   if (!match || !match[1].trim()) return false
   const tail = value.slice(match[0].length)
   if (!tail.trim()) return false

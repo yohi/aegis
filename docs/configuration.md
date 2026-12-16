@@ -48,9 +48,15 @@ The HTTP guard returns a fresh HTTP 400 response with type `aegis_blocked` and a
 - HTTP_BODY_SIZE_LIMIT / HTTP_OUTPUT_SIZE_LIMIT / INPUT_SIZE_LIMIT: input or reconstructed output exceeds its byte cap.
 - WORK_BUDGET_LIMIT: accumulated inspection work exceeds the independent work budget.
 - DEPTH_LIMIT / DEADLINE / HTTP_BODY_READ_TIMEOUT: resource limit or stalled body.
-- INVALID_UTF8 / JSON_PARSE_FAILED / TABLE_PARSE_FAILED: invalid or ambiguous data.
+- INVALID_UTF8 / HTTP_JSON_PARSE_FAILED / HTTP_JSONL_PARSE_FAILED: invalid UTF-8 or outer structured body.
+- NESTED_JSON_PARSE_FAILED / NESTED_JSONL_PARSE_FAILED: invalid or ambiguous nested structured content.
+- AMBIGUOUS_STRUCTURED_TEXT / TABLE_PARSE_FAILED: fields or table layout that cannot be safely interpreted.
 - POLICY_BLOCK / DATABASE_ALLOWLIST / UNKNOWN_SOURCE / INTERNAL_ERROR: policy refusal or inspection failure.
 
 `observed_bytes` is the observed input byte count (a lower bound when a stream is stopped early), or output count for HTTP_OUTPUT_SIZE_LIMIT. `limit_bytes` is present for byte-limit failures. The message exposes the fixed reason and available numeric counts, not raw payloads, field names, URLs, headers, or exception strings. HTTP audit BLOCK entries also use fixed codes; diagnosis does not require audit logging. A whole-payload REDACT fallback on inspection failure is blocked at HTTP rather than sent as an invalid provider envelope. Tool failure handling remains configurable.
 
-Exact Aegis markers and a narrow set of familiar bracketed plain-text log prefixes are scanned as text, including after redaction. Ambiguous structured content and declared malformed JSON/CSV still fail closed. This does not claim arbitrary code, Markdown, provider schemas, or all mixed structured text can be interpreted safely.
+Bracketed prose is recognized by a bounded label/continuation grammar (including Markdown links, numbered lines, timestamps, and arbitrary agent labels), not a name whitelist or a failed JSON parse. Exact Aegis markers remain ordinary scanned text. Valid whole JSON/JSONL and declared structured formats remain strict.
+
+Mixed text is scanned for recognizable balanced JSON objects/arrays and explicitly fenced JSON/JSONL/CSV. Those fragments are inspected using the same field rules and shared work/depth/deadline budgets; malformed candidates are blocked. Ordinary code/prose outside fragments still passes through the existing content scanner. Newly admitted bracketed prose with ambiguous loose fields, unquoted arrays or sensitive unmarked table headers is blocked rather than silently accepted. Embedded fragments cannot authorize mixed data from an authoritative database source. This is a bounded heuristic, not a general Markdown, code, YAML, or arbitrary mixed-format parser; unusual ambiguous input may still block. Neither transport budgets nor protection defaults are weakened.
+
+The fixed reason codes distinguish outer-body and nested parsing failures; they never include the failed field, path, input value, or parser exception. The previous generic JSON_PARSE_FAILED is replaced by the more specific codes.

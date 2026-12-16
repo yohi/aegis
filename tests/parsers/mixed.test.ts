@@ -1,0 +1,136 @@
+import { describe, expect, test } from "bun:test"
+import { detectFormat, inspectPayload, REDACTED } from "../../src/parsers/format"
+import { PolicyEngine } from "../../src/policies/engine"
+import { defaultConfig } from "../../src/config/schema"
+
+const engine = new PolicyEngine(defaultConfig())
+const CANARY = "AEGIS_FAKE_KEY_123456789"
+const OPAQUE = "opaque-value-7731"
+const PUBLIC = "AEGIS_PUBLIC_STATUS_7F31"
+
+function nested(content: string) {
+  return engine.evaluate(JSON.stringify({ content }), { format: "json" })
+}
+
+describe("Issue #16: distinguish prose from structured data", () => {
+  for (const text of [
+    "[INFO] Status: completed",
+    "[Unknown-Agent] Task finished.\n[Worker] Next action",
+    "[Documentation](https://example.invalid/manual)",
+    "[1] First task\n[2] Second task",
+    "[2026-12-16T12:35:00+09:00] status: completed",
+    "[手順] 実行を開始しました。",
+    "[x] completed\n[ ] pending",
+    "[AEGIS_REDACTED] followed by ordinary text.",
+    "[INFO] build returned code 0, next action pending",
+  ]) {
+    test("prose preserved: " + text.slice(0, 48), () => {
+      expect(detectFormat(text)).toBe("text")
+      const result = nested(text)
+      expect(result.decision).toBe("ALLOW")
+      expect(JSON.parse(String(result.value)).content).toBe(text)
+    })
+  }
+
+  test("arbitrary agent names, multiline logs and bracketed prose remain content-scanned", () => {
+    const text = "[New-Agent] started\n[Worker] status: " + PUBLIC + "\n" + CANARY
+    const result = nested(text)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(CANARY)
+    expect(String(result.value)).toContain(PUBLIC)
+    const again = engine.evaluate(String(result.value), { format: "json" })
+    expect(again.decision).toBe("ALLOW")
+  })
+
+  test("mixed inline JSON uses structural field rules even for opaque secrets", () => {
+    const text = '[INFO] Result: {"password":"' + OPAQUE + '","status":"' + PUBLIC + '"} done'
+    const result = nested(text)
+    expect(result.decision).toBe("REDACT")
+    const content = JSON.parse(String(result.value)).content
+    expect(content).toBe('[INFO] Result: {"password":"' + REDACTED + '","status":"' + PUBLIC + '"} done')
+    expect(engine.evaluate(String(result.value), { format: "json" }).decision).toBe("REDACT")
+  })
+
+  test("code and Markdown fragments are not entire JSON documents", () => {
+    const text = "[Guide] Example:\nconst n = items[0];\nfunction f() { return n; }\n" +
+      "result = " + JSON.stringify({ password: OPAQUE, status: PUBLIC })
+    const result = nested(text)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(JSON.parse(String(result.value)).content).toContain("function f() { return n; }")
+  })
+
+  test("explicit JSON, JSONL and CSV fences retain structure and redact opaque fields", () => {
+    const fence = "\x60\x60\x60"
+    const text = "[Documentation](https://example.invalid)\n" +
+      fence + 'json\n{"password":"' + OPAQUE + '","status":"' + PUBLIC + '"}\n' + fence + "\n" +
+      fence + 'jsonl\n{"id":1}\n{"password":"' + OPAQUE + '"}\n' + fence + "\n" +
+      fence + "csv\nid,password\n1," + OPAQUE + "\n" + fence
+    const result = nested(text)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    const content = JSON.parse(String(result.value)).content
+    expect(content).toContain(PUBLIC)
+    expect(content).toContain(fence + "jsonl")
+    expect(content).toContain("id,password\n1," + REDACTED)
+  })
+
+  test("malformed declared and nested data do not use a text fallback", () => {
+    const fence = "\x60\x60\x60"
+    for (const text of [
+      '[INFO] {"password":"' + OPAQUE,
+      '[INFO] {"password":' + OPAQUE + "}",
+      '[INFO] {password:"' + OPAQUE + '"}',
+      '["password",' + OPAQUE + "]",
+      '{"password":',
+      '[INFO]\n' + fence + "json\nnot-json\n" + fence,
+      '[INFO]\n' + fence + "jsonl\n{\"id\":1}\n{not json}\n" + fence,
+    ]) {
+      const result = nested(text)
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+    expect(inspectPayload("[INFO] hello", "json").decision).toBe("BLOCK")
+    expect(inspectPayload("id,password\n1,2,3", "csv").decision).toBe("BLOCK")
+  })
+
+  test("ambiguous loose fields and unmarked sensitive table headers cannot use prose admission", () => {
+    for (const text of [
+      '[INFO] "password":"' + OPAQUE + '"',
+      "[INFO] password: " + OPAQUE,
+      "[password] " + OPAQUE,
+      "[INFO]\nid,password\n1," + OPAQUE,
+      "[INFO] [unknown," + OPAQUE + "]",
+    ]) {
+      const result = nested(text)
+      expect(result.decision).toBe("BLOCK")
+      expect(result.reason).toBe("AMBIGUOUS_STRUCTURED_TEXT")
+    }
+  })
+
+  test("database source never treats embedded fragments as proof for unrelated text", () => {
+    const db = new PolicyEngine({
+      ...defaultConfig(),
+      sensitiveSources: { db: { type: "database", allowlist: ["id"] } },
+    })
+    expect(db.evaluate('{"id":1}', { sourceId: "db", format: "json" }).decision).toBe("ALLOW")
+    const result = db.evaluate('[INFO] opaque text {"id":1}', { sourceId: "db" })
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("DATABASE_ALLOWLIST")
+  })
+
+  test("unchanged embedded data preserve original formatting", () => {
+    const text = "[INFO] details: { \"id\" : 1 } done"
+    const result = nested(text)
+    expect(result.decision).toBe("ALLOW")
+    expect(JSON.parse(String(result.value)).content).toBe(text)
+  })
+
+  test("mixed candidate traversal consumes shared depth and work budgets", () => {
+    const config = defaultConfig()
+    const depth = new PolicyEngine({ ...config, limits: { ...config.limits, maxDepth: 3 } })
+    expect(depth.evaluate(JSON.stringify({ content: '[INFO] {"a":{"b":{"c":1}}}' }), { format: "json" }).reason).toBe("DEPTH_LIMIT")
+    const work = new PolicyEngine({ ...config, limits: { ...config.limits, maxWorkBytes: 300 } })
+    expect(work.evaluate("[INFO] " + "{} ".repeat(30), { format: "text" }).reason).toBe("WORK_BUDGET_LIMIT")
+  })
+})

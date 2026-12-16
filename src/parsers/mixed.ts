@@ -29,7 +29,7 @@ function jsonCandidate(text: string, start: number): boolean {
   if (ch === '"' || ch === "'" || ch === "{" || ch === "[" || ch === "]") return true
   // Numeric indexes and literal arrays are valid JSON fragments. Numbered
   // log prefixes/timestamps are prose unless a JSON delimiter follows.
-  return /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*[,.\]]/.test(text.slice(next, next + 256))
+  return /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*[,\]]/.test(text.slice(next, next + 256))
 }
 
 function skipSpace(text: string, from: number): number {
@@ -106,7 +106,12 @@ function rejectLooseFields(text: string, ctx: InspectContext): void {
     checkDeadline(ctx)
     if (isSensitiveName(match[1], ctx)) throw new InspectionBlocked("ambiguous_mixed_fields")
   }
-  const label = /\[([\w.-]{1,128})\][ \t]+(?=\S)/g
+  // An unquoted comma-separated array is neither a recognized prose label
+  // nor JSON. In newly accepted bracketed prose it remains ambiguous.
+  if (/\[[^\[\]\r\n]{0,256},[^\[\]\r\n]{0,256}\]/.test(text)) {
+    throw new InspectionBlocked("ambiguous_mixed_fields")
+  }
+  const label = /\[([\w.-]{1,128})\](?:[ \t]+|:[ \t]*)(?=\S)/g
   for (const match of text.matchAll(label)) {
     checkDeadline(ctx)
     if (isSensitiveName(match[1], ctx)) throw new InspectionBlocked("ambiguous_mixed_fields")
@@ -118,8 +123,10 @@ function rejectLooseFields(text: string, ctx: InspectContext): void {
     checkDeadline(ctx)
     for (const delimiter of [",", "|"]) {
       if (!line.includes(delimiter)) continue
-      const names = line.split(delimiter)
-      if (names.length > 1 && names.some((name) => isSensitiveName(name.trim().replace(/^"(.*)"$/, "$1"), ctx))) {
+      const names = line.split(delimiter).map((name) => name.trim().replace(/^"(.*)"$/, "$1"))
+      // Short header-like cells, not a sentence which merely mentions a token.
+      if (names.length > 1 && names.every((name) => name.length <= 64 && /^[\p{L}\p{N}_. -]*$/u.test(name)) &&
+          names.some((name) => isSensitiveName(name, ctx))) {
         throw new InspectionBlocked("ambiguous_mixed_fields")
       }
     }
