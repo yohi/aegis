@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./dist/server.js",
   "scripts": {
-    "build": "bun build ./server.ts --target=bun --outdir ./dist",
+    "build": "bun build ./server.ts --target=bun --outdir ./dist && bun build ./tui.ts --target=bun --outdir ./dist",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
     "verify:fixtures": "bun poc/verify-fixtures.ts",
@@ -27,10 +27,12 @@
   "private": false,
   "exports": {
     ".": "./dist/server.js",
-    "./server": "./dist/server.js"
+    "./server": "./dist/server.js",
+    "./tui": "./dist/tui.js"
   },
   "files": [
     "dist/server.js",
+    "dist/tui.js",
     "README.md",
     "LICENSE"
   ],

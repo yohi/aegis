@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
-import type { SessionHttpRequestEvent } from "@opencode/plugin"
+import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 
 const TARGET_BYTES = 1_583_306
 const CANARY = "AEGIS_FAKE_KEY_123456789"
@@ -43,7 +43,7 @@ for (const responses of [true, false]) {
     const body = JSON.stringify(payload)
     expect(encoder.encode(body).byteLength).toBe(TARGET_BYTES)
 
-    const e: SessionHttpRequestEvent = {
+    const e: SessionHttpRequest = {
       sessionID: "synthetic", agent: "synthetic", model: "synthetic", kind: "compaction",
       request: new Request("http://127.0.0.1/v1/" + (responses ? "responses" : "chat/completions"), {
         method: "POST", headers: { "content-type": "application/json" }, body,

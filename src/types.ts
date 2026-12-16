@@ -36,6 +36,8 @@ export interface DecisionResult {
   readonly value: unknown
   readonly findings: Detection[]
   readonly reason?: InspectionReason
+  /** True only when inspection itself did not complete; policy violations remain false. */
+  readonly inspectionFailed: boolean
 }
 
 /** Fixed diagnostic vocabulary; never expose arbitrary parser/field strings. */

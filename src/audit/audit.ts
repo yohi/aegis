@@ -5,6 +5,7 @@ export interface AuditEntry {
   readonly timestamp: string
   readonly boundary: Boundary
   readonly decision: Decision
+  readonly action?: "allow" | "redact" | "block"
   readonly sourceId?: string
   readonly ruleId?: string
   readonly category?: string

@@ -14,6 +14,14 @@ describe("configuration schema", () => {
     expect(config.audit.enabled).toBe(false)
   })
 
+  test("does not accept mode as a way to activate COUNT", () => {
+    const loaded = loadConfig({ mode: "count" })
+    expect(loaded.restricted).toBe(true)
+    expect(loaded.config.failure.defaultDecision).toBe("BLOCK")
+    expect(loaded.config.toolResult.enabled).toBe(true)
+    expect(loaded.config.http.enabled).toBe(true)
+  })
+
   test("validateConfig accepts valid partial config with defaults merged", () => {
     const result = validateConfig({ enabled: true, toolResult: { enabled: true } })
     expect(result.valid).toBe(true)

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
-import type { SessionHttpRequestEvent } from "@opencode/plugin"
+import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 
 const CANARY = "AEGIS_FAKE_KEY_123456789"
 const EMAIL = "synthetic@example.invalid"
@@ -16,7 +16,7 @@ function fakeAudit() {
   }
 }
 
-function makeEvent(body: string, opts: { contentType?: string; url?: string } = {}): SessionHttpRequestEvent {
+function makeEvent(body: string, opts: { contentType?: string; url?: string } = {}): SessionHttpRequest {
   return {
     sessionID: "sess-pc",
     agent: "agent-pc",
@@ -30,7 +30,7 @@ function makeEvent(body: string, opts: { contentType?: string; url?: string } = 
   }
 }
 
-async function bodyOf(event: SessionHttpRequestEvent): Promise<string> {
+async function bodyOf(event: SessionHttpRequest): Promise<string> {
   return event.request.clone().text()
 }
 
@@ -160,7 +160,7 @@ describe("provider compatibility — HTTP egress guard over provider protocol sh
       const guard = createHttpGuard(engine, audit)
       const payload = JSON.stringify({ messages: [{ role: "user", content: "hello" }] })
       const headers = new Headers({ "content-type": "application/json", "cf-aig-skip-cache": "true" })
-      const event: SessionHttpRequestEvent = {
+      const event: SessionHttpRequest = {
         sessionID: "sess-pc",
         agent: "agent-pc",
         model: "custom-opencode-go/kimi-k2.7-code",

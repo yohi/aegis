@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
-import type { SessionHttpRequestEvent } from "@opencode/plugin"
+import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 
 function fakeAudit() {
   const entries: Record<string, unknown>[] = []
@@ -15,7 +15,7 @@ function fakeAudit() {
 function makeRequest(
   body: string,
   opts: { contentType?: string; method?: string; auth?: string; signal?: AbortSignal } = {},
-): SessionHttpRequestEvent {
+): SessionHttpRequest {
   const headers: Record<string, string> = { "content-type": opts.contentType ?? "application/json" }
   if (opts.auth) headers["authorization"] = opts.auth
   return {
