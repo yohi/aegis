@@ -128,10 +128,10 @@ export function observe(ctx: InspectContext, name: string) {
 }
 
 export function accountWork(ctx: InspectContext, units: number) {
-  ctx.bytesUsed += units
-  if (ctx.bytesUsed > ctx.maxWorkBytes) {
+  if (!Number.isSafeInteger(units) || units < 0 || units > ctx.maxWorkBytes - ctx.bytesUsed) {
     throw new InspectionBlocked("work_budget_exceeded")
   }
+  ctx.bytesUsed += units
 }
 
 export function accountBytes(ctx: InspectContext, text: string) {
@@ -171,24 +171,102 @@ export function scanContent(text: string, ctx: InspectContext): ContentScanResul
   let findings = 0
   for (const rule of CONTENT_RULES) {
     checkDeadline(ctx)
-    out = out.replace(rule.pattern, (match) => {
+    const replacement = rule.category === "email" || rule.category === "synthetic-canary"
+      ? REDACTED
+      : `${rule.category}=${REDACTED}`
+    out = replaceWithBudget(out, rule.pattern, () => replacement, ctx, () => {
       findings++
       recordDetection(ctx, { category: rule.category, ruleId: rule.id })
-      return rule.category === "email" || rule.category === "synthetic-canary"
-        ? REDACTED
-        : `${rule.category}=${REDACTED}`
     })
   }
   for (const rule of ctx.rules.contentRules) {
     checkDeadline(ctx)
-    out = out.replace(rule.pattern, () => {
+    out = replaceWithBudget(out, rule.pattern, () => REDACTED, ctx, () => {
       findings++
       recordDetection(ctx, { category: rule.category, ruleId: rule.id })
-      return REDACTED
     })
   }
   checkDeadline(ctx)
   return { value: out, findings }
+}
+
+/**
+ * Computes the exact UTF-8 size of the result before String.replace can
+ * allocate it. Each generated stage is charged to the shared work budget,
+ * including intermediate results from successive patterns.
+ */
+export function replaceWithBudget(
+  text: string,
+  pattern: RegExp,
+  replacement: (match: string, captures: readonly string[]) => string,
+  ctx: InspectContext,
+  onMatch?: () => void,
+): string {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`
+  const matcher = new RegExp(pattern.source, flags)
+  let cursor = 0
+  let outputBytes = 0
+  const inputBytes = utf8ByteLength(text)
+  const maxOutputBytes = inputBytes + (ctx.maxWorkBytes - ctx.bytesUsed)
+  let matched = false
+  let captureCount = 0
+  let match: RegExpExecArray | null
+  while ((match = matcher.exec(text)) !== null) {
+    if ((match.index & 1023) === 0) checkDeadline(ctx)
+    matched = true
+    captureCount = match.length - 1
+    outputBytes = addOutputBytes(outputBytes, utf8ByteLength(text, cursor, match.index), maxOutputBytes)
+    const replacementText = replacement(match[0], match.slice(1))
+    outputBytes = addOutputBytes(outputBytes,
+      utf8ByteLength(replacementText, 0, replacementText.length), maxOutputBytes)
+    cursor = match.index + match[0].length
+    if (match[0].length === 0) {
+      matcher.lastIndex = advanceStringIndex(text, matcher.lastIndex, matcher.unicode)
+    }
+  }
+  if (!matched) return text
+  outputBytes = addOutputBytes(outputBytes, utf8ByteLength(text, cursor, text.length), maxOutputBytes)
+  if (outputBytes > inputBytes) accountWork(ctx, outputBytes - inputBytes)
+
+  matcher.lastIndex = 0
+  return text.replace(matcher, (fullMatch, ...args: (string | number | Record<string, string>)[]) => {
+    onMatch?.()
+    const captures = args.slice(0, captureCount) as string[]
+    return replacement(fullMatch, captures)
+  })
+}
+
+function addOutputBytes(current: number, added: number, maxOutputBytes: number): number {
+  if (!Number.isSafeInteger(added) || added < 0 || current > maxOutputBytes || added > maxOutputBytes - current) {
+    throw new InspectionBlocked("work_budget_exceeded")
+  }
+  return current + added
+}
+
+export function utf8ByteLength(text: string, start = 0, end = text.length): number {
+  let bytes = 0
+  for (let index = start; index < end; index++) {
+    const code = text.charCodeAt(index)
+    if (code <= 0x7f) bytes++
+    else if (code <= 0x7ff) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < end) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        index++
+      } else bytes += 3
+    } else bytes += 3
+  }
+  return bytes
+}
+
+function advanceStringIndex(text: string, index: number, unicode: boolean): number {
+  if (!unicode || index + 1 >= text.length) return index + 1
+  const first = text.charCodeAt(index)
+  const second = text.charCodeAt(index + 1)
+  return first >= 0xd800 && first <= 0xdbff && second >= 0xdc00 && second <= 0xdfff
+    ? index + 2
+    : index + 1
 }
 
 export function blockedInspection(boundary: Boundary): Inspection<unknown> {

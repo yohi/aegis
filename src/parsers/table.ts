@@ -6,6 +6,7 @@ import {
   scanContent,
   checkDeadline,
   accountWork,
+  utf8ByteLength,
   recordDetection,
   InspectionBlocked,
   type InspectContext,
@@ -195,6 +196,24 @@ export function inspectTableCells(
   if (replacements.length === 0) return text
 
   replacements.sort((a, b) => a.start - b.start)
+  let measuredCursor = 0
+  let outputBytes = 0
+  const inputBytes = utf8ByteLength(text)
+  const maxOutputBytes = inputBytes + (ctx.maxWorkBytes - ctx.bytesUsed)
+  for (const replacement of replacements) {
+    outputBytes += utf8ByteLength(text, measuredCursor, replacement.start)
+    outputBytes += utf8ByteLength(replacement.text)
+    if (!Number.isSafeInteger(outputBytes) || outputBytes > maxOutputBytes) {
+      throw new InspectionBlocked("work_budget_exceeded")
+    }
+    measuredCursor = replacement.end
+  }
+  outputBytes += utf8ByteLength(text, measuredCursor, text.length)
+  if (!Number.isSafeInteger(outputBytes) || outputBytes > maxOutputBytes) {
+    throw new InspectionBlocked("work_budget_exceeded")
+  }
+  if (outputBytes > inputBytes) accountWork(ctx, outputBytes - inputBytes)
+
   let output = ""
   let cursor = 0
   for (const replacement of replacements) {
