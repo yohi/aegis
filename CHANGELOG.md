@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/yohi/aegis/compare/v0.1.2...v0.2.0) (2026-12-16)
+
+
+### Features
+
+* Guard観測イベントとTUI通知を追加 ([34fb025](https://github.com/yohi/aegis/commit/34fb025041d45773d2aaa934ec4e7f16a01c088d))
+* Guard観測イベントとTUI通知を追加 ([9aded53](https://github.com/yohi/aegis/commit/9aded53f2a19345df6ce5a6cb98bfbe5b640bcd5))
+
+
+### Bug Fixes
+
+* Guard診断を実際の適用結果に整合 ([94e99f5](https://github.com/yohi/aegis/commit/94e99f571b30bb45b3dee9ceeabe951f855fc17e))
+* Guard適用結果とSDK型の整合を修正 ([112170a](https://github.com/yohi/aegis/commit/112170a19a51a5c9003afd5fd758d16459587c10))
+
 ## [0.1.2](https://github.com/yohi/aegis/compare/v0.1.1...v0.1.2) (2026-12-16)
 
 
