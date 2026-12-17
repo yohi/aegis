@@ -22,10 +22,19 @@ function fakeAudit() {
 }
 
 const CANARY = "AEGIS_FAKE_KEY_123456789"
-const BLOCKED_CONTENT = [{ type: "text", text: "[AEGIS BLOCKED: sensitive data removed]" }]
+const BLOCKED_MARKER = "[AEGIS BLOCKED: sensitive data removed]"
 
 function makeEvent(partial: Partial<ToolExecuteAfterEvent>): ToolExecuteAfterEvent {
   return { status: "completed", tool: "read_file", ...partial } as unknown as ToolExecuteAfterEvent
+}
+
+function expectInlineDiagnostic(event: ToolExecuteAfterEvent) {
+  const content = event.result?.content as Array<{ type: string; text: string }> | undefined
+  expect(content?.[0]?.type).toBe("text")
+  expect(content?.[0]?.text).toContain(BLOCKED_MARKER)
+  expect(content?.[0]?.text).toContain("Event:")
+  expect(content?.[0]?.text).toContain("Original content withheld.")
+  expect(content?.[0]?.text).not.toContain("processing stops")
 }
 
 describe("F-006: tool guard fail-closed coverage", () => {
@@ -59,7 +68,7 @@ describe("F-006: tool guard fail-closed coverage", () => {
     })
     guard(event)
     expect(event.result!.output).toEqual({ aegis: "BLOCKED" })
-    expect(event.result!.content).toEqual(BLOCKED_CONTENT)
+    expectInlineDiagnostic(event)
     expect(event.result!.metadata).toEqual({ aegis: "BLOCKED" })
   })
 
@@ -77,7 +86,7 @@ describe("F-006: tool guard fail-closed coverage", () => {
     })
     guard(event)
     expect(event.result!.output).toEqual({ aegis: "BLOCKED" })
-    expect(event.result!.content).toEqual(BLOCKED_CONTENT)
+    expectInlineDiagnostic(event)
     expect(event.result!.metadata).toEqual({ aegis: "BLOCKED" })
   })
 
@@ -95,7 +104,7 @@ describe("F-006: tool guard fail-closed coverage", () => {
     const event = makeEvent({ result: result as never })
     guard(event)
     expect(event.result!.output).toEqual({ aegis: "BLOCKED" })
-    expect(event.result!.content).toEqual(BLOCKED_CONTENT)
+    expectInlineDiagnostic(event)
     expect(event.result!.metadata).toEqual({ aegis: "BLOCKED" })
     expect(audit.entries().some((e) => e.decision === "BLOCK")).toBe(true)
   })
@@ -111,7 +120,7 @@ describe("F-006: tool guard fail-closed coverage", () => {
     })
     guard(event)
     expect(event.result!.output).toEqual({ aegis: "BLOCKED" })
-    expect(event.result!.content).toEqual(BLOCKED_CONTENT)
+    expect(event.result!.content).toEqual([{ type: "text", text: BLOCKED_MARKER }])
     expect(event.error?.message).not.toContain(CANARY)
   })
 

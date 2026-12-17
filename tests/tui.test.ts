@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import AegisTuiPlugin from "../tui"
 import { createGuardEvent } from "../src/guard-event"
 
-test("shows safe REDACT and BLOCK diagnostics as session-attributed TUI toasts", () => {
+test("does not subscribe to session events without a verified recipient authorization contract", () => {
   let receive: ((event: { data: unknown }) => void) | undefined
   const toasts: unknown[] = []
   const cleanup = AegisTuiPlugin.setup({
@@ -22,7 +22,9 @@ test("shows safe REDACT and BLOCK diagnostics as session-attributed TUI toasts",
   const secret = "AEGIS_FAKE_TUI_CANARY"
   const redacted = createGuardEvent({
     boundary: "http",
+    inspectionStatus: "complete",
     decision: "REDACT",
+    applicationStatus: "applied",
     action: "redact",
     category: "credential",
     findings: 1,
@@ -30,7 +32,9 @@ test("shows safe REDACT and BLOCK diagnostics as session-attributed TUI toasts",
   })
   const blocked = createGuardEvent({
     boundary: "tool",
+    inspectionStatus: "complete",
     decision: "BLOCK",
+    applicationStatus: "applied",
     action: "block",
     reason: "POLICY_BLOCK",
     category: secret,
@@ -43,11 +47,7 @@ test("shows safe REDACT and BLOCK diagnostics as session-attributed TUI toasts",
   receive?.({ data: blocked })
   if (typeof cleanup === "function") cleanup()
 
-  expect(toasts).toHaveLength(2)
-  expect(JSON.stringify(toasts)).toContain("ses_0123456789abcdef")
-  expect(JSON.stringify(toasts)).toContain("ses_fedcba9876543210")
-  expect(JSON.stringify(toasts)).toContain("REDACT")
-  expect(JSON.stringify(toasts)).toContain("BLOCK")
-  expect(JSON.stringify(toasts)).toContain("Observed bytes so far: 16777217 (limit: 16777216).")
-  expect(JSON.stringify(toasts)).not.toContain(secret)
+  expect(toasts).toHaveLength(0)
+  expect(receive).toBeUndefined()
+  expect(secret).toBe("AEGIS_FAKE_TUI_CANARY")
 })

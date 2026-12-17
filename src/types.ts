@@ -38,7 +38,53 @@ export interface DecisionResult {
   readonly reason?: InspectionReason
   /** True only when inspection itself did not complete; policy violations remain false. */
   readonly inspectionFailed: boolean
+  /** Evidence about whether this invocation reached inspection; absent means unknown. */
+  readonly inspectionObservation?: InspectionObservation
 }
+
+export type InspectionStatus = "complete" | "failed" | "not_inspected" | "unknown"
+export type ApplicationStatus = "applied" | "fallback_applied" | "host_stopped" | "failed" | "unknown"
+export type ApplicationFailureReason =
+  | "REDACT_APPLY_FAILED"
+  | "BLOCK_APPLY_FAILED"
+  | "REQUEST_APPLY_FAILED"
+  | "OUTPUT_SIZE_LIMIT"
+  | "DIAGNOSTIC_APPLY_FAILED"
+  | "FINAL_STATE_UNVERIFIED"
+
+export type SafeRuleCode =
+  | "BUILTIN_FIELD_RULE"
+  | "BUILTIN_CONTENT_PATTERN"
+  | "CONFIGURED_FIELD_RULE"
+  | "CONFIGURED_PATH_RULE"
+  | "CUSTOM_PATTERN"
+  | "DATABASE_ALLOWLIST"
+  | "FORMAT_INSPECTION"
+  | "RESOURCE_LIMIT"
+
+export interface GuardOutcome {
+  readonly inspectionStatus: InspectionStatus
+  readonly decision?: Decision
+  readonly applicationStatus: ApplicationStatus
+  readonly action?: "allow" | "redact" | "block"
+  readonly reason?: InspectionReason
+  readonly applicationReason?: ApplicationFailureReason
+  readonly findings?: number
+}
+
+export type EvaluationObservation = "performed" | "not_performed" | "unknown"
+
+export interface InspectionObservation {
+  readonly status: InspectionStatus
+  readonly evaluation: EvaluationObservation
+}
+
+export interface InspectionAccountingInput extends InspectionObservation {
+  readonly boundary: "tool" | "http"
+  readonly sessionID?: string
+}
+
+export type InspectionAccountingSink = (input: InspectionAccountingInput) => void
 
 /** Fixed diagnostic vocabulary; never expose arbitrary parser/field strings. */
 export type InspectionReason =
