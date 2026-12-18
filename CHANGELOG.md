@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0](https://github.com/yohi/aegis/compare/v0.2.0...v0.3.0) (2026-12-18)
+
+
+### Features
+
+* add guard diagnostics and bounded history ([f4b65dc](https://github.com/yohi/aegis/commit/f4b65dca683b93966647b5a939b038b3b2071221))
+* ガード診断と履歴集計を追加 ([2e9c647](https://github.com/yohi/aegis/commit/2e9c647bfe22911912cfdbcedb174532d4fceef1))
+
+
+### Bug Fixes
+
+* Guard診断の最終状態と記録を整合 ([f149562](https://github.com/yohi/aegis/commit/f149562e0b89674ff021bf39833295fe9ce4490a))
+* ガードイベントの検証と遮断監査を強化 ([879e221](https://github.com/yohi/aegis/commit/879e2216bdff623ed4c36b8320064300a5e86728))
+* 診断プロパティの読み取りを保護し残余フィールドの復旧を失敗扱いに ([cda2234](https://github.com/yohi/aegis/commit/cda2234d74c9c4722fedb32f5d032e496cce0c23))
+
 ## [0.2.0](https://github.com/yohi/aegis/compare/v0.1.2...v0.2.0) (2026-12-16)
 
 
