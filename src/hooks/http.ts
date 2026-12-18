@@ -130,23 +130,29 @@ export function createHttpGuard(
       } catch {
         // Diagnostics cannot undo the short-circuit.
       }
-      const guardEvent = createGuardEvent({
-        eventID,
-        boundary: "http",
-        inspectionStatus: inspectionFailed ? "failed" : observation.status,
-        ...(decision ? { decision } : {}),
-        applicationStatus,
-        ...(protectedRequest ? { action: "block" as const } : {}),
-        reason,
-        ...(applicationReason ? { applicationReason } : {}),
-        category: category ?? (reason === "DATABASE_ALLOWLIST" ? "allowlist" : reason === "POLICY_BLOCK" ? "policy" : "inspection-failure"),
-        ...(decision ? { findings } : {}),
-        observedBytes,
-        limitBytes,
-        sessionID: event.sessionID,
-        agent: event.agent,
-        executionKind: event.kind,
-      })
+      let guardEvent: ReturnType<typeof createGuardEvent>
+      try {
+        guardEvent = createGuardEvent({
+          eventID,
+          boundary: "http",
+          inspectionStatus: inspectionFailed ? "failed" : observation.status,
+          ...(decision ? { decision } : {}),
+          applicationStatus,
+          ...(protectedRequest ? { action: "block" as const } : {}),
+          reason,
+          ...(applicationReason ? { applicationReason } : {}),
+          category: category ?? (reason === "DATABASE_ALLOWLIST" ? "allowlist" : reason === "POLICY_BLOCK" ? "policy" : "inspection-failure"),
+          ...(decision ? { findings } : {}),
+          observedBytes,
+          limitBytes,
+          sessionID: safeSessionID(event),
+          agent: safeAgent(event),
+          executionKind: safeExecutionKind(event),
+        })
+      } catch {
+        // Event construction is independent of the HTTP protection action.
+        guardEvent = undefined
+      }
       if (guardEvent) {
         try {
           notify?.(guardEvent)
@@ -224,24 +230,24 @@ export function createHttpGuard(
       } catch {
         // Audit is independent of the completed request protection action.
       }
-      const guardEvent = createGuardEvent({
-        boundary: "http",
-        inspectionStatus: observation.status,
-        decision: result.decision,
-        applicationStatus: "applied",
-        action: result.decision.toLowerCase() as "allow" | "redact",
-        reason: result.reason,
-        category: result.findings[0]?.category,
-        findings: result.findings.length,
-        observedBytes,
-        sessionID: event.sessionID,
-        agent: event.agent,
-        executionKind: event.kind,
-      })
       try {
+        const guardEvent = createGuardEvent({
+          boundary: "http",
+          inspectionStatus: observation.status,
+          decision: result.decision,
+          applicationStatus: "applied",
+          action: result.decision.toLowerCase() as "allow" | "redact",
+          reason: result.reason,
+          category: result.findings[0]?.category,
+          findings: result.findings.length,
+          observedBytes,
+          sessionID: safeSessionID(event),
+          agent: safeAgent(event),
+          executionKind: safeExecutionKind(event),
+        })
         if (guardEvent) notify?.(guardEvent)
       } catch {
-        // Event creation and delivery cannot affect the inspected request.
+        // Event construction and delivery cannot alter the inspected request.
       }
       recordEvidence("session.http.request", result.decision.toLowerCase())
     } catch (error) {
@@ -277,6 +283,22 @@ function safeSessionID(event: SessionHttpRequest): string | undefined {
     return typeof event.sessionID === "string" && /^ses_[A-Za-z0-9]{8,64}$/.test(event.sessionID)
       ? event.sessionID
       : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function safeAgent(event: SessionHttpRequest): string | undefined {
+  try {
+    return event.agent
+  } catch {
+    return undefined
+  }
+}
+
+function safeExecutionKind(event: SessionHttpRequest): string | undefined {
+  try {
+    return event.kind
   } catch {
     return undefined
   }

@@ -516,6 +516,49 @@ describe("http egress guard", () => {
     ])
   })
 
+  test("keeps the applied HTTP REDACT when event diagnostic reads throw", async () => {
+    const events: any[] = []
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_DIAG_REDACT"}')
+    Object.defineProperty(event, "sessionID", {
+      configurable: false,
+      get() { throw new Error("session unavailable") },
+    })
+
+    await createHttpGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response).toBeUndefined()
+    expect(await event.request.clone().text()).not.toContain("AEGIS_FAKE_HTTP_DIAG_REDACT")
+    expect(events[0]).toMatchObject({ decision: "REDACT", action: "redact" })
+    expect(events[0]?.sessionID).toBeUndefined()
+  })
+
+  test("contains Guard Event diagnostic failures when a BLOCK is applied", async () => {
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const events: any[] = []
+    const observations: unknown[] = []
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_DIAG_BLOCK"}')
+    Object.defineProperty(event, "sessionID", {
+      configurable: false,
+      get() { throw new Error("session unavailable") },
+    })
+
+    await expect(createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)).resolves.toBeUndefined()
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    expect(events[0]).toMatchObject({
+      decision: "BLOCK",
+      action: "block",
+      applicationStatus: "applied",
+    })
+    expect(events[0]?.sessionID).toBeUndefined()
+    expect(observations).toHaveLength(1)
+  })
+
   test("redacts non-JSON text body", async () => {
     const audit = fakeAudit()
     const guard = createHttpGuard(engine, audit)

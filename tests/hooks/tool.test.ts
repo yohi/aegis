@@ -134,11 +134,16 @@ describe("tool result guard", () => {
     createToolGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
 
     expect(events).toHaveLength(1)
+    // Residual unknown top-level fields are uninspected surfaces (F-006):
+    // the recovery must not be recorded as a verified application.
     expect(events[0]).toMatchObject({
-      applicationStatus: "fallback_applied",
-      action: "block",
-      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+      applicationStatus: "unknown",
+      applicationReason: "FINAL_STATE_UNVERIFIED",
     })
+    expect(events[0]?.action).toBeUndefined()
+    expect(event.result?.output).toEqual({ aegis: "BLOCKED" })
+    expect(event.result?.metadata).toEqual({ aegis: "BLOCKED" })
+    expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_DIAGNOSTIC_EXTRA_FIELD")
   })
 
   test("blocks and accounts once when the initial tool-name read throws", () => {
@@ -225,14 +230,13 @@ describe("tool result guard", () => {
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({
       decision: "ALLOW",
-      applicationStatus: "fallback_applied",
-      action: "block",
-      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+      applicationStatus: "unknown",
+      applicationReason: "FINAL_STATE_UNVERIFIED",
     })
+    expect(events[0]?.action).toBeUndefined()
     expect(auditEntries[0]).toMatchObject({
       decision: "ALLOW",
-      action: "block",
-      failure: "DIAGNOSTIC_APPLY_FAILED",
+      failure: "FINAL_STATE_UNVERIFIED",
     })
   })
 

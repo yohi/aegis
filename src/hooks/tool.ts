@@ -356,6 +356,21 @@ function safeSessionID(event: ToolExecuteAfterEvent): string | undefined {
   }
 }
 
+/**
+ * Verifies the blocked result carries only the three inspected surfaces.
+ * Auxiliary top-level fields are uninspected surfaces (F-006) and cannot be
+ * certified as removed; reads that throw keep the value uncertified.
+ */
+function hasOnlyResultSurfaces(result: ToolExecuteAfterEvent["result"]): boolean {
+  try {
+    const keys = Object.keys(result as Record<string, unknown>)
+    return keys.length === 3 &&
+      keys.every((key) => key === "output" || key === "content" || key === "metadata")
+  } catch {
+    return false
+  }
+}
+
 function applyErrorOutcomes(
   event: ToolExecuteAfterEvent,
   message: SurfaceOutcome,
@@ -551,7 +566,20 @@ function enrichBlockedToolResult(
     return { event: guardEvent }
   } catch {
     try {
-      const recovery = blockResultSurfaces(event)
+      let recovery = blockResultSurfaces(event)
+      // Unknown top-level fields on the blocked value are uninspected surfaces
+      // (F-006). A recovery that leaves any of them behind must not be
+      // recorded as a verified application. The status read is defensive: the
+      // same event that caused the guard exception may throw here.
+      let isResultRecovery = true
+      try {
+        isResultRecovery = event.status !== "error"
+      } catch {
+        isResultRecovery = true
+      }
+      if (recovery === "applied" && isResultRecovery && !hasOnlyResultSurfaces(event.result)) {
+        recovery = "unknown"
+      }
       if (recovery === "applied") return { event: fallback() }
       const recovered = validateGuardEvent({
         ...guardEvent,
