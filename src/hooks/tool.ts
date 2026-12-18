@@ -80,6 +80,13 @@ function blockResultSurfaces(event: ToolExecuteAfterEvent): "applied" | "failed"
           return "unknown"
         }
       }
+      try {
+        if (event.result?.output !== BLOCKED_OUTPUT ||
+          event.result?.content !== BLOCKED_CONTENT ||
+          event.result?.metadata !== BLOCKED_METADATA) return "failed"
+      } catch {
+        return "unknown"
+      }
     }
     if (event.error) {
       hasSurface = true
@@ -88,15 +95,30 @@ function blockResultSurfaces(event: ToolExecuteAfterEvent): "applied" | "failed"
       try {
         event.error = blockedError
       } catch {
+        // Replacement can fail either by throwing or by a setter ignoring it.
+      }
+      let replacementVerified = false
+      try {
+        replacementVerified = event.error?.message === BLOCKED_ERROR.message &&
+          event.error?.details === undefined &&
+          Object.keys(event.error).every((key) => key === "message" || key === "details")
+      } catch {
+        return "unknown"
+      }
+      if (!replacementVerified) {
         try {
           current.message = BLOCKED_ERROR.message
           current.details = undefined
+          for (const key of Object.keys(current)) {
+            if (key !== "message" && key !== "details") delete (current as Record<string, unknown>)[key]
+          }
         } catch {
           return "failed"
         }
       }
       try {
-        if (event.error?.message !== BLOCKED_ERROR.message || event.error?.details !== undefined) return "failed"
+        if (event.error?.message !== BLOCKED_ERROR.message || event.error?.details !== undefined ||
+          Object.keys(event.error).some((key) => key !== "message" && key !== "details")) return "failed"
       } catch {
         return "unknown"
       }
@@ -195,8 +217,8 @@ export function createToolGuard(
         const aggregate = aggregateOutcomes([messageOutcome, detailsOutcome])
         observation = aggregate.observation
         const application = applyErrorOutcomes(event, messageOutcome, detailsOutcome, aggregate.decision)
-        recordToolOutcome(engine, audit, notify, event, sourceId, aggregate, application)
-        if (application.action) recordEvidence("tool.execute.after.error", application.action)
+        const finalApplication = recordToolOutcome(engine, audit, notify, event, sourceId, aggregate, application)
+        recordEvidence("tool.execute.after.error", finalApplication.action ?? "hold")
         return
       }
 
@@ -213,8 +235,8 @@ export function createToolGuard(
       const aggregate = aggregateOutcomes(Object.values(outcomes))
       observation = aggregate.observation
       const application = applyResultOutcomes(event, outcomes, aggregate.decision)
-      recordToolOutcome(engine, audit, notify, event, sourceId, aggregate, application)
-      if (application.action) recordEvidence("tool.execute.after", application.action)
+      const finalApplication = recordToolOutcome(engine, audit, notify, event, sourceId, aggregate, application)
+      recordEvidence("tool.execute.after", finalApplication.action ?? "hold")
     } catch {
       // Absolute fail-closed: an unexpected exception in the guard itself must
       // never leave the original surfaces intact (F-006).
@@ -330,11 +352,11 @@ function applyErrorOutcomes(
   if (decision === Decision.ALLOW) {
     try {
       if (event.error?.message !== message.value || event.error?.details !== details.value) {
-        return blockApplication(blockResultSurfaces(event))
+        return requestFallbackApplication(blockResultSurfaces(event))
       }
       return { action: "allow", status: "applied" }
     } catch {
-      return blockApplication(blockResultSurfaces(event))
+      return requestFallbackApplication(blockResultSurfaces(event))
     }
   }
   try {
@@ -368,11 +390,11 @@ function applyResultOutcomes(
       if (target.output !== outcomes.output.value ||
         target.content !== outcomes.content.value ||
         target.metadata !== outcomes.metadata.value) {
-        return blockApplication(blockResultSurfaces(event))
+        return requestFallbackApplication(blockResultSurfaces(event))
       }
       return { action: "allow", status: "applied" }
     } catch {
-      return blockApplication(blockResultSurfaces(event))
+      return requestFallbackApplication(blockResultSurfaces(event))
     }
   }
   try {
@@ -387,6 +409,12 @@ function applyResultOutcomes(
   } catch {
     return fallbackApplication(blockResultSurfaces(event))
   }
+}
+
+function requestFallbackApplication(result: "applied" | "failed" | "unknown"): ApplicationOutcome {
+  if (result === "applied") return { action: "block", status: "fallback_applied", reason: "REQUEST_APPLY_FAILED" }
+  if (result === "failed") return { status: "failed", reason: "BLOCK_APPLY_FAILED" }
+  return { status: "unknown", reason: "FINAL_STATE_UNVERIFIED" }
 }
 
 function blockApplication(result: "applied" | "failed" | "unknown"): ApplicationOutcome {
@@ -409,47 +437,60 @@ function recordToolOutcome(
   sourceId: string,
   aggregate: SurfaceAggregate,
   application: ApplicationOutcome,
-): void {
+): ApplicationOutcome {
+  let finalApplication = application
+  let finalGuardEvent: ReturnType<typeof createGuardEvent>
+  try {
+    finalGuardEvent = createGuardEvent({
+      boundary: "tool",
+      inspectionStatus: aggregate.observation.status,
+      decision: aggregate.decision,
+      applicationStatus: finalApplication.status,
+      ...(finalApplication.action ? { action: finalApplication.action } : {}),
+      reason: aggregate.reason,
+      ...(finalApplication.reason ? { applicationReason: finalApplication.reason } : {}),
+      category: aggregate.category,
+      findings: aggregate.findings,
+      sessionID: safeSessionID(event),
+      tool: sourceId,
+      agent: (event as ToolExecuteAfterEvent & { agent?: string }).agent,
+    })
+    if (finalGuardEvent?.action === "block" &&
+      (finalGuardEvent.applicationStatus === "applied" || finalGuardEvent.applicationStatus === "fallback_applied")) {
+      const enriched = enrichBlockedToolResult(engine, event, sourceId, finalGuardEvent)
+      finalGuardEvent = enriched.event
+      finalApplication = applicationFromGuardEvent(finalGuardEvent)
+    }
+  } catch {
+    // Event construction is independent of audit and protection.
+    finalGuardEvent = undefined
+  }
   try {
     audit.record({
       boundary: "tool",
       decision: aggregate.decision,
-      ...(application.action ? { action: application.action } : {}),
-      ...(application.reason ? { failure: application.reason } : {}),
+      ...(finalApplication.action ? { action: finalApplication.action } : {}),
+      ...(finalApplication.reason ? { failure: finalApplication.reason } : {}),
       count: aggregate.findings,
     })
   } catch {
     // Audit is independent of enforcement and user notification.
   }
-  try {
-    let guardEvent = createGuardEvent({
-      boundary: "tool",
-      inspectionStatus: aggregate.observation.status,
-      decision: aggregate.decision,
-      applicationStatus: application.status,
-      ...(application.action ? { action: application.action } : {}),
-      reason: aggregate.reason,
-      ...(application.reason ? { applicationReason: application.reason } : {}),
-      category: aggregate.category,
-      findings: aggregate.findings,
-      sessionID: (event as ToolExecuteAfterEvent & { sessionID?: string }).sessionID,
-      tool: sourceId,
-      agent: (event as ToolExecuteAfterEvent & { agent?: string }).agent,
-    })
-    if (guardEvent?.action === "block" &&
-      (guardEvent.applicationStatus === "applied" || guardEvent.applicationStatus === "fallback_applied")) {
-      const enriched = enrichBlockedToolResult(engine, event, sourceId, guardEvent)
-      guardEvent = enriched.event
+  if (finalGuardEvent) {
+    try {
+      notify?.(finalGuardEvent)
+    } catch {
+      // Event creation and delivery are best-effort after protection applies.
     }
-    if (guardEvent) {
-      try {
-        notify?.(guardEvent)
-      } catch {
-        // Event creation and delivery are best-effort after protection applies.
-      }
-    }
-  } catch {
-    // Event construction and delivery are best-effort after protection applies.
+  }
+  return finalApplication
+}
+
+function applicationFromGuardEvent(event: NonNullable<ReturnType<typeof createGuardEvent>>): ApplicationOutcome {
+  return {
+    status: event.applicationStatus,
+    ...(event.action ? { action: event.action } : {}),
+    ...(event.applicationReason ? { reason: event.applicationReason } : {}),
   }
 }
 
@@ -474,25 +515,58 @@ function enrichBlockedToolResult(
   try {
     const message = formatInlineBlock(guardEvent)
     const checked = engine.evaluateValue(message, { boundary: "tool", sourceId })
-    if (checked.decision !== Decision.ALLOW || checked.inspectionFailed) return { event: fallback() }
+    if (checked.decision !== Decision.ALLOW || checked.inspectionFailed) {
+      throw new Error("inline diagnostic reinspection failed")
+    }
 
     if (event.status === "error") {
       event.error = { message, details: undefined }
-      if (event.error?.message !== message || event.error?.details !== undefined) throw new Error("blocked error diagnostic was not retained")
+      if (!isSafeErrorDiagnostic(event.error, message)) throw new Error("blocked error diagnostic was not retained")
       return { event: guardEvent }
     }
     event.result = blockedResult(message)
-    const result = event.result as { output?: unknown; metadata?: unknown; content?: Array<{ text?: unknown }> } | undefined
-    if (result?.output !== BLOCKED_OUTPUT ||
-      result?.metadata !== BLOCKED_METADATA ||
-      result?.content?.[0]?.text !== message) throw new Error("blocked result diagnostic was not retained")
+    if (!isSafeResultDiagnostic(event.result, message)) throw new Error("blocked result diagnostic was not retained")
     return { event: guardEvent }
   } catch {
     try {
-      if (blockResultSurfaces(event) === "applied") return { event: fallback() }
+      const recovery = blockResultSurfaces(event)
+      if (recovery === "applied") return { event: fallback() }
+      return { event: validateGuardEvent({
+        ...guardEvent,
+        applicationStatus: recovery,
+        action: undefined,
+        applicationReason: recovery === "failed" ? "BLOCK_APPLY_FAILED" : "FINAL_STATE_UNVERIFIED",
+      })! }
     } catch {
       // The result could not be safely restored or verified.
     }
     return { event: unverified() }
+  }
+}
+
+function isSafeResultDiagnostic(result: ToolExecuteAfterEvent["result"], message: string): boolean {
+  try {
+    const content = result?.content
+    if (!Array.isArray(content) || content.length !== 1) return false
+    const entry = content[0]
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false
+    const record = entry as Record<string, unknown>
+    return result?.output === BLOCKED_OUTPUT &&
+      result?.metadata === BLOCKED_METADATA &&
+      Object.keys(record).length === 2 &&
+      record.type === "text" &&
+      record.text === message
+  } catch {
+    return false
+  }
+}
+
+function isSafeErrorDiagnostic(error: ToolExecuteAfterEvent["error"], message: string): boolean {
+  try {
+    return error?.message === message &&
+      error?.details === undefined &&
+      Object.keys(error).every((key) => key === "message" || key === "details")
+  } catch {
+    return false
   }
 }

@@ -167,6 +167,13 @@ export function createHttpGuard(
       const body = read.text
       if (body.length === 0) {
         observation = { status: "not_inspected", evaluation: "not_performed" }
+        try {
+          const emptyRequest = rebuildRequest(original, body)
+          event.request = emptyRequest
+          if (event.request !== emptyRequest) throw new Error("Host did not accept empty request")
+        } catch {
+          block("INTERNAL_ERROR", undefined, false, undefined, 0, undefined, "REQUEST_APPLY_FAILED")
+        }
         return
       }
       const contentType = original.headers.get("content-type") ?? ""

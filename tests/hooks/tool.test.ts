@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createToolGuard } from "../../src/hooks/tool"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig, type AegisConfig } from "../../src/config/schema"
@@ -65,6 +68,125 @@ describe("tool result guard", () => {
     expect(message).toContain("Original content withheld.")
     expect(message).not.toContain("processing stops")
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_INLINE_SECRET")
+  })
+
+  test("verifies every result surface after diagnostic replacement and records the final fallback", () => {
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const original = {
+      output: { password: "AEGIS_FAKE_DIAGNOSTIC_CANARY" },
+      content: [] as unknown[],
+      metadata: {},
+    }
+    let result = original
+    let assignments = 0
+    const event = { status: "completed", tool: "read_file" } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "result", {
+      configurable: true,
+      get: () => result,
+      set: (value: typeof result) => {
+        assignments += 1
+        result = assignments === 1
+          ? { ...value, content: [...(value.content as unknown[]), { type: "text", text: "unexpected trailing content" }] }
+          : value
+      },
+    })
+    const auditEntries: Record<string, unknown>[] = []
+    const events: any[] = []
+
+    createToolGuard(blockEngine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.result?.output).toEqual({ aegis: "BLOCKED" })
+    expect(event.result?.metadata).toEqual({ aegis: "BLOCKED" })
+    expect(event.result?.content).toEqual([{ type: "text", text: "[AEGIS BLOCKED: sensitive data removed]" }])
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+    })
+    expect(auditEntries[0]).toMatchObject({ action: "block", failure: "DIAGNOSTIC_APPLY_FAILED" })
+    expect((event.result?.content as Array<{ text: string }>)[0]?.text).toBe("[AEGIS BLOCKED: sensitive data removed]")
+    expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_DIAGNOSTIC_CANARY")
+  })
+
+  test("does not record a successful BLOCK when minimal fallback read-back is stale", () => {
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const event = { status: "completed", tool: "read_file" } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "result", {
+      configurable: true,
+      get: () => ({ output: { password: "AEGIS_FAKE_DIAGNOSTIC_FAILURE" }, content: [], metadata: {} }),
+      set: (value: any) => {
+        value.content = [...value.content, { type: "text", text: "unverified trailing content" }]
+      },
+    })
+    const auditEntries: Record<string, unknown>[] = []
+    const events: any[] = []
+
+    createToolGuard(blockEngine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      applicationStatus: "failed",
+      applicationReason: "BLOCK_APPLY_FAILED",
+    })
+    expect(events[0]?.action).toBeUndefined()
+    expect(auditEntries[0]?.action).toBeUndefined()
+    expect(auditEntries[0]?.failure).toBe("BLOCK_APPLY_FAILED")
+  })
+
+  test("records unknown final diagnostic state without successful Audit, Evidence, or Guard Event action", () => {
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    let current: any = { output: { password: "AEGIS_FAKE_UNKNOWN_FINAL" }, content: [], metadata: {} }
+    let diagnosticAssigned = false
+    const event = { status: "completed", tool: "read_file" } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "result", {
+      configurable: true,
+      get: () => {
+        if (diagnosticAssigned) throw new Error("read-back unavailable")
+        return current
+      },
+      set: (value: any) => {
+        current = value
+        diagnosticAssigned = true
+      },
+    })
+    const auditEntries: Record<string, unknown>[] = []
+    const events: any[] = []
+    const directory = mkdtempSync(join(tmpdir(), "aegis-tool-evidence-"))
+    const evidencePath = join(directory, "evidence.jsonl")
+    const previousEvidencePath = process.env.AEGIS_EVIDENCE_PATH
+    process.env.AEGIS_EVIDENCE_PATH = evidencePath
+    try {
+      createToolGuard(blockEngine, { record: (entry) => auditEntries.push(entry) },
+        (guardEvent) => events.push(guardEvent))(event)
+    } finally {
+      if (previousEvidencePath === undefined) delete process.env.AEGIS_EVIDENCE_PATH
+      else process.env.AEGIS_EVIDENCE_PATH = previousEvidencePath
+    }
+    const evidence = readFileSync(evidencePath, "utf8")
+    rmSync(directory, { recursive: true, force: true })
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      applicationStatus: "unknown",
+      applicationReason: "FINAL_STATE_UNVERIFIED",
+    })
+    expect(events[0]?.action).toBeUndefined()
+    expect(auditEntries[0]?.action).toBeUndefined()
+    expect(auditEntries[0]?.failure).toBe("FINAL_STATE_UNVERIFIED")
+    expect(evidence).toContain('"decision":"hold"')
+    expect(evidence).not.toContain('"decision":"block"')
   })
 
   test("blocked Tool errors replace auxiliary error fields rather than spreading them", () => {
@@ -143,6 +265,127 @@ describe("tool result guard", () => {
     createToolGuard(engine, fakeAudit())(event)
     expect(event.result?.output).toEqual({ aegis: "BLOCKED" })
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_STALE_ALLOW_SECRET")
+  })
+
+  test("records ALLOW-to-BLOCK when a result surface changes after inspection", () => {
+    const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    const result: Record<string, unknown> = { content: [], metadata: {} }
+    let reads = 0
+    Object.defineProperty(result, "output", {
+      get() {
+        reads += 1
+        return reads === 1 ? { status: "safe" } : { password: "AEGIS_FAKE_STALE_ALLOW_SECRET" }
+      },
+    })
+    const event = { status: "completed", tool: "read_file", result } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(engine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.result?.output).toEqual({ aegis: "BLOCKED" })
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      inspectionStatus: "complete",
+      decision: "ALLOW",
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "REQUEST_APPLY_FAILED",
+    })
+    expect((event.result?.content as Array<{ text: string }>)[0]?.text).toContain(events[0].eventID)
+    expect(auditEntries[0]).toMatchObject({
+      decision: "ALLOW",
+      action: "block",
+      failure: "REQUEST_APPLY_FAILED",
+    })
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_STALE_ALLOW_SECRET")
+  })
+
+  test("records ALLOW-to-BLOCK when a Tool Error surface changes after inspection", () => {
+    const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    let reads = 0
+    const error = {
+      get message() {
+        reads += 1
+        return reads === 1 ? "safe" : "password=AEGIS_FAKE_STALE_ERROR_SECRET"
+      },
+      details: undefined,
+    }
+    const event = { status: "error", tool: "read_file", error } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(engine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.error?.message).toContain("[AEGIS BLOCKED: sensitive data removed]")
+    expect(event.error?.message).toContain(events[0]?.eventID)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      inspectionStatus: "complete",
+      decision: "ALLOW",
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "REQUEST_APPLY_FAILED",
+    })
+    expect(auditEntries[0]).toMatchObject({
+      decision: "ALLOW",
+      action: "block",
+      failure: "REQUEST_APPLY_FAILED",
+    })
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_STALE_ERROR_SECRET")
+  })
+
+  test("an ignored Error replacement setter falls back to sanitizing the existing Error", () => {
+    const error = Object.assign(new Error("password=AEGIS_FAKE_ERROR_SETTER_SECRET"), {
+      details: { safe: "synthetic" },
+      diagnostic: "AEGIS_FAKE_ERROR_AUXILIARY_SECRET",
+    })
+    const event = { status: "error", tool: "read_file", error } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "error", {
+      configurable: false,
+      get: () => error,
+      set: () => {},
+    })
+    const events: any[] = []
+
+    createToolGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.error?.message).toBe("[AEGIS BLOCKED: sensitive data removed]")
+    expect(event.error?.details).toBeUndefined()
+    expect((event.error as any)?.diagnostic).toBeUndefined()
+    expect(events[0]).toMatchObject({
+      decision: "REDACT",
+      action: "block",
+      applicationStatus: "fallback_applied",
+      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+    })
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_ERROR_SETTER_SECRET")
+    expect(JSON.stringify(event.error)).not.toContain("AEGIS_FAKE_ERROR_AUXILIARY_SECRET")
+  })
+
+  test("does not claim Error protection when a non-configurable auxiliary field survives fallback", () => {
+    const error = new Error('{"password":"AEGIS_FAKE_ERROR_AUXILIARY_FAILURE"}')
+    Object.defineProperty(error, "diagnostic", {
+      configurable: false,
+      enumerable: true,
+      value: "unverified auxiliary value",
+    })
+    const event = { status: "error", tool: "read_file", error } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "error", {
+      configurable: false,
+      get: () => error,
+      set: () => {},
+    })
+    const events: any[] = []
+
+    createToolGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events[0]).toMatchObject({
+      applicationStatus: "failed",
+      applicationReason: "BLOCK_APPLY_FAILED",
+    })
+    expect(events[0]?.action).toBeUndefined()
+    expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_ERROR_AUXILIARY_FAILURE")
   })
 
   test("redacts result.content[].text", () => {

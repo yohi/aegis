@@ -128,6 +128,7 @@ describe("http egress guard", () => {
   test("empty HTTP body stays a known skip when no replacement is needed", async () => {
     const original = makeRequest("")
     const originalRequest = original.request
+    Object.defineProperty(originalRequest, "body", { value: null })
     Object.defineProperty(original, "request", {
       configurable: false,
       get: () => originalRequest,
@@ -142,6 +143,7 @@ describe("http egress guard", () => {
       (observation) => observations.push(observation),
     )(original)
     expect(original.response).toBeUndefined()
+    expect(original.request).toBe(originalRequest)
     expect(events).toHaveLength(0)
     expect(observations).toEqual([
       { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
@@ -382,6 +384,79 @@ describe("http egress guard", () => {
     await guard(event)
     expect(event.response).toBeUndefined()
     expect(await event.request.clone().text()).toBe("")
+  })
+
+  test("rebuilds an empty consumed body stream and accounts once without a Guard Event", async () => {
+    const events: unknown[] = []
+    const observations: unknown[] = []
+    const event = makeRequest("")
+    const originalRequest = event.request
+
+    await createHttpGuard(engine, fakeAudit(),
+      (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)
+
+    expect(event.request).not.toBe(originalRequest)
+    expect(await event.request.text()).toBe("")
+    expect(events).toHaveLength(0)
+    expect(observations).toEqual([
+      { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
+    ])
+  })
+
+  test("rebuilds a non-null empty stream so downstream can read it", async () => {
+    const request = new Request("http://127.0.0.1/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>({ start(controller) { controller.close() } }),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
+    const event: SessionHttpRequest = {
+      sessionID: "sess-1",
+      agent: "agent-1",
+      model: "aegis-mock-model",
+      kind: "primary",
+      request,
+    }
+    const observations: unknown[] = []
+    const events: unknown[] = []
+
+    await createHttpGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)
+
+    expect(event.request).not.toBe(request)
+    expect(await event.request.text()).toBe("")
+    expect(events).toHaveLength(0)
+    expect(observations).toEqual([
+      { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
+    ])
+  })
+
+  test("reports empty-body request reconstruction failure as a BLOCK application failure", async () => {
+    const event = makeRequest("")
+    const originalRequest = event.request
+    Object.defineProperty(event, "request", {
+      configurable: false,
+      get: () => originalRequest,
+      set: () => { throw new Error("empty request replacement rejected") },
+    })
+    const events: any[] = []
+    const observations: unknown[] = []
+
+    await createHttpGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(events[0]).toMatchObject({
+      inspectionStatus: "not_inspected",
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "REQUEST_APPLY_FAILED",
+    })
+    expect(events[0]?.decision).toBeUndefined()
+    expect(observations).toEqual([
+      { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
+    ])
   })
 
   test("redacts non-JSON text body", async () => {
