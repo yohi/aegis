@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createToolGuard } from "../../src/hooks/tool"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig, type AegisConfig } from "../../src/config/schema"
+import { createAudit } from "../../src/audit/audit"
 
 type ToolExecuteAfterEvent = {
   status: "completed" | "error"
@@ -68,6 +69,58 @@ describe("tool result guard", () => {
     expect(message).toContain("Original content withheld.")
     expect(message).not.toContain("processing stops")
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_INLINE_SECRET")
+  })
+
+  test("persists body-free parser diagnostics for failed Tool Result surfaces", () => {
+    const root = mkdtempSync(join(tmpdir(), "aegis-tool-audit-"))
+    const path = join(root, "audit.jsonl")
+    try {
+      const audit = createAudit({ enabled: true, path })
+      const event = {
+        status: "completed",
+        tool: "mcp__catalog__search",
+        result: {
+          output: 'prefix {"secret":"AEGIS_FAKE_PARSE_CANARY"',
+          content: [{ type: "text", text: 'prefix {"secret":}' }],
+          metadata: {},
+        },
+      } as unknown as ToolExecuteAfterEvent
+
+      createToolGuard(engine, audit)(event)
+
+      const entry = JSON.parse(readFileSync(path, "utf8").trim())
+      expect(entry).toMatchObject({
+        boundary: "tool",
+        decision: "BLOCK",
+        parserFormat: "json",
+        parserStage: "candidate_balance",
+        parserFailure: "unclosed_container",
+        parserOffset: 7,
+      })
+      expect(readFileSync(path, "utf8")).not.toContain("AEGIS_FAKE_PARSE_CANARY")
+      expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_PARSE_CANARY")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("keeps fail-closed behavior when parser audit is disabled", () => {
+    const root = mkdtempSync(join(tmpdir(), "aegis-tool-audit-disabled-"))
+    const path = join(root, "audit.jsonl")
+    try {
+      const event = {
+        status: "completed",
+        tool: "mcp__catalog__search",
+        result: { output: 'prefix {"secret":"AEGIS_FAKE_PARSE_DISABLED"', content: [], metadata: {} },
+      } as unknown as ToolExecuteAfterEvent
+
+      createToolGuard(engine, createAudit({ enabled: false, path }))(event)
+
+      expect(event.result?.output).toEqual({ aegis: "BLOCKED" })
+      expect(existsSync(path)).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   test("verifies every result surface after diagnostic replacement and records the final fallback", () => {

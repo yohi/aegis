@@ -1,5 +1,5 @@
 import { appendFileSync, chmodSync, existsSync, statSync, renameSync } from "node:fs"
-import type { Boundary, Decision } from "../types"
+import type { Boundary, Decision, ParserDiagnostic } from "../types"
 
 export interface AuditEntry {
   readonly timestamp: string
@@ -14,6 +14,10 @@ export interface AuditEntry {
   readonly observedBytes?: number
   readonly limitBytes?: number
   readonly message?: string
+  readonly parserFormat?: ParserDiagnostic["format"]
+  readonly parserStage?: ParserDiagnostic["stage"]
+  readonly parserFailure?: ParserDiagnostic["failure"]
+  readonly parserOffset?: number
 }
 
 export interface Audit {
@@ -27,6 +31,10 @@ export interface AuditConfig {
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const SAFE_MESSAGE = "[redacted]"
+const PARSER_FIELDS = ["parserFormat", "parserStage", "parserFailure", "parserOffset"] as const
+const PARSER_FORMATS = new Set(["json", "jsonl"])
+const PARSER_STAGES = new Set(["candidate_balance", "strict_parse", "fence"])
+const PARSER_FAILURES = new Set(["unclosed_container", "mismatched_closer", "invalid_json", "duplicate_keys", "unclosed_fence"])
 
 export function createAudit(config: AuditConfig): Audit {
   if (!config.enabled || !config.path) {
@@ -47,8 +55,15 @@ export function createAudit(config: AuditConfig): Audit {
           }
         }
         const safe: Record<string, unknown> = {}
+        const parserDiagnosticValid = validParserDiagnostic(entry)
         for (const [key, value] of Object.entries(entry)) {
+          if ((PARSER_FIELDS as readonly string[]).includes(key)) continue
           safe[key] = typeof value === "string" ? sanitizeString(value) : value
+        }
+        if (parserDiagnosticValid) {
+          for (const key of PARSER_FIELDS) {
+            if (key in entry) safe[key] = entry[key]
+          }
         }
         safe.timestamp = new Date().toISOString()
         const line = JSON.stringify(safe)
@@ -59,6 +74,16 @@ export function createAudit(config: AuditConfig): Audit {
       }
     },
   }
+}
+
+function validParserDiagnostic(entry: Omit<AuditEntry, "timestamp">): boolean {
+  const present = PARSER_FIELDS.filter((key) => key in entry)
+  if (present.length === 0) return false
+  return present.length === PARSER_FIELDS.length &&
+    PARSER_FORMATS.has(entry.parserFormat as string) &&
+    PARSER_STAGES.has(entry.parserStage as string) &&
+    PARSER_FAILURES.has(entry.parserFailure as string) &&
+    Number.isSafeInteger(entry.parserOffset) && (entry.parserOffset ?? -1) >= 0
 }
 
 function sanitizeString(value: string): string {

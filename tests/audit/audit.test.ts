@@ -29,6 +29,32 @@ describe("privacy-preserving audit", () => {
     }
   })
 
+  test("omits invalid parser diagnostic fields while preserving the audit event", async () => {
+    const root = await mkdtemp(join(tmpdir(), "aegis-audit-"))
+    const path = join(root, "audit.jsonl")
+    try {
+      const audit = createAudit({ enabled: true, path })
+      audit.record({
+        boundary: "tool",
+        decision: "BLOCK",
+        parserFormat: "json",
+        parserStage: "strict_parse",
+        parserFailure: "exception: sensitive text",
+        parserOffset: -1,
+      } as never)
+
+      const entry = JSON.parse((await readFile(path, "utf8")).trim())
+      expect(entry).toMatchObject({ boundary: "tool", decision: "BLOCK" })
+      expect(entry).not.toHaveProperty("parserFormat")
+      expect(entry).not.toHaveProperty("parserStage")
+      expect(entry).not.toHaveProperty("parserFailure")
+      expect(entry).not.toHaveProperty("parserOffset")
+      expect(JSON.stringify(entry)).not.toContain("sensitive text")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("sets file permissions to owner read/write only on Unix", async () => {
     const root = await mkdtemp(join(tmpdir(), "aegis-audit-"))
     const path = join(root, "audit.jsonl")

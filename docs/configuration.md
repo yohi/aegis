@@ -17,6 +17,13 @@ Configuration is loaded from OpenCode plugin options (`ctx.options.config`) or f
 | `audit.enabled` | boolean | `false` | Enable audit logging. |
 | `audit.path` | string | `undefined` | Audit log file path. |
 
+When audit is enabled, Tool Result inspection failures caused by nested JSON
+include fixed parser stage/failure codes and a UTF-16 code-unit offset in the
+JSONL audit record. The input, snippets, parser exception text, and content
+hashes are not recorded. Audit is disabled by default, so enable it before an
+incident to retain these diagnostics; enabling it later cannot recover past
+events.
+
 ## Rules
 
 - `fieldRules`: map of field name to decision (`REDACT` / `BLOCK` / `ALLOW`).

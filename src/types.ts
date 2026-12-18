@@ -14,6 +14,13 @@ export const Boundary = {
   WS: "ws" as Boundary,
 } as const
 
+export interface ParserDiagnostic {
+  readonly format: "json" | "jsonl"
+  readonly stage: "candidate_balance" | "strict_parse" | "fence"
+  readonly failure: "unclosed_container" | "mismatched_closer" | "invalid_json" | "duplicate_keys" | "unclosed_fence"
+  readonly offset: number
+}
+
 export interface Inspection<T = unknown> {
   readonly decision: Decision
   readonly value: T
@@ -23,6 +30,8 @@ export interface Inspection<T = unknown> {
   readonly observedNames?: readonly string[]
   /** Set only when the decision came from an inspection failure (fail-closed). */
   readonly failureReason?: string
+  /** Closed, body-free parser failure details when available. */
+  readonly parserDiagnostic?: ParserDiagnostic
 }
 
 export interface Detection {
@@ -36,6 +45,7 @@ export interface DecisionResult {
   readonly value: unknown
   readonly findings: Detection[]
   readonly reason?: InspectionReason
+  readonly parserDiagnostic?: ParserDiagnostic
   /** True only when inspection itself did not complete; policy violations remain false. */
   readonly inspectionFailed: boolean
   /** Evidence about whether this invocation reached inspection; absent means unknown. */

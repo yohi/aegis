@@ -49,6 +49,7 @@ export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
         boundary: "tool",
         observedNames: [...ctx.observed],
         failureReason: error.message,
+        ...(error.parserDiagnostic ? { parserDiagnostic: error.parserDiagnostic } : {}),
       }
     }
     throw error
@@ -147,23 +148,35 @@ export function inspectMixedContent(text: string, ctx: InspectContext, findings:
   if (ctx.databaseSource && isBracketedText(text)) {
     throw new InspectionBlocked("database_mixed_content_unverifiable")
   }
-  return inspectMixedText(text, ctx, findings, depth, (fragment, format) =>
-    inspectStructuredText(fragment, format, depth, findings, ctx))
+  return inspectMixedText(text, ctx, findings, depth, (fragment, format, baseOffset) =>
+    inspectStructuredText(fragment, format, depth, findings, ctx, baseOffset))
 }
 
 function inspectStructuredText(text: string, format: StructuredFormat, depth: number,
-  findings: { count: number }, ctx: InspectContext): string {
+  findings: { count: number }, ctx: InspectContext, baseOffset = 0): string {
   if (format === "csv" || format === "sql-table") {
     return inspectTableCells(text, format === "csv" ? "," : "|", ctx, findings)
   }
-  const inspectOne = (line: string, reason: string): string => {
+  const inspectOne = (line: string, reason: string, nestedFormat: "json" | "jsonl", offset: number): string => {
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
     } catch {
-      throw new InspectionBlocked(reason)
+      throw new InspectionBlocked(reason, {
+        format: nestedFormat,
+        stage: "strict_parse",
+        failure: "invalid_json",
+        offset: Math.min(offset, baseOffset + text.length),
+      })
     }
-    if (hasDuplicateObjectKeys(line, ctx)) throw new InspectionBlocked(reason)
+    if (hasDuplicateObjectKeys(line, ctx)) {
+      throw new InspectionBlocked(reason, {
+        format: nestedFormat,
+        stage: "strict_parse",
+        failure: "duplicate_keys",
+        offset: Math.min(offset, baseOffset + text.length),
+      })
+    }
     const before = findings.count
     const result = walkJsonParsed(parsed, depth, findings, ctx)
     // Preserve the source only after duplicate members are ruled out and the
@@ -177,12 +190,15 @@ function inspectStructuredText(text: string, format: StructuredFormat, depth: nu
     accountWork(ctx, Math.max(0, utf8ByteLength(output) - utf8ByteLength(line)))
     return output
   }
-  if (format === "json") return inspectOne(text, "nested_json_parse_failed")
+  if (format === "json") return inspectOne(text, "nested_json_parse_failed", "json", baseOffset)
 
   const lines = text.split(/(\r?\n)/)
+  let lineOffset = baseOffset
   return lines.map((line, index) => {
     checkDeadline(ctx)
-    return index % 2 || !line.trim() ? line : inspectOne(line, "nested_jsonl_parse_failed")
+    const offset = lineOffset
+    lineOffset += line.length
+    return index % 2 || !line.trim() ? line : inspectOne(line, "nested_jsonl_parse_failed", "jsonl", offset)
   }).join("")
 }
 

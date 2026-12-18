@@ -57,11 +57,23 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
       stack.push(ch === "{" ? "}" : "]")
       if (stack.length + depth > ctx.maxDepth + 1) throw new InspectionBlocked("max_depth_exceeded")
     } else if (ch === "}" || ch === "]") {
-      if (stack.pop() !== ch) throw new InspectionBlocked("nested_json_parse_failed")
+      if (stack.pop() !== ch) {
+        throw new InspectionBlocked("nested_json_parse_failed", {
+          format: "json",
+          stage: "candidate_balance",
+          failure: "mismatched_closer",
+          offset: Math.min(i, text.length),
+        })
+      }
       if (!stack.length) return i + 1
     }
   }
-  throw new InspectionBlocked("nested_json_parse_failed")
+  throw new InspectionBlocked("nested_json_parse_failed", {
+    format: "json",
+    stage: "candidate_balance",
+    failure: "unclosed_container",
+    offset: Math.min(start, text.length),
+  })
 }
 
 /** Find explicitly marked JSON/JSONL/CSV fences, even inside log text.
@@ -83,8 +95,17 @@ function fencedFragments(text: string, ctx: InspectContext): Fragment[] {
       checkDeadline(ctx)
       end = closing.exec(text)
     } while (end && (end[1][0] !== match[1][0] || end[1].length < match[1].length))
-    if (!end) throw new InspectionBlocked(format === "csv" ? "invalid_table_quoting" :
-      format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed")
+    if (!end) {
+      if (format === "json" || format === "jsonl") {
+        throw new InspectionBlocked(format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
+          format,
+          stage: "fence",
+          failure: "unclosed_fence",
+          offset: Math.min(match.index, text.length),
+        })
+      }
+      throw new InspectionBlocked("invalid_table_quoting")
+    }
     accountWork(ctx, 64)
     // End before the fence, retaining the body newline as part of the value.
     out.push({ start, end: end.index, format })
@@ -157,7 +178,7 @@ function isSensitiveName(name: string, ctx: InspectContext): boolean {
  */
 export function inspectMixedText(
   text: string, ctx: InspectContext, findings: { count: number }, depth: number,
-  inspect: (fragment: string, format: StructuredFormat) => string,
+  inspect: (fragment: string, format: StructuredFormat, baseOffset: number) => string,
 ): string {
   if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
   const bracketed = isBracketedText(text)
@@ -178,7 +199,7 @@ export function inspectMixedText(
     accountWork(ctx, 64)
     appendPlain(start)
     const original = text.slice(start, end)
-    const value = inspect(original, format)
+    const value = inspect(original, format, start)
     accountWork(ctx, Math.max(0, utf8ByteLength(value) - utf8ByteLength(original)))
     parts.push(value)
     cursor = end
