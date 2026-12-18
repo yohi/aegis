@@ -3,8 +3,8 @@ import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import type { Format } from "../parsers/format"
-import { Decision, type InspectionReason } from "../types"
-import { createAndPublishGuardEvent, type GuardEventSink } from "../guard-event"
+import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason } from "../types"
+import { createGuardEvent, type GuardEventSink } from "../guard-event"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
 
@@ -15,7 +15,7 @@ class BodyReadError extends Error {
 }
 
 /** Fresh response per event; only fixed codes and numeric limits are exposed. */
-function makeBlockedResponse(reason: InspectionReason, observedBytes?: number, limitBytes?: number): Response {
+function makeBlockedResponse(reason: InspectionReason, observedBytes?: number, limitBytes?: number, eventID?: string): Response {
   const detail = observedBytes === undefined ? "" :
     ` (observed bytes read so far: ${observedBytes}${limitBytes === undefined ? "" : `, limit: ${limitBytes}`})`
   return Response.json({
@@ -25,6 +25,7 @@ function makeBlockedResponse(reason: InspectionReason, observedBytes?: number, l
       code: reason,
       observed_bytes: observedBytes,
       limit_bytes: limitBytes,
+      ...(eventID ? { event_id: eventID } : {}),
     },
   }, { status: 400 })
 }
@@ -41,42 +42,86 @@ function rebuildRequest(original: Request, body: string): Request {
   })
 }
 
-export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: GuardEventSink) {
+export function createHttpGuard(
+  engine: PolicyEngine,
+  audit: Audit,
+  notify?: GuardEventSink,
+  account?: InspectionAccountingSink,
+) {
   return async function httpGuard(event: SessionHttpRequest): Promise<void> {
-    const original = event.request
+    let original: Request | undefined
     const maxBytes = engine.limits.maxBytes
     let observedBytes: number | undefined
+    let observation: InspectionObservation = { status: "unknown", evaluation: "unknown" }
+    let evaluationAttempted = false
     const block = (
       reason: InspectionReason,
       limitBytes?: number,
       inspectionFailed = true,
       category?: string,
       findings = 0,
-      decision: Decision = Decision.BLOCK,
-    ): boolean => {
+      decision?: Decision,
+      requestedApplicationReason?: "REDACT_APPLY_FAILED" | "REQUEST_APPLY_FAILED" | "OUTPUT_SIZE_LIMIT",
+    ): void => {
       // Install the authoritative BLOCK response before diagnostics. An audit
       // or evidence failure must not permit the original body to escape.
-      let protectedRequest = false
+      const eventID = crypto.randomUUID()
+      let responseStatus: "applied" | "failed" | "unknown" = "unknown"
+      let requestStatus: "applied" | "failed" | "unknown" = "unknown"
       try {
-        const response = makeBlockedResponse(reason, observedBytes, limitBytes)
-        event.response = response
-        protectedRequest = event.response === response
+        const response = makeBlockedResponse(reason, observedBytes, limitBytes, eventID)
+        try {
+          event.response = response
+        } catch {
+          // A setter can throw after storing; the read-back below is authoritative.
+        }
+        try {
+          responseStatus = event.response === response ? "applied" : "failed"
+        } catch {
+          responseStatus = "unknown"
+        }
       } catch {
-        // Fall back to replacing the request body if the Host rejects response assignment.
+        responseStatus = "failed"
       }
       try {
-        const blockedRequest = rebuildRequest(original, BLOCKED_BODY)
-        event.request = blockedRequest
-        protectedRequest = protectedRequest || event.request === blockedRequest
+        if (!original) {
+          requestStatus = "failed"
+        } else {
+          const blockedRequest = rebuildRequest(original, BLOCKED_BODY)
+          try {
+            event.request = blockedRequest
+          } catch {
+            // A setter can throw after storing; the read-back below is authoritative.
+          }
+          try {
+            requestStatus = event.request === blockedRequest ? "applied" : "failed"
+          } catch {
+            requestStatus = "unknown"
+          }
+        }
       } catch {
-        // Bodyless methods and aborted streams may resist replacement.
+        requestStatus = "failed"
       }
-      if (!protectedRequest) return false
+      const protectedRequest = responseStatus === "applied" || requestStatus === "applied"
+      const applicationStatus = protectedRequest
+        ? requestedApplicationReason === "REDACT_APPLY_FAILED" ||
+          requestedApplicationReason === "REQUEST_APPLY_FAILED" ||
+          decision === Decision.ALLOW
+          ? "fallback_applied" as const
+          : "applied" as const
+        : responseStatus === "failed" && requestStatus === "failed"
+          ? "failed" as const
+          : "unknown" as const
+      const applicationReason = protectedRequest
+        ? requestedApplicationReason
+        : applicationStatus === "failed" ? "BLOCK_APPLY_FAILED" as const : "FINAL_STATE_UNVERIFIED" as const
       try {
         audit.record({
           boundary: "http",
-          decision,
-          action: "block",
+          // The legacy audit schema requires a decision; the GuardEvent below
+          // omits it when inspection never produced one.
+          decision: decision ?? Decision.BLOCK,
+          ...(protectedRequest ? { action: "block" } : {}),
           failure: reason,
           count: findings,
           observedBytes,
@@ -85,36 +130,65 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
       } catch {
         // Diagnostics cannot undo the short-circuit.
       }
-      createAndPublishGuardEvent({
-        boundary: "http",
-        decision,
-        action: "block",
-        reason,
-        inspectionFailed,
-        category: category ?? (reason === "DATABASE_ALLOWLIST" ? "allowlist" : reason === "POLICY_BLOCK" ? "policy" : "inspection-failure"),
-        findings,
-        observedBytes,
-        limitBytes,
-        sessionID: event.sessionID,
-        agent: event.agent,
-        executionKind: event.kind,
-      }, notify)
-      recordEvidence("session.http.request", "blocked")
-      return true
+      let guardEvent: ReturnType<typeof createGuardEvent>
+      try {
+        guardEvent = createGuardEvent({
+          eventID,
+          boundary: "http",
+          inspectionStatus: inspectionFailed ? "failed" : observation.status,
+          ...(decision ? { decision } : {}),
+          applicationStatus,
+          ...(protectedRequest ? { action: "block" as const } : {}),
+          reason,
+          ...(applicationReason ? { applicationReason } : {}),
+          category: category ?? (reason === "DATABASE_ALLOWLIST" ? "allowlist" : reason === "POLICY_BLOCK" ? "policy" : "inspection-failure"),
+          ...(decision ? { findings } : {}),
+          observedBytes,
+          limitBytes,
+          sessionID: safeSessionID(event),
+          agent: safeAgent(event),
+          executionKind: safeExecutionKind(event),
+        })
+      } catch {
+        // Event construction is independent of the HTTP protection action.
+        guardEvent = undefined
+      }
+      if (guardEvent) {
+        try {
+          notify?.(guardEvent)
+        } catch {
+          // Event creation and delivery cannot affect the HTTP protection action.
+        }
+      }
+      recordEvidence("session.http.request", protectedRequest ? "blocked" : "hold")
     }
 
     try {
-      if (!original.body) return
+      original = event.request
+      if (!original) throw new Error("HTTP request unavailable")
+      if (!original.body) {
+        observation = { status: "not_inspected", evaluation: "not_performed" }
+        return
+      }
       const read = await readBodyWithLimit(original, maxBytes, engine.limits.maxDurationMs)
       observedBytes = read.bytes
       const body = read.text
       if (body.length === 0) {
-        event.request = rebuildRequest(original, body)
+        observation = { status: "not_inspected", evaluation: "not_performed" }
+        try {
+          const emptyRequest = rebuildRequest(original, body)
+          event.request = emptyRequest
+          if (event.request !== emptyRequest) throw new Error("Host did not accept empty request")
+        } catch {
+          block("INTERNAL_ERROR", undefined, false, undefined, 0, undefined, "REQUEST_APPLY_FAILED")
+        }
         return
       }
       const contentType = original.headers.get("content-type") ?? ""
       const format = formatFromContentType(contentType)
+      evaluationAttempted = true
       const result = engine.evaluate(body, { boundary: "http", format, sourceId: event.agent })
+      observation = result.inspectionObservation ?? { status: "unknown", evaluation: "unknown" }
 
       // A whole-payload REDACT after an inspection failure is not a valid
       // provider envelope. Block that HTTP request rather than send it.
@@ -135,7 +209,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
       const outputBytes = new TextEncoder().encode(bodyOut).byteLength
       if (outputBytes > maxBytes) {
         observedBytes = outputBytes
-        block("HTTP_OUTPUT_SIZE_LIMIT", maxBytes, false, result.findings[0]?.category, result.findings.length, result.decision)
+        block("HTTP_OUTPUT_SIZE_LIMIT", maxBytes, false, result.findings[0]?.category, result.findings.length, result.decision, "OUTPUT_SIZE_LIMIT")
         return
       }
       try {
@@ -143,7 +217,7 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
         event.request = inspectedRequest
         if (event.request !== inspectedRequest) throw new Error("Host did not accept inspected request")
       } catch {
-        block("INTERNAL_ERROR", undefined, false, result.findings[0]?.category, result.findings.length, result.decision)
+        block("INTERNAL_ERROR", undefined, false, result.findings[0]?.category, result.findings.length, result.decision, "REQUEST_APPLY_FAILED")
         return
       }
       try {
@@ -156,28 +230,77 @@ export function createHttpGuard(engine: PolicyEngine, audit: Audit, notify?: Gua
       } catch {
         // Audit is independent of the completed request protection action.
       }
-      createAndPublishGuardEvent({
-        boundary: "http",
-        decision: result.decision,
-        action: result.decision.toLowerCase() as "allow" | "redact",
-        reason: result.reason,
-        inspectionFailed: result.inspectionFailed,
-        category: result.findings[0]?.category,
-        findings: result.findings.length,
-        observedBytes,
-        sessionID: event.sessionID,
-        agent: event.agent,
-        executionKind: event.kind,
-      }, notify)
+      try {
+        const guardEvent = createGuardEvent({
+          boundary: "http",
+          inspectionStatus: observation.status,
+          decision: result.decision,
+          applicationStatus: "applied",
+          action: result.decision.toLowerCase() as "allow" | "redact",
+          reason: result.reason,
+          category: result.findings[0]?.category,
+          findings: result.findings.length,
+          observedBytes,
+          sessionID: safeSessionID(event),
+          agent: safeAgent(event),
+          executionKind: safeExecutionKind(event),
+        })
+        if (guardEvent) notify?.(guardEvent)
+      } catch {
+        // Event construction and delivery cannot alter the inspected request.
+      }
       recordEvidence("session.http.request", result.decision.toLowerCase())
     } catch (error) {
       if (error instanceof BodyReadError) {
+        observation = { status: "failed", evaluation: "not_performed" }
         observedBytes = error.observedBytes
         block(error.reason, error.reason === "HTTP_BODY_SIZE_LIMIT" ? maxBytes : undefined)
       } else {
-        block("INTERNAL_ERROR")
+        if (observation.evaluation === "unknown") {
+          observation = evaluationAttempted
+            ? { status: "unknown", evaluation: "unknown" }
+            : { status: "failed", evaluation: "not_performed" }
+        }
+        block("INTERNAL_ERROR", undefined, observation.status === "failed")
+      }
+    } finally {
+      try {
+        const sessionID = safeSessionID(event)
+        account?.({
+          boundary: "http",
+          ...(sessionID ? { sessionID } : {}),
+          ...observation,
+        })
+      } catch {
+        // Accounting is independent of enforcement and publication.
       }
     }
+  }
+}
+
+function safeSessionID(event: SessionHttpRequest): string | undefined {
+  try {
+    return typeof event.sessionID === "string" && /^ses_[A-Za-z0-9]{8,64}$/.test(event.sessionID)
+      ? event.sessionID
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function safeAgent(event: SessionHttpRequest): string | undefined {
+  try {
+    return event.agent
+  } catch {
+    return undefined
+  }
+}
+
+function safeExecutionKind(event: SessionHttpRequest): string | undefined {
+  try {
+    return event.kind
+  } catch {
+    return undefined
   }
 }
 

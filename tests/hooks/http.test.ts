@@ -81,6 +81,171 @@ describe("http egress guard", () => {
     expect(JSON.stringify(events)).not.toContain("AEGIS_FAKE_BLOCKED_VALUE")
   })
 
+  test("HTTP BLOCK response uses the same event ID and does not claim zero outbound requests", async () => {
+    const events: any[] = []
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_INLINE"}')
+    await createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+    const body = await event.response?.json() as { error: { event_id?: string; message: string } }
+    expect(body.error.event_id).toBe(events[0]?.eventID)
+    expect(body.error.message).not.toContain("zero outbound requests")
+    expect(body.error.message).toContain("POLICY_BLOCK")
+    expect(events[0]).toMatchObject({ applicationStatus: "applied", action: "block" })
+    expect(JSON.stringify(body)).not.toContain("AEGIS_FAKE_HTTP_INLINE")
+  })
+
+  test("reports failed HTTP application without claiming BLOCK when response and request setters reject", async () => {
+    const original = makeRequest('{"password":"AEGIS_FAKE_UNREPLACED_HTTP"}')
+    const originalRequest = original.request
+    Object.defineProperty(original, "request", {
+      configurable: false,
+      get: () => originalRequest,
+      set: () => { throw new Error("request replacement rejected") },
+    })
+    Object.defineProperty(original, "response", {
+      configurable: false,
+      get: () => undefined,
+      set: () => { throw new Error("response replacement rejected") },
+    })
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const events: any[] = []
+    await createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(original)
+    expect(events[0]).toMatchObject({
+      decision: "BLOCK",
+      applicationStatus: "failed",
+      applicationReason: "BLOCK_APPLY_FAILED",
+    })
+    expect(events[0]?.action).toBeUndefined()
+    expect(original.response).toBeUndefined()
+  })
+
+  test("verifies HTTP replacements even when setters throw after storing the values", async () => {
+    const event = makeRequest('{"password":"AEGIS_FAKE_THROW_AFTER_STORE"}')
+    let storedRequest = event.request
+    let storedResponse: Response | undefined
+    Object.defineProperty(event, "request", {
+      configurable: false,
+      get: () => storedRequest,
+      set: (value) => {
+        storedRequest = value
+        throw new Error("request setter threw after storing")
+      },
+    })
+    Object.defineProperty(event, "response", {
+      configurable: false,
+      get: () => storedResponse,
+      set: (value) => {
+        storedResponse = value
+        throw new Error("response setter threw after storing")
+      },
+    })
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const events: any[] = []
+
+    await createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events[0]).toMatchObject({
+      applicationStatus: "applied",
+      action: "block",
+    })
+    expect(await event.response?.json()).toMatchObject({ error: { type: "aegis_blocked" } })
+  })
+
+  test("uses the HTTP response fallback and accounts once when the initial request read throws", async () => {
+    const event = makeRequest('{"password":"AEGIS_FAKE_REQUEST_GETTER"}')
+    Object.defineProperty(event, "request", {
+      configurable: false,
+      get() { throw new Error("request unavailable") },
+    })
+    const observations: unknown[] = []
+    const events: any[] = []
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+
+    await expect(createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)).resolves.toBeUndefined()
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ applicationStatus: "applied", action: "block" })
+    expect(event.response).toBeDefined()
+    expect(observations).toHaveLength(1)
+  })
+
+  test("empty HTTP body stays a known skip when no replacement is needed", async () => {
+    const original = makeRequest("")
+    const originalRequest = original.request
+    Object.defineProperty(originalRequest, "body", { value: null })
+    Object.defineProperty(original, "request", {
+      configurable: false,
+      get: () => originalRequest,
+      set: () => { throw new Error("unexpected replacement") },
+    })
+    const observations: unknown[] = []
+    const events: unknown[] = []
+    await createHttpGuard(
+      engine,
+      fakeAudit(),
+      (event) => events.push(event),
+      (observation) => observations.push(observation),
+    )(original)
+    expect(original.response).toBeUndefined()
+    expect(original.request).toBe(originalRequest)
+    expect(events).toHaveLength(0)
+    expect(observations).toEqual([
+      { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
+    ])
+  })
+
+  test("HTTP body-read failure omits a policy decision that inspection never produced", async () => {
+    const limitedEngine = new PolicyEngine({
+      ...config,
+      limits: { ...config.limits, maxBytes: 32 },
+    })
+    const events: any[] = []
+    const event = makeRequest("x".repeat(64), { contentType: "text/plain" })
+    await createHttpGuard(limitedEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+    expect(events[0]).toMatchObject({
+      boundary: "http",
+      inspectionStatus: "failed",
+      applicationStatus: "applied",
+      action: "block",
+      reason: "HTTP_BODY_SIZE_LIMIT",
+    })
+    expect(events[0]?.decision).toBeUndefined()
+    expect(events[0]?.findings).toBeUndefined()
+  })
+
+  test("HTTP evaluation exception keeps unavailable inspection evidence unknown", async () => {
+    const events: any[] = []
+    const observations: unknown[] = []
+    const throwingEngine = {
+      limits: engine.limits,
+      evaluate: () => { throw new Error("synthetic engine failure") },
+    }
+    const event = makeRequest('{"status":"ok"}')
+    await createHttpGuard(throwingEngine as any, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)
+    expect(observations).toEqual([
+      { boundary: "http", status: "unknown", evaluation: "unknown" },
+    ])
+    expect(events[0]).toMatchObject({
+      inspectionStatus: "unknown",
+      applicationStatus: "applied",
+    })
+    expect(events[0]?.decision).toBeUndefined()
+  })
+
   test("reports BLOCK action when applying a REDACTed HTTP body fails", async () => {
     const auditEntries: Record<string, unknown>[] = []
     const events: any[] = []
@@ -276,6 +441,122 @@ describe("http egress guard", () => {
     await guard(event)
     expect(event.response).toBeUndefined()
     expect(await event.request.clone().text()).toBe("")
+  })
+
+  test("rebuilds an empty consumed body stream and accounts once without a Guard Event", async () => {
+    const events: unknown[] = []
+    const observations: unknown[] = []
+    const event = makeRequest("")
+    const originalRequest = event.request
+
+    await createHttpGuard(engine, fakeAudit(),
+      (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)
+
+    expect(event.request).not.toBe(originalRequest)
+    expect(await event.request.text()).toBe("")
+    expect(events).toHaveLength(0)
+    expect(observations).toEqual([
+      { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
+    ])
+  })
+
+  test("rebuilds a non-null empty stream so downstream can read it", async () => {
+    const request = new Request("http://127.0.0.1/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>({ start(controller) { controller.close() } }),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
+    const event: SessionHttpRequest = {
+      sessionID: "sess-1",
+      agent: "agent-1",
+      model: "aegis-mock-model",
+      kind: "primary",
+      request,
+    }
+    const observations: unknown[] = []
+    const events: unknown[] = []
+
+    await createHttpGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)
+
+    expect(event.request).not.toBe(request)
+    expect(await event.request.text()).toBe("")
+    expect(events).toHaveLength(0)
+    expect(observations).toEqual([
+      { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
+    ])
+  })
+
+  test("reports empty-body request reconstruction failure as a BLOCK application failure", async () => {
+    const event = makeRequest("")
+    const originalRequest = event.request
+    Object.defineProperty(event, "request", {
+      configurable: false,
+      get: () => originalRequest,
+      set: () => { throw new Error("empty request replacement rejected") },
+    })
+    const events: any[] = []
+    const observations: unknown[] = []
+
+    await createHttpGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(events[0]).toMatchObject({
+      inspectionStatus: "not_inspected",
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "REQUEST_APPLY_FAILED",
+    })
+    expect(events[0]?.decision).toBeUndefined()
+    expect(observations).toEqual([
+      { boundary: "http", status: "not_inspected", evaluation: "not_performed" },
+    ])
+  })
+
+  test("keeps the applied HTTP REDACT when event diagnostic reads throw", async () => {
+    const events: any[] = []
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_DIAG_REDACT"}')
+    Object.defineProperty(event, "sessionID", {
+      configurable: false,
+      get() { throw new Error("session unavailable") },
+    })
+
+    await createHttpGuard(engine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response).toBeUndefined()
+    expect(await event.request.clone().text()).not.toContain("AEGIS_FAKE_HTTP_DIAG_REDACT")
+    expect(events[0]).toMatchObject({ decision: "REDACT", action: "redact" })
+    expect(events[0]?.sessionID).toBeUndefined()
+  })
+
+  test("contains Guard Event diagnostic failures when a BLOCK is applied", async () => {
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const events: any[] = []
+    const observations: unknown[] = []
+    const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_DIAG_BLOCK"}')
+    Object.defineProperty(event, "sessionID", {
+      configurable: false,
+      get() { throw new Error("session unavailable") },
+    })
+
+    await expect(createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)).resolves.toBeUndefined()
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    expect(events[0]).toMatchObject({
+      decision: "BLOCK",
+      action: "block",
+      applicationStatus: "applied",
+    })
+    expect(events[0]?.sessionID).toBeUndefined()
+    expect(observations).toHaveLength(1)
   })
 
   test("redacts non-JSON text body", async () => {

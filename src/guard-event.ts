@@ -1,20 +1,24 @@
-import type { Boundary, Decision, InspectionReason } from "./types"
+import type {
+  ApplicationFailureReason,
+  ApplicationStatus,
+  Boundary,
+  Decision,
+  GuardOutcome,
+  InspectionReason,
+  InspectionStatus,
+  SafeRuleCode,
+} from "./types"
 
 export type GuardAction = "allow" | "redact" | "block"
 export type GuardCategory = "credential" | "policy" | "allowlist" | "inspection-failure" | "other"
 export type ExecutionKind = "primary" | "compaction" | "title" | "generate"
 
-export interface GuardEvent {
+export interface GuardEvent extends GuardOutcome {
   readonly eventID: string
   readonly timestamp: string
   readonly boundary: Boundary
   readonly mode: "ENFORCE"
-  readonly inspectionStatus: "complete" | "failed"
-  readonly decision: Decision
-  readonly action: GuardAction
-  readonly reason?: InspectionReason
   readonly category?: GuardCategory
-  readonly findings: number
   /** Bytes observed up to the decision; on interrupted HTTP reads this is a lower bound. */
   readonly observedBytes?: number
   readonly limitBytes?: number
@@ -22,22 +26,20 @@ export interface GuardEvent {
   readonly tool?: string
   readonly agent?: string
   readonly executionKind?: ExecutionKind
+  readonly ruleCode?: SafeRuleCode
 }
 
-export interface GuardEventInput {
+export interface GuardEventInput extends GuardOutcome {
+  readonly eventID?: string
   readonly boundary: Boundary
-  readonly decision: Decision
-  readonly action: GuardAction
-  readonly reason?: InspectionReason
-  readonly inspectionFailed?: boolean
   readonly category?: string
-  readonly findings: number
   readonly observedBytes?: number
   readonly limitBytes?: number
   readonly sessionID?: string
   readonly tool?: string
   readonly agent?: string
   readonly executionKind?: string
+  readonly ruleCode?: SafeRuleCode
 }
 
 export type GuardEventSink = (event: GuardEvent) => void
@@ -45,6 +47,30 @@ export type GuardEventSink = (event: GuardEvent) => void
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
 const SESSION_IDENTIFIER = /^ses_[A-Za-z0-9]{8,64}$/
 const EXECUTION_KINDS = new Set<string>(["primary", "compaction", "title", "generate"])
+const INSPECTION_STATUSES = new Set<InspectionStatus>(["complete", "failed", "not_inspected", "unknown"])
+const APPLICATION_STATUSES = new Set<ApplicationStatus>(["applied", "fallback_applied", "host_stopped", "failed", "unknown"])
+const APPLICATION_REASONS = new Set<ApplicationFailureReason>([
+  "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED",
+  "OUTPUT_SIZE_LIMIT", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
+])
+const RULE_CODES = new Set<SafeRuleCode>([
+  "BUILTIN_FIELD_RULE", "BUILTIN_CONTENT_PATTERN", "CONFIGURED_FIELD_RULE",
+  "CONFIGURED_PATH_RULE", "CUSTOM_PATTERN", "DATABASE_ALLOWLIST",
+  "FORMAT_INSPECTION", "RESOURCE_LIMIT",
+])
+const INSPECTION_REASONS = new Set<InspectionReason>([
+  "HTTP_BODY_SIZE_LIMIT", "HTTP_OUTPUT_SIZE_LIMIT", "HTTP_BODY_READ_TIMEOUT", "INVALID_UTF8",
+  "INPUT_SIZE_LIMIT", "WORK_BUDGET_LIMIT", "DEPTH_LIMIT", "DEADLINE",
+  "HTTP_JSON_PARSE_FAILED", "HTTP_JSONL_PARSE_FAILED", "NESTED_JSON_PARSE_FAILED",
+  "NESTED_JSONL_PARSE_FAILED", "AMBIGUOUS_STRUCTURED_TEXT", "TABLE_PARSE_FAILED",
+  "POLICY_BLOCK", "DATABASE_ALLOWLIST", "UNKNOWN_SOURCE", "INTERNAL_ERROR",
+])
+const EVENT_FIELDS = new Set([
+  "eventID", "timestamp", "boundary", "mode", "inspectionStatus", "decision",
+  "applicationStatus", "action", "reason", "applicationReason", "findings",
+  "category", "observedBytes", "limitBytes", "sessionID", "tool", "agent",
+  "executionKind", "ruleCode",
+])
 const BOUNDARY_LABELS: Record<Boundary, string> = {
   tool: "Tool Result",
   http: "HTTP Egress",
@@ -53,7 +79,7 @@ const BOUNDARY_LABELS: Record<Boundary, string> = {
 const ACTION_LABELS: Record<GuardAction, string> = {
   allow: "allow",
   redact: "redact (processing continues)",
-  block: "block (processing stops)",
+  block: "block (original content withheld)",
 }
 
 export function createGuardEventDeduper(options: {
@@ -90,49 +116,146 @@ export function createGuardEventDeduper(options: {
 }
 
 export function createGuardEvent(input: GuardEventInput): GuardEvent | undefined {
-  if (input.decision === "ALLOW" && input.action === "allow") return undefined
-  const findings = safeFindings(input.findings)
-  if (findings === undefined) return undefined
-
-  const category = safeCategory(input.category)
-  const observedBytes = safeBytes(input.observedBytes)
-  const limitBytes = safeBytes(input.limitBytes)
-  const failed = input.inspectionFailed ??
-    (input.reason !== undefined && input.reason !== "POLICY_BLOCK" && input.reason !== "DATABASE_ALLOWLIST")
-  return {
-    eventID: crypto.randomUUID(),
+  let normalized: GuardEventInput
+  try {
+    normalized = { ...input }
+  } catch {
+    return undefined
+  }
+  if (!normalized || !validOutcome(normalized)) return undefined
+  if (normalized.decision === "ALLOW" && normalized.applicationStatus === "applied" && normalized.action === "allow") {
+    return undefined
+  }
+  if (normalized.eventID !== undefined && !/^[A-Za-z0-9_-]{8,64}$/.test(normalized.eventID)) return undefined
+  const findings = normalized.findings === undefined ? undefined : safeFindings(normalized.findings)
+  if (normalized.findings !== undefined && findings === undefined) return undefined
+  const category = safeCategory(normalized.category)
+  const observedBytes = safeBytes(normalized.observedBytes)
+  const limitBytes = safeBytes(normalized.limitBytes)
+  const candidate = {
+    eventID: normalized.eventID ?? crypto.randomUUID(),
     timestamp: new Date().toISOString(),
-    boundary: input.boundary,
+    boundary: normalized.boundary,
     mode: "ENFORCE",
-    inspectionStatus: failed ? "failed" : "complete",
-    decision: input.decision,
-    action: input.action,
-    ...(input.reason ? { reason: input.reason } : {}),
+    inspectionStatus: normalized.inspectionStatus,
+    applicationStatus: normalized.applicationStatus,
+    ...(normalized.decision ? { decision: normalized.decision } : {}),
+    ...(normalized.action ? { action: normalized.action } : {}),
+    ...(normalized.reason ? { reason: normalized.reason } : {}),
+    ...(normalized.applicationReason ? { applicationReason: normalized.applicationReason } : {}),
     ...(category ? { category } : {}),
-    findings,
+    ...(findings !== undefined ? { findings } : {}),
     ...(observedBytes !== undefined ? { observedBytes } : {}),
     ...(limitBytes !== undefined ? { limitBytes } : {}),
-    ...(input.sessionID && SESSION_IDENTIFIER.test(input.sessionID) ? { sessionID: input.sessionID } : {}),
-    ...(input.tool && IDENTIFIER.test(input.tool) ? { tool: input.tool } : {}),
-    ...(input.agent && IDENTIFIER.test(input.agent) ? { agent: input.agent } : {}),
-    ...(input.executionKind && EXECUTION_KINDS.has(input.executionKind)
-      ? { executionKind: input.executionKind as ExecutionKind }
+    ...(normalized.sessionID && SESSION_IDENTIFIER.test(normalized.sessionID) ? { sessionID: normalized.sessionID } : {}),
+    ...(normalized.tool && IDENTIFIER.test(normalized.tool) ? { tool: normalized.tool } : {}),
+    ...(normalized.agent && IDENTIFIER.test(normalized.agent) ? { agent: normalized.agent } : {}),
+    ...(normalized.executionKind && EXECUTION_KINDS.has(normalized.executionKind)
+      ? { executionKind: normalized.executionKind as ExecutionKind }
       : {}),
+    ...(normalized.ruleCode && RULE_CODES.has(normalized.ruleCode) ? { ruleCode: normalized.ruleCode } : {}),
+  }
+  return validateGuardEvent(candidate)
+}
+
+export function validateGuardEvent(input: unknown): GuardEvent | undefined {
+  try {
+    return validateGuardEventValue(input)
+  } catch {
+    return undefined
   }
 }
 
-export function formatGuardDiagnostic(event: GuardEvent): string {
-  const boundary = BOUNDARY_LABELS[event.boundary]
-  const action = ACTION_LABELS[event.action]
-  const reason = event.reason ? `\nReason: ${event.reason}.` : ""
-  const category = event.category ? `\nCategory: ${event.category}.` : ""
-  const findings = `\nFindings: ${event.findings}.`
-  const bytes = formatObservedBytes(event.observedBytes, event.limitBytes)
-  return `Aegis Guard Event — ${boundary}\nPolicy Decision: ${event.decision}\nApplied Action: ${action}\nInspection: ${event.inspectionStatus}${reason}${category}${findings}${bytes}${nextStep(event)}`
+function validateGuardEventValue(input: unknown): GuardEvent | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined
+  const value = { ...input } as Record<string, unknown>
+  if (Object.keys(value).some((key) => !EVENT_FIELDS.has(key))) return undefined
+  if (typeof value.eventID !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(value.eventID)) return undefined
+  if (typeof value.timestamp !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value.timestamp) ||
+    !Number.isFinite(Date.parse(value.timestamp))) return undefined
+  if (value.mode !== "ENFORCE" || !["tool", "http", "ws"].includes(value.boundary as string)) return undefined
+  if (!INSPECTION_STATUSES.has(value.inspectionStatus as InspectionStatus)) return undefined
+  if (!APPLICATION_STATUSES.has(value.applicationStatus as ApplicationStatus)) return undefined
+  if (value.decision !== undefined && !["ALLOW", "REDACT", "BLOCK"].includes(value.decision as string)) return undefined
+  if (value.action !== undefined && !["allow", "redact", "block"].includes(value.action as string)) return undefined
+  if (value.reason !== undefined && !INSPECTION_REASONS.has(value.reason as InspectionReason)) return undefined
+  if (value.applicationReason !== undefined && !APPLICATION_REASONS.has(value.applicationReason as ApplicationFailureReason)) return undefined
+  if (value.ruleCode !== undefined && !RULE_CODES.has(value.ruleCode as SafeRuleCode)) return undefined
+  if (value.category !== undefined && !["credential", "policy", "allowlist", "inspection-failure", "other"].includes(value.category as string)) return undefined
+  if (value.findings !== undefined && safeFindings(value.findings as number) === undefined) return undefined
+  if (value.observedBytes !== undefined && safeBytes(value.observedBytes as number) === undefined) return undefined
+  if (value.limitBytes !== undefined && safeBytes(value.limitBytes as number) === undefined) return undefined
+  if (value.sessionID !== undefined && (typeof value.sessionID !== "string" || !SESSION_IDENTIFIER.test(value.sessionID))) return undefined
+  if (value.tool !== undefined && (typeof value.tool !== "string" || !IDENTIFIER.test(value.tool))) return undefined
+  if (value.agent !== undefined && (typeof value.agent !== "string" || !IDENTIFIER.test(value.agent))) return undefined
+  if (value.executionKind !== undefined && (typeof value.executionKind !== "string" || !EXECUTION_KINDS.has(value.executionKind))) return undefined
+  if (!validOutcome(value as unknown as GuardOutcome)) return undefined
+  return Object.freeze(value) as unknown as GuardEvent
 }
 
-export function publishGuardEvent(event: GuardEvent | undefined, sink: GuardEventSink = writeDiagnostic): void {
-  if (!event) return
+export function formatGuardDiagnostic(event: GuardEvent): string {
+  const safeEvent = validateGuardEvent(event)
+  if (!safeEvent) return "Aegis Guard Event — outcome unavailable.\nNext: keep protection enabled and review the affected boundary."
+  const boundary = BOUNDARY_LABELS[safeEvent.boundary]
+  const action = safeEvent.action ? ACTION_LABELS[safeEvent.action] : "not applied or not verified"
+  const decision = safeEvent.decision ? `\nPolicy Decision: ${safeEvent.decision}` : ""
+  const reason = safeEvent.reason ? `\nReason: ${safeEvent.reason}.` : ""
+  const applicationReason = safeEvent.applicationReason ? `\nApplication reason: ${safeEvent.applicationReason}.` : ""
+  const category = safeEvent.category ? `\nCategory: ${safeEvent.category}.` : ""
+  const findings = safeEvent.findings === undefined ? "" : `\nFindings: ${safeEvent.findings}.`
+  const bytes = formatObservedBytes(safeEvent.observedBytes, safeEvent.limitBytes)
+  const text = `Aegis Guard Event — ${boundary}\nEvent: ${safeEvent.eventID}${decision}\nApplied Action: ${action}\nInspection: ${safeEvent.inspectionStatus}\nApplication: ${safeEvent.applicationStatus}${reason}${applicationReason}${category}${findings}${bytes}${nextStep(safeEvent)}`
+  return truncateUtf8(text, 1024)
+}
+
+export function formatInlineBlock(event: GuardEvent | undefined): string {
+  const safeEvent = event ? validateGuardEvent(event) : undefined
+  if (!safeEvent || safeEvent.action !== "block" ||
+    (safeEvent.applicationStatus !== "applied" && safeEvent.applicationStatus !== "fallback_applied")) {
+    return "[AEGIS BLOCKED: sensitive data removed]"
+  }
+  return truncateUtf8(
+    `[AEGIS BLOCKED: sensitive data removed]\nEvent: ${safeEvent.eventID}` +
+    `${safeEvent.reason ? `\nReason: ${safeEvent.reason}.` : ""}` +
+    `\nInspection: ${safeEvent.inspectionStatus}\nApplied Action: BLOCK\nOriginal content withheld.` +
+    `${inlineNextStep(safeEvent.reason)}`,
+    1024,
+  )
+}
+
+function validOutcome(input: GuardOutcome): boolean {
+  if (!INSPECTION_STATUSES.has(input.inspectionStatus) || !APPLICATION_STATUSES.has(input.applicationStatus)) return false
+  if (input.decision !== undefined && !["ALLOW", "REDACT", "BLOCK"].includes(input.decision)) return false
+  if (input.reason !== undefined && !INSPECTION_REASONS.has(input.reason)) return false
+  if (input.findings !== undefined && safeFindings(input.findings) === undefined) return false
+  if (input.action !== undefined && !["allow", "redact", "block"].includes(input.action)) return false
+  if (input.applicationReason !== undefined && !APPLICATION_REASONS.has(input.applicationReason)) return false
+  if ((input.applicationStatus === "failed" || input.applicationStatus === "unknown") && input.action !== undefined) return false
+  if (input.applicationStatus === "unknown" && input.applicationReason !== "FINAL_STATE_UNVERIFIED") return false
+  if (input.applicationStatus === "failed" &&
+    !["BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED"].includes(input.applicationReason ?? "")) return false
+  if (input.applicationStatus === "fallback_applied" &&
+    (input.action !== "block" || ![
+      "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED",
+    ].includes(input.applicationReason ?? ""))) return false
+  if (input.applicationStatus === "host_stopped" &&
+    (input.action !== "block" || input.applicationReason !== "BLOCK_APPLY_FAILED")) return false
+  if (["applied", "fallback_applied", "host_stopped"].includes(input.applicationStatus) && input.action === undefined) return false
+  if (input.action === "allow" && (input.decision !== "ALLOW" || input.applicationStatus !== "applied")) return false
+  if (input.action === "redact" && (input.decision !== "REDACT" || input.applicationStatus !== "applied")) return false
+  if (input.action === "block" && input.decision !== undefined &&
+    input.decision !== "BLOCK" &&
+    !(input.decision === "ALLOW" && ["applied", "fallback_applied"].includes(input.applicationStatus) &&
+      ["REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED"].includes(input.applicationReason ?? "")) &&
+    !(input.decision === "REDACT" && ["applied", "fallback_applied"].includes(input.applicationStatus))) return false
+  if (input.findings !== undefined && input.decision === undefined) return false
+  if (input.applicationReason === "FINAL_STATE_UNVERIFIED" && input.applicationStatus !== "unknown") return false
+  return true
+}
+
+export function publishGuardEvent(event: GuardEvent | undefined, sink?: GuardEventSink): void {
+  if (!event || !sink) return
   try {
     sink(event)
   } catch {
@@ -180,6 +303,15 @@ function nextStep(event: GuardEvent): string {
   return "\nNext: review the affected boundary before continuing."
 }
 
-function writeDiagnostic(event: GuardEvent): void {
-  console.error(formatGuardDiagnostic(event))
+function inlineNextStep(reason: InspectionReason | undefined): string {
+  if (reason === "DATABASE_ALLOWLIST") return "\nNext: review the configured source allowlist; keep protection enabled."
+  if (reason === "POLICY_BLOCK") return "\nNext: review the source policy and boundary; keep protection enabled."
+  return "\nNext: inspect the input structure or configured limits; keep protection enabled."
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  const encoder = new TextEncoder()
+  if (encoder.encode(value).byteLength <= maxBytes) return value
+  const bytes = encoder.encode(value).subarray(0, maxBytes)
+  return new TextDecoder().decode(bytes)
 }

@@ -4,17 +4,17 @@ import { defaultConfig } from "../src/config/schema"
 import { PolicyEngine } from "../src/policies/engine"
 
 describe("native plugin entrypoint", () => {
-  test("registers tool and http hooks", async () => {
+  test("registers enforcement hooks without exposing unscoped event RPC", async () => {
     const toolHooks = new Map<string, (event: unknown) => void>()
     const sessionHooks = new Map<string, (event: unknown) => void>()
-    let rpcID: string | undefined
+    let rpcRegistrations = 0
     const ctx = {
       options: {},
       tool: { hook: async (name: string, callback: (event: unknown) => void) => toolHooks.set(name, callback) },
       session: { hook: async (name: string, callback: (event: unknown) => void) => sessionHooks.set(name, callback) },
       rpc: {
         register: async (definition: { id: string }) => {
-          rpcID = definition.id
+          rpcRegistrations += 1
           return { events: { emit: async () => {} } }
         },
       },
@@ -22,10 +22,10 @@ describe("native plugin entrypoint", () => {
     await AegisPlugin.setup(ctx as any)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
-    expect(rpcID).toBe("aegis.guard")
+    expect(rpcRegistrations).toBe(0)
   })
 
-  test("publishes the safe event over RPC without forwarding the original tool content", async () => {
+  test("withholds event-specific stderr and unscoped RPC publication", async () => {
     const originalError = console.error
     const toolHooks = new Map<string, (event: unknown) => void | Promise<void>>()
     const rpcEvents: Array<{ name: string; data: unknown }> = []
@@ -59,24 +59,17 @@ describe("native plugin entrypoint", () => {
         agent: "build",
         result: { output: { password: "AEGIS_FAKE_RPC_CANARY_456" }, content: [], metadata: {} },
       })
-      expect(rpcEvents).toHaveLength(1)
-      expect(rpcEvents[0]?.name).toBe("guard")
-      expect(JSON.stringify(rpcEvents[0]?.data)).not.toContain(canary)
-      expect(stderr.join(" ")).toContain("Applied Action: redact")
+      expect(rpcEvents).toHaveLength(0)
+      expect(stderr.join(" ")).not.toContain("Applied Action:")
+      expect(stderr.join(" ")).not.toContain("Event:")
       expect(stderr.join(" ")).not.toContain(canary)
-      expect(rpcEvents[0]?.data).toMatchObject({
-        boundary: "tool",
-        decision: "REDACT",
-        action: "redact",
-        sessionID: "ses_0123456789abcdef",
-        tool: "read_file",
-      })
+      expect(rpcEvents).toHaveLength(0)
     } finally {
       console.error = originalError
     }
   })
 
-  test("deduplicates same-session HTTP events despite changed canary, findings, and bytes", async () => {
+  test("does not emit HTTP events over the unscoped RPC transport", async () => {
     const originalError = console.error
     const sessionHooks = new Map<string, (event: any) => void | Promise<void>>()
     const rpcEvents: Array<{ name: string; data: any }> = []
@@ -126,21 +119,14 @@ describe("native plugin entrypoint", () => {
       expect(secondResult.findings).toHaveLength(2)
       expect(secondResult.findings[0]?.category).toBe(firstResult.findings[0]?.category)
       expect(secondBytes).toBeGreaterThan(firstBytes)
-      expect(rpcEvents).toHaveLength(1)
-      expect(rpcEvents[0]?.name).toBe("guard")
-      expect(rpcEvents[0]?.data).toMatchObject({
-        decision: "REDACT",
-        action: "redact",
-        findings: 1,
-        observedBytes: firstBytes,
-      })
+      expect(rpcEvents).toHaveLength(0)
       expect(JSON.stringify(rpcEvents)).not.toContain("AEGIS_FAKE_HTTP_DEDUPE_")
     } finally {
       console.error = originalError
     }
   })
 
-  test("keeps RPC delivery independent when stderr diagnostics fail", async () => {
+  test("does not attempt event-specific output even when stderr fails", async () => {
     const originalError = console.error
     const toolHooks = new Map<string, (event: unknown) => void | Promise<void>>()
     const rpcEvents: unknown[] = []
@@ -165,7 +151,7 @@ describe("native plugin entrypoint", () => {
     } finally {
       console.error = originalError
     }
-    expect(rpcEvents).toHaveLength(1)
+    expect(rpcEvents).toHaveLength(0)
     expect(JSON.stringify(rpcEvents)).not.toContain("AEGIS_FAKE_STDERR_CANARY")
   })
 
@@ -182,7 +168,7 @@ describe("native plugin entrypoint", () => {
     expect(sessionHooks.has("http.request")).toBe(true)
   })
 
-  test("keeps a protected result when RPC event emission fails", async () => {
+  test("keeps a protected result with RPC event publication unavailable", async () => {
     const originalError = console.error
     const toolHooks = new Map<string, (event: unknown) => void | Promise<void>>()
     console.error = () => {}

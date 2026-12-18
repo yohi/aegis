@@ -1,5 +1,5 @@
 import type { AegisConfig, SensitiveSourceConfig } from "../config/schema"
-import type { Boundary, Decision, DecisionResult, Detection, InspectionReason } from "../types"
+import type { Boundary, Decision, DecisionResult, Detection, InspectionObservation, InspectionReason } from "../types"
 import { detectFormat, inspectPayloadWith, type Format } from "../parsers/format"
 import { inspectJson } from "../parsers/json"
 import { makePathRule, type ConfiguredRule, type InspectContext, type PathRule, type ScanRules } from "../parsers/context"
@@ -43,16 +43,19 @@ export class PolicyEngine {
 
   /** Inspects a raw text payload (HTTP boundary and other text bodies). */
   evaluate(payload: string, evalCtx: EvaluationContext = {}): DecisionResult {
-    if (!this.config.enabled) return { decision: "ALLOW", value: payload, findings: [], inspectionFailed: false }
+    if (!this.config.enabled) return observedSkip(payload)
 
     if (payload === "" || (payload.trim() === "" && evalCtx.format !== "json" && evalCtx.format !== "jsonl" && evalCtx.format !== "mcp")) {
-      return { decision: "ALLOW", value: payload, findings: [], inspectionFailed: false }
+      return observedSkip(payload)
     }
 
     const source = this.resolveSource(evalCtx.sourceId)
 
     if (source && source.config.type === "unknown" && evalCtx.format === undefined) {
-      return this.failDecision(source, [{ category: "policy", ruleId: "unknown-source" }], "UNKNOWN_SOURCE", true)
+      return withObservation(
+        this.failDecision(source, [{ category: "policy", ruleId: "unknown-source" }], "UNKNOWN_SOURCE", true),
+        { status: "failed", evaluation: "not_performed" },
+      )
     }
 
     const formatExplicit = evalCtx.format !== undefined && evalCtx.format !== "unknown"
@@ -61,21 +64,25 @@ export class PolicyEngine {
     const inspectCtx = this.makeInspectContext(this.buildRules(source), formatExplicit, false, source?.config.type === "database")
     const inspection = inspectPayloadWith(payload, format, inspectCtx, evalCtx.boundary ?? "http")
 
-    return this.decide(source, inspection, inspectCtx.detections)
+    const result = this.decide(source, inspection, inspectCtx.detections)
+    return withObservation(result, {
+      status: result.inspectionFailed ? "failed" : "complete",
+      evaluation: "performed",
+    })
   }
 
   /** Inspects a structured value, preserving its shape (tool result surfaces). */
   evaluateValue(value: unknown, evalCtx: EvaluationContext = {}): DecisionResult {
-    if (!this.config.enabled) return { decision: "ALLOW", value, findings: [], inspectionFailed: false }
+    if (!this.config.enabled) return observedSkip(value)
 
     const source = this.resolveSource(evalCtx.sourceId)
 
     if (this.isEmptyValue(value)) {
       if (source && source.config.type === "database") {
         // Nothing observable in an empty payload; nothing to protect.
-        return { decision: "ALLOW", value, findings: [], inspectionFailed: false }
+        return observedSkip(value)
       }
-      return { decision: "ALLOW", value, findings: [], inspectionFailed: false }
+      return observedSkip(value)
     }
 
     const inspectCtx = this.makeInspectContext(this.buildRules(source), false, true, source?.config.type === "database")
@@ -94,7 +101,11 @@ export class PolicyEngine {
       }
     }
 
-    return this.decide(source, inspection, inspectCtx.detections)
+    const result = this.decide(source, inspection, inspectCtx.detections)
+    return withObservation(result, {
+      status: result.inspectionFailed ? "failed" : "complete",
+      evaluation: "performed",
+    })
   }
 
   private decide(
@@ -257,6 +268,17 @@ function lowerCaseKeys(record: Readonly<Record<string, Decision>>): Readonly<Rec
     out[key.toLowerCase()] = value
   }
   return out
+}
+
+function observedSkip(value: unknown): DecisionResult {
+  return withObservation(
+    { decision: "ALLOW", value, findings: [], inspectionFailed: false },
+    { status: "not_inspected", evaluation: "not_performed" },
+  )
+}
+
+function withObservation(result: DecisionResult, observation: InspectionObservation): DecisionResult {
+  return { ...result, inspectionObservation: observation }
 }
 
 function reasonFor(reason: string): InspectionReason {

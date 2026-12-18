@@ -6,8 +6,7 @@ import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
 import { createToolGuard } from "./hooks/tool"
 import { createHttpGuard } from "./hooks/http"
-import { GuardRpc } from "./guard-rpc"
-import { createGuardEventDeduper, formatGuardDiagnostic, type GuardEvent } from "./guard-event"
+import { createGuardHistory } from "./guard-history"
 
 function readExternalConfig(): unknown {
   const env = process.env.AEGIS_CONFIG_PATH
@@ -47,35 +46,27 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
     }
 
     const engine = new PolicyEngine(config)
-    let emitGuardEvent: ((event: GuardEvent) => Promise<void>) | undefined
-    const dedupeGuardEvent = createGuardEventDeduper()
-    const notifyGuardEvent = (event: GuardEvent) => {
-      const unique = dedupeGuardEvent(event)
-      if (!unique) return
+    const history = createGuardHistory()
+    const recordEvent = (event: Parameters<typeof history.record>[0]) => {
       try {
-        console.error(formatGuardDiagnostic(unique))
+        history.record(event)
       } catch {
-        // Stderr is independent of the RPC/TUI channel.
+        history.markHistoryUnavailable()
       }
+    }
+    const recordInspection = (input: Parameters<typeof history.recordInspection>[0]) => {
       try {
-        void emitGuardEvent?.(unique).catch(() => {})
+        history.recordInspection(input)
       } catch {
-        // TUI delivery failure cannot change the protection action.
+        history.markAccountingUnavailable()
       }
     }
 
     await ctx.tool.hook("execute.after", async (event: unknown) => {
-      const guard = createToolGuard(engine, audit, notifyGuardEvent)
+      const guard = createToolGuard(engine, audit, recordEvent, recordInspection)
       await guard(event as any)
     })
-    await ctx.session.hook("http.request", createHttpGuard(engine, audit, notifyGuardEvent))
-    try {
-      const rpc = await ctx.rpc.register(GuardRpc, {})
-      emitGuardEvent = (event) => rpc.events.emit("guard", event as unknown as Record<string, unknown>)
-    } catch {
-      // RPC is an observability channel only. Guard hooks still register and
-      // enforce when the TUI event transport is unavailable.
-    }
+    await ctx.session.hook("http.request", createHttpGuard(engine, audit, recordEvent, recordInspection))
     recordEvidence("plugin", "plugin_loaded")
   },
 }
