@@ -49,7 +49,7 @@ export function createHttpGuard(
   account?: InspectionAccountingSink,
 ) {
   return async function httpGuard(event: SessionHttpRequest): Promise<void> {
-    const original = event.request
+    let original: Request | undefined
     const maxBytes = engine.limits.maxBytes
     let observedBytes: number | undefined
     let observation: InspectionObservation = { status: "unknown", evaluation: "unknown" }
@@ -73,26 +73,26 @@ export function createHttpGuard(
         try {
           event.response = response
         } catch {
-          responseStatus = "failed"
+          // A setter can throw after storing; the read-back below is authoritative.
         }
-        if (responseStatus !== "failed") {
-          try {
-            responseStatus = event.response === response ? "applied" : "failed"
-          } catch {
-            responseStatus = "unknown"
-          }
+        try {
+          responseStatus = event.response === response ? "applied" : "failed"
+        } catch {
+          responseStatus = "unknown"
         }
       } catch {
         responseStatus = "failed"
       }
       try {
-        const blockedRequest = rebuildRequest(original, BLOCKED_BODY)
-        try {
-          event.request = blockedRequest
-        } catch {
+        if (!original) {
           requestStatus = "failed"
-        }
-        if (requestStatus !== "failed") {
+        } else {
+          const blockedRequest = rebuildRequest(original, BLOCKED_BODY)
+          try {
+            event.request = blockedRequest
+          } catch {
+            // A setter can throw after storing; the read-back below is authoritative.
+          }
           try {
             requestStatus = event.request === blockedRequest ? "applied" : "failed"
           } catch {
@@ -158,6 +158,8 @@ export function createHttpGuard(
     }
 
     try {
+      original = event.request
+      if (!original) throw new Error("HTTP request unavailable")
       if (!original.body) {
         observation = { status: "not_inspected", evaluation: "not_performed" }
         return

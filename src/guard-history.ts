@@ -54,6 +54,9 @@ interface StoredEvent {
   readonly event: GuardEvent
   readonly recordedAt: number
   readonly key: string
+  readonly insertionOrder: bigint
+  // Evictions belong to the accounting epoch that accepted this event.
+  readonly accountingRecord: AccountingRecord
 }
 
 export interface GuardSummary {
@@ -93,6 +96,7 @@ export function createGuardHistory(options: { readonly now?: () => number } = {}
   const events = new Map<string, StoredEvent[]>()
   const accounting = new Map<string, AccountingRecord>()
   let totalEvents = 0
+  let nextInsertionOrder = 0n
   let accountingLoss = false
   let historyLoss = false
 
@@ -170,22 +174,19 @@ export function createGuardHistory(options: { readonly now?: () => number } = {}
     map.set(key, previous + 1)
   }
 
-  function markHistoryLoss(key: string): void {
+  function markHistoryLoss(record: AccountingRecord): void {
     historyLoss = true
-    const record = accounting.get(key)
-    if (record) {
-      record.historyTruncated = true
-      increment(record, "evictedEvents")
-    }
+    record.historyTruncated = true
+    increment(record, "evictedEvents")
   }
 
   function removeStoredEvent(key: string, index: number): void {
     const list = events.get(key)
     if (!list || index < 0 || index >= list.length) return
-    list.splice(index, 1)
+    const [stored] = list.splice(index, 1)
     totalEvents -= 1
     if (list.length === 0) events.delete(key)
-    markHistoryLoss(key)
+    if (stored) markHistoryLoss(stored.accountingRecord)
   }
 
   function prune(time: number): void {
@@ -207,7 +208,10 @@ export function createGuardHistory(options: { readonly now?: () => number } = {}
     let location: { key: string; index: number } | undefined
     for (const [key, list] of events) {
       for (let index = 0; index < list.length; index += 1) {
-        if (!oldest || list[index]!.recordedAt < oldest.recordedAt) {
+        if (!oldest ||
+          list[index]!.recordedAt < oldest.recordedAt ||
+          (list[index]!.recordedAt === oldest.recordedAt &&
+            list[index]!.insertionOrder < oldest.insertionOrder)) {
           oldest = list[index]
           location = { key, index }
         }
@@ -237,7 +241,7 @@ export function createGuardHistory(options: { readonly now?: () => number } = {}
     const record = recordFor(key, time)
     if (!record) return
     const list = events.get(key) ?? []
-    list.push({ event, recordedAt: time, key })
+    list.push({ event, recordedAt: time, key, insertionOrder: nextInsertionOrder++, accountingRecord: record })
     events.set(key, list)
     totalEvents += 1
     increment(record, "eventCount")

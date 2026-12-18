@@ -116,7 +116,12 @@ export function createGuardEventDeduper(options: {
 }
 
 export function createGuardEvent(input: GuardEventInput): GuardEvent | undefined {
-  const normalized = input
+  let normalized: GuardEventInput
+  try {
+    normalized = { ...input }
+  } catch {
+    return undefined
+  }
   if (!normalized || !validOutcome(normalized)) return undefined
   if (normalized.decision === "ALLOW" && normalized.applicationStatus === "applied" && normalized.action === "allow") {
     return undefined
@@ -163,7 +168,7 @@ export function validateGuardEvent(input: unknown): GuardEvent | undefined {
 
 function validateGuardEventValue(input: unknown): GuardEvent | undefined {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined
-  const value = input as Record<string, unknown>
+  const value = { ...input } as Record<string, unknown>
   if (Object.keys(value).some((key) => !EVENT_FIELDS.has(key))) return undefined
   if (typeof value.eventID !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(value.eventID)) return undefined
   if (typeof value.timestamp !== "string" ||
@@ -186,7 +191,7 @@ function validateGuardEventValue(input: unknown): GuardEvent | undefined {
   if (value.agent !== undefined && (typeof value.agent !== "string" || !IDENTIFIER.test(value.agent))) return undefined
   if (value.executionKind !== undefined && (typeof value.executionKind !== "string" || !EXECUTION_KINDS.has(value.executionKind))) return undefined
   if (!validOutcome(value as unknown as GuardOutcome)) return undefined
-  return Object.freeze({ ...value }) as unknown as GuardEvent
+  return Object.freeze(value) as unknown as GuardEvent
 }
 
 export function formatGuardDiagnostic(event: GuardEvent): string {
@@ -242,7 +247,7 @@ function validOutcome(input: GuardOutcome): boolean {
   if (input.action === "block" && input.decision !== undefined &&
     input.decision !== "BLOCK" &&
     !(input.decision === "ALLOW" && ["applied", "fallback_applied"].includes(input.applicationStatus) &&
-      input.applicationReason === "REQUEST_APPLY_FAILED") &&
+      ["REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED"].includes(input.applicationReason ?? "")) &&
     !(input.decision === "REDACT" && ["applied", "fallback_applied"].includes(input.applicationStatus))) return false
   if (input.findings !== undefined && input.decision === undefined) return false
   if (input.applicationReason === "FINAL_STATE_UNVERIFIED" && input.applicationStatus !== "unknown") return false

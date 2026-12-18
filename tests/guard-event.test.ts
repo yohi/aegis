@@ -365,3 +365,47 @@ test("rejects hostile event getters and non-ISO timestamps without throwing", ()
     applicationReason: "FINAL_STATE_UNVERIFIED",
   })).toBeUndefined()
 })
+
+test("creates events from one own-property snapshot before validation", () => {
+  const inherited = Object.create({
+    boundary: "tool",
+    inspectionStatus: "complete",
+    decision: "BLOCK",
+    applicationStatus: "applied",
+    action: "block",
+  })
+  expect(createGuardEvent(inherited)).toBeUndefined()
+
+  let reads = 0
+  const changing = {
+    boundary: "tool",
+    get inspectionStatus() {
+      reads += 1
+      return reads === 1 ? "complete" : "failed"
+    },
+    decision: "BLOCK",
+    applicationStatus: "applied",
+    action: "block",
+    findings: 1,
+  } as any
+  const event = createGuardEvent(changing)
+  expect(event?.inspectionStatus).toBe("complete")
+  expect(reads).toBe(1)
+})
+
+test("accepts diagnostic failure fallback after a BLOCK replaces an ALLOW result", () => {
+  expect(createGuardEvent({
+    boundary: "tool",
+    inspectionStatus: "complete",
+    decision: "ALLOW",
+    applicationStatus: "fallback_applied",
+    action: "block",
+    applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+    findings: 0,
+  })).toMatchObject({
+    decision: "ALLOW",
+    applicationStatus: "fallback_applied",
+    action: "block",
+    applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+  })
+})

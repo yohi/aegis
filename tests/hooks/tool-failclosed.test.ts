@@ -30,6 +30,8 @@ function makeEvent(partial: Partial<ToolExecuteAfterEvent>): ToolExecuteAfterEve
 
 function expectInlineDiagnostic(event: ToolExecuteAfterEvent) {
   const content = event.result?.content as Array<{ type: string; text: string }> | undefined
+  expect(Array.isArray(content)).toBe(true)
+  expect(content).toHaveLength(1)
   expect(content?.[0]?.type).toBe("text")
   expect(content?.[0]?.text).toContain(BLOCKED_MARKER)
   expect(content?.[0]?.text).toContain("Event:")

@@ -113,6 +113,129 @@ describe("tool result guard", () => {
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_DIAGNOSTIC_CANARY")
   })
 
+  test("does not accept diagnostic result objects with extra top-level fields", () => {
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    let result: any = {
+      output: { password: "AEGIS_FAKE_DIAGNOSTIC_EXTRA_FIELD" },
+      content: [],
+      metadata: {},
+    }
+    const event = { status: "completed", tool: "read_file" } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "result", {
+      configurable: true,
+      get: () => result,
+      set: (value) => { result = { ...value, diagnostic: "untrusted auxiliary field" } },
+    })
+    const events: any[] = []
+
+    createToolGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+    })
+  })
+
+  test("blocks and accounts once when the initial tool-name read throws", () => {
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const event = {
+      status: "completed",
+      sessionID: "ses_0123456789abcdef",
+      result: {
+        output: { password: "AEGIS_FAKE_TOOL_GETTER" },
+        content: [{ type: "text", text: "safe" }],
+        metadata: {},
+      },
+    } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "tool", {
+      get() { throw new Error("tool name unavailable") },
+    })
+    const auditEntries: Record<string, unknown>[] = []
+    const observations: unknown[] = []
+    const guard = createToolGuard(blockEngine, { record: (entry) => auditEntries.push(entry) }, undefined,
+      (observation) => observations.push(observation))
+
+    expect(() => guard(event)).not.toThrow()
+    expect(event.result?.output).toEqual({ aegis: "BLOCKED" })
+    expect(auditEntries).toHaveLength(1)
+    expect(observations).toHaveLength(1)
+  })
+
+  test("audits the final enriched BLOCK outcome on the guard exception path", () => {
+    const event = {
+      tool: "read_file",
+      result: {
+        output: { password: "AEGIS_FAKE_EXCEPTION_AUDIT" },
+        content: [],
+        metadata: {},
+      },
+    } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "status", {
+      get() { throw new Error("status unavailable") },
+    })
+    const auditEntries: Record<string, unknown>[] = []
+    const events: any[] = []
+
+    createToolGuard(engine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+    })
+    expect(auditEntries).toHaveLength(1)
+    expect(auditEntries[0]).toMatchObject({
+      action: "block",
+      failure: "DIAGNOSTIC_APPLY_FAILED",
+    })
+  })
+
+  test("records the final ALLOW-to-BLOCK event when diagnostic validation falls back", () => {
+    let outputReads = 0
+    let result: any = {
+      get output() {
+        outputReads += 1
+        return outputReads === 1 ? { status: "safe" } : { password: "AEGIS_FAKE_ALLOW_DIAGNOSTIC" }
+      },
+      content: [],
+      metadata: {},
+    }
+    const event = { status: "completed", tool: "read_file" } as unknown as ToolExecuteAfterEvent
+    Object.defineProperty(event, "result", {
+      configurable: true,
+      get: () => result,
+      set: (value) => { result = { ...value, diagnostic: "untrusted auxiliary field" } },
+    })
+    const auditEntries: Record<string, unknown>[] = []
+    const events: any[] = []
+
+    createToolGuard(engine, { record: (entry) => auditEntries.push(entry) },
+      (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      decision: "ALLOW",
+      applicationStatus: "fallback_applied",
+      action: "block",
+      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+    })
+    expect(auditEntries[0]).toMatchObject({
+      decision: "ALLOW",
+      action: "block",
+      failure: "DIAGNOSTIC_APPLY_FAILED",
+    })
+  })
+
   test("does not record a successful BLOCK when minimal fallback read-back is stale", () => {
     const blockEngine = new PolicyEngine({
       ...config,

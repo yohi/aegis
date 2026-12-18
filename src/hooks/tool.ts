@@ -204,11 +204,12 @@ export function createToolGuard(
   account?: InspectionAccountingSink,
 ) {
   return function toolGuard(event: ToolExecuteAfterEvent): void {
-    const sourceId = event.tool
+    let sourceId = "unknown"
     const boundary = "tool"
     let observation: InspectionObservation = { status: "unknown", evaluation: "unknown" }
 
     try {
+      sourceId = event.tool
       if (event.status === "error") {
         // Error surfaces carry secrets just like results (F-006): message and
         // details are both inspected; BLOCK replaces the whole payload.
@@ -242,20 +243,6 @@ export function createToolGuard(
       // never leave the original surfaces intact (F-006).
       observation = { status: "failed", evaluation: "not_performed" }
       const application = blockApplication(blockResultSurfaces(event))
-      try {
-        audit.record({
-          boundary,
-          sourceId,
-          decision: Decision.BLOCK,
-          ...(application.action ? { action: application.action } : {}),
-          ...(application.reason ? { failure: application.reason } : {}),
-          category: "internal",
-          ruleId: "guard-internal-error",
-          count: 1,
-        })
-      } catch {
-        // Audit is independent of the fail-closed replacement.
-      }
       let guardEvent = createGuardEvent({
         boundary,
         inspectionStatus: observation.status,
@@ -269,8 +256,37 @@ export function createToolGuard(
         sessionID: safeSessionID(event),
         tool: sourceId,
       })
+      let finalApplication = application
       if (guardEvent?.action === "block" && guardEvent.applicationStatus === "applied") {
-        guardEvent = enrichBlockedToolResult(engine, event, sourceId, guardEvent).event
+        try {
+          guardEvent = enrichBlockedToolResult(engine, event, sourceId, guardEvent).event
+          finalApplication = applicationFromGuardEvent(guardEvent)
+        } catch {
+          const fallback = validateGuardEvent({
+            ...guardEvent,
+            applicationStatus: "fallback_applied",
+            action: "block",
+            applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+          })
+          if (fallback) {
+            guardEvent = fallback
+            finalApplication = applicationFromGuardEvent(fallback)
+          }
+        }
+      }
+      try {
+        audit.record({
+          boundary,
+          sourceId,
+          decision: Decision.BLOCK,
+          ...(finalApplication.action ? { action: finalApplication.action } : {}),
+          ...(finalApplication.reason ? { failure: finalApplication.reason } : {}),
+          category: "internal",
+          ruleId: "guard-internal-error",
+          count: 1,
+        })
+      } catch {
+        // Audit is independent of the fail-closed replacement.
       }
       try {
         if (guardEvent) notify?.(guardEvent)
@@ -500,18 +516,24 @@ function enrichBlockedToolResult(
   sourceId: string,
   guardEvent: NonNullable<ReturnType<typeof createGuardEvent>>,
 ): { event: NonNullable<ReturnType<typeof createGuardEvent>> } {
-  const unverified = () => validateGuardEvent({
-    ...guardEvent,
-    applicationStatus: "unknown",
-    action: undefined,
-    applicationReason: "FINAL_STATE_UNVERIFIED",
-  })!
+  const unverified = () => {
+    const event = validateGuardEvent({
+      ...guardEvent,
+      decision: undefined,
+      findings: undefined,
+      applicationStatus: "unknown",
+      action: undefined,
+      applicationReason: "FINAL_STATE_UNVERIFIED",
+    })
+    if (!event) throw new Error("unverified Guard Event could not be validated")
+    return event
+  }
   const fallback = () => validateGuardEvent({
     ...guardEvent,
     applicationStatus: "fallback_applied",
     action: "block",
     applicationReason: "DIAGNOSTIC_APPLY_FAILED",
-  })!
+  }) ?? unverified()
   try {
     const message = formatInlineBlock(guardEvent)
     const checked = engine.evaluateValue(message, { boundary: "tool", sourceId })
@@ -531,12 +553,13 @@ function enrichBlockedToolResult(
     try {
       const recovery = blockResultSurfaces(event)
       if (recovery === "applied") return { event: fallback() }
-      return { event: validateGuardEvent({
+      const recovered = validateGuardEvent({
         ...guardEvent,
         applicationStatus: recovery,
         action: undefined,
         applicationReason: recovery === "failed" ? "BLOCK_APPLY_FAILED" : "FINAL_STATE_UNVERIFIED",
-      })! }
+      })
+      return { event: recovered ?? unverified() }
     } catch {
       // The result could not be safely restored or verified.
     }
@@ -546,13 +569,17 @@ function enrichBlockedToolResult(
 
 function isSafeResultDiagnostic(result: ToolExecuteAfterEvent["result"], message: string): boolean {
   try {
+    if (!result) return false
     const content = result?.content
     if (!Array.isArray(content) || content.length !== 1) return false
+    const resultKeys = Object.keys(result)
     const entry = content[0]
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false
     const record = entry as Record<string, unknown>
     return result?.output === BLOCKED_OUTPUT &&
       result?.metadata === BLOCKED_METADATA &&
+      resultKeys.length === 3 &&
+      resultKeys.every((key) => key === "output" || key === "content" || key === "metadata") &&
       Object.keys(record).length === 2 &&
       record.type === "text" &&
       record.text === message

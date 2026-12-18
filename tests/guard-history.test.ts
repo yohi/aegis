@@ -67,6 +67,23 @@ test("process history cap evicts oldest events without crossing session queries"
   expect(history.summary("ses_0000000000001024").historyTruncated).toBe(true)
 })
 
+test("process cap evicts the earliest inserted event when timestamps tie", () => {
+  let now = 0
+  const history = createGuardHistory({ now: () => now })
+  history.record(makeEvent("event-first-a", SESSION_A))
+  now = 1
+  history.record(makeEvent("event-first-b", SESSION_B))
+  history.record(makeEvent("event-later-a", SESSION_A))
+
+  now = 86_400_000
+  for (let index = 0; index < 1_023; index += 1) {
+    history.record(makeEvent(`event-fill-${String(index).padStart(8, "0")}`, `ses_${String(index).padStart(16, "0")}`))
+  }
+
+  expect(history.get(SESSION_B, "event-first-b")).toBeUndefined()
+  expect(history.get(SESSION_A, "event-later-a")).toBeDefined()
+})
+
 test("history expires at 24 hours and marks truncation", () => {
   let now = 50
   const history = createGuardHistory({ now: () => now })
@@ -137,6 +154,26 @@ test("accounting epoch expires without resetting cumulative coverage to complete
     inspections: 1,
     accountingCoverage: "partial",
     epochStart: new Date(now).toISOString(),
+  })
+})
+
+test("event eviction is attributed to the accounting epoch that accepted it", () => {
+  let now = 0
+  const history = createGuardHistory({ now: () => now })
+  history.recordInspection(observation("complete", "performed", SESSION_A))
+  now = 1
+  history.record(makeEvent("event-old-epoch", SESSION_A))
+  now = 86_399_999
+  history.record(makeEvent("event-late-epoch", SESSION_A))
+  now = 86_400_000
+  history.record(makeEvent("event-new-epoch", SESSION_A))
+  now = 86_400_001
+
+  expect(history.history(SESSION_A).map((event) => event.eventID)).toContain("event-late-epoch")
+  expect(history.summary(SESSION_A)).toMatchObject({
+    eventCount: 1,
+    evictedEvents: 0,
+    historyTruncated: true,
   })
 })
 

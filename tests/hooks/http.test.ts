@@ -125,6 +125,63 @@ describe("http egress guard", () => {
     expect(original.response).toBeUndefined()
   })
 
+  test("verifies HTTP replacements even when setters throw after storing the values", async () => {
+    const event = makeRequest('{"password":"AEGIS_FAKE_THROW_AFTER_STORE"}')
+    let storedRequest = event.request
+    let storedResponse: Response | undefined
+    Object.defineProperty(event, "request", {
+      configurable: false,
+      get: () => storedRequest,
+      set: (value) => {
+        storedRequest = value
+        throw new Error("request setter threw after storing")
+      },
+    })
+    Object.defineProperty(event, "response", {
+      configurable: false,
+      get: () => storedResponse,
+      set: (value) => {
+        storedResponse = value
+        throw new Error("response setter threw after storing")
+      },
+    })
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+    const events: any[] = []
+
+    await createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent))(event)
+
+    expect(events[0]).toMatchObject({
+      applicationStatus: "applied",
+      action: "block",
+    })
+    expect(await event.response?.json()).toMatchObject({ error: { type: "aegis_blocked" } })
+  })
+
+  test("uses the HTTP response fallback and accounts once when the initial request read throws", async () => {
+    const event = makeRequest('{"password":"AEGIS_FAKE_REQUEST_GETTER"}')
+    Object.defineProperty(event, "request", {
+      configurable: false,
+      get() { throw new Error("request unavailable") },
+    })
+    const observations: unknown[] = []
+    const events: any[] = []
+    const blockEngine = new PolicyEngine({
+      ...config,
+      fieldRules: { ...config.fieldRules, password: "BLOCK" },
+    })
+
+    await expect(createHttpGuard(blockEngine, fakeAudit(), (guardEvent) => events.push(guardEvent),
+      (observation) => observations.push(observation))(event)).resolves.toBeUndefined()
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ applicationStatus: "applied", action: "block" })
+    expect(event.response).toBeDefined()
+    expect(observations).toHaveLength(1)
+  })
+
   test("empty HTTP body stays a known skip when no replacement is needed", async () => {
     const original = makeRequest("")
     const originalRequest = original.request
