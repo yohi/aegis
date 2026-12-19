@@ -1,5 +1,5 @@
 import type { AegisConfig, SensitiveSourceConfig } from "../config/schema"
-import type { Boundary, Decision, DecisionResult, Detection, InspectionObservation, InspectionReason } from "../types"
+import type { Boundary, Decision, DecisionResult, Detection, InspectionObservation, InspectionReason, ParserDiagnostic } from "../types"
 import { detectFormat, inspectPayloadWith, type Format } from "../parsers/format"
 import { inspectJson } from "../parsers/json"
 import { makePathRule, type ConfiguredRule, type InspectContext, type PathRule, type ScanRules } from "../parsers/context"
@@ -116,6 +116,7 @@ export class PolicyEngine {
       findings: number
       observedNames?: readonly string[]
       failureReason?: string
+      parserDiagnostic?: ParserDiagnostic
     },
     detections: readonly Detection[],
   ): DecisionResult {
@@ -123,12 +124,13 @@ export class PolicyEngine {
     //    their allowlist cannot be verified on uninspectable input).
     if (inspection.failureReason !== undefined && inspection.decision === "BLOCK") {
       const policyBlock = isPolicyBlock(inspection.failureReason)
-      return this.failDecision(
+      const result = this.failDecision(
         source,
         inspectionsDetections(detections, inspection.failureReason),
         reasonFor(inspection.failureReason),
         !policyBlock,
       )
+      return inspection.parserDiagnostic ? { ...result, parserDiagnostic: inspection.parserDiagnostic } : result
     }
 
     // 2. Database allowlist enforcement on the fields actually observed.

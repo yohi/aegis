@@ -112,6 +112,7 @@ export function inspectPayloadWith(
         boundary,
         observedNames: [...ctx.observed],
         failureReason: error.message,
+        ...(error.parserDiagnostic ? { parserDiagnostic: error.parserDiagnostic } : {}),
       }
     }
     // Unhandled parser error: fail closed.

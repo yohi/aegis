@@ -3,7 +3,7 @@ import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import { Decision } from "../types"
 import type { ApplicationFailureReason, ApplicationStatus } from "../types"
-import type { Detection, InspectionAccountingSink, InspectionObservation } from "../types"
+import type { Detection, InspectionAccountingSink, InspectionObservation, ParserDiagnostic } from "../types"
 import {
   createGuardEvent,
   formatInlineBlock,
@@ -129,10 +129,11 @@ function blockResultSurfaces(event: ToolExecuteAfterEvent): "applied" | "failed"
   }
 }
 
-type SurfaceOutcome =
+type SurfaceOutcome = (
   | { readonly kind: "allow"; readonly observation: InspectionObservation; readonly value: unknown }
   | { readonly kind: "redact"; readonly observation: InspectionObservation; value: unknown; detections: readonly Detection[]; reason?: import("../types").InspectionReason; category?: string; inspectionFailed?: boolean }
   | { readonly kind: "block"; readonly observation: InspectionObservation; readonly value: unknown; detections: readonly Detection[]; reason?: import("../types").InspectionReason; category?: string; inspectionFailed?: boolean }
+) & { readonly parserDiagnostic?: ParserDiagnostic }
 
 interface SurfaceAggregate {
   readonly decision: Decision
@@ -141,6 +142,7 @@ interface SurfaceAggregate {
   readonly category?: string
   readonly findings: number
   readonly observation: InspectionObservation
+  readonly parserDiagnostic?: ParserDiagnostic
 }
 
 /**
@@ -170,6 +172,7 @@ function inspectSurface<T>(engine: PolicyEngine, read: () => T, sourceId: string
         reason: result.reason,
         category: result.findings[0]?.category,
         inspectionFailed: result.inspectionFailed,
+        parserDiagnostic: result.inspectionFailed ? result.parserDiagnostic : undefined,
       }
     }
     if (result.decision === Decision.REDACT) {
@@ -181,6 +184,7 @@ function inspectSurface<T>(engine: PolicyEngine, read: () => T, sourceId: string
         reason: result.reason,
         category: result.findings[0]?.category,
         inspectionFailed: result.inspectionFailed,
+        parserDiagnostic: result.inspectionFailed ? result.parserDiagnostic : undefined,
       }
     }
     return { kind: "allow", value, observation }
@@ -323,12 +327,14 @@ function aggregateOutcomes(outcomes: readonly SurfaceOutcome[]): SurfaceAggregat
     return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0
   })
   const representative = candidates[0]
+  const parserDiagnostic = failed.find((outcome) => outcome.parserDiagnostic)?.parserDiagnostic
   const observation = combineObservations(outcomes.map((outcome) => outcome.observation))
   return {
     decision,
     inspectionFailed: failed.length > 0,
     ...(representative?.reason ? { reason: representative.reason } : {}),
     ...(representative?.category ? { category: representative.category } : {}),
+    ...(parserDiagnostic ? { parserDiagnostic } : {}),
     findings: applicable.reduce((total, outcome) =>
       total + outcome.detections.filter((detection) => detection.category !== "inspection-failure").length, 0),
     observation,
@@ -502,6 +508,12 @@ function recordToolOutcome(
       decision: aggregate.decision,
       ...(finalApplication.action ? { action: finalApplication.action } : {}),
       ...(finalApplication.reason ? { failure: finalApplication.reason } : {}),
+      ...(aggregate.parserDiagnostic ? {
+        parserFormat: aggregate.parserDiagnostic.format,
+        parserStage: aggregate.parserDiagnostic.stage,
+        parserFailure: aggregate.parserDiagnostic.failure,
+        parserOffset: aggregate.parserDiagnostic.offset,
+      } : {}),
       count: aggregate.findings,
     })
   } catch {
