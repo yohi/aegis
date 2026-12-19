@@ -71,6 +71,48 @@ describe("tool result guard", () => {
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_INLINE_SECRET")
   })
 
+  test("nested parser BLOCK exposes only fixed coordinates without relying on audit", () => {
+    const canary = "AEGIS_FAKE_INLINE_PARSE_SECRET_7F31"
+    const original = '[INFO] {"password":"' + canary
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: original, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(engine, { record: () => {} })(event)
+
+    const message = (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+    expect(message).toContain("NESTED_JSON_PARSE_FAILED")
+    expect(message).toContain("candidate_balance")
+    expect(message).toContain("unclosed_container")
+    expect(message).toContain("offset 7")
+    expect(message).not.toContain(canary)
+    expect(message).not.toContain(original)
+  })
+
+  test("parser diagnostic rejected by policy retains the safe inline fallback", () => {
+    const diagnosticEngine = new PolicyEngine({
+      ...config,
+      customPatterns: {
+        ...config.customPatterns,
+        diagnostic_stage: { pattern: "candidate_balance", category: "synthetic" },
+      },
+    })
+    const canary = "AEGIS_FAKE_INLINE_PARSE_FALLBACK_7F31"
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: '[INFO] {"password":"' + canary, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(diagnosticEngine, { record: () => {} })(event)
+
+    const message = (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+    expect(message).toBe("[AEGIS BLOCKED: sensitive data removed]")
+    expect(JSON.stringify(event.result)).not.toContain(canary)
+  })
+
   test("persists body-free parser diagnostics for failed Tool Result surfaces", () => {
     const root = mkdtempSync(join(tmpdir(), "aegis-tool-audit-"))
     const path = join(root, "audit.jsonl")

@@ -494,7 +494,7 @@ function recordToolOutcome(
     })
     if (finalGuardEvent?.action === "block" &&
       (finalGuardEvent.applicationStatus === "applied" || finalGuardEvent.applicationStatus === "fallback_applied")) {
-      const enriched = enrichBlockedToolResult(engine, event, sourceId, finalGuardEvent)
+      const enriched = enrichBlockedToolResult(engine, event, sourceId, finalGuardEvent, aggregate.parserDiagnostic)
       finalGuardEvent = enriched.event
       finalApplication = applicationFromGuardEvent(finalGuardEvent)
     }
@@ -542,6 +542,7 @@ function enrichBlockedToolResult(
   event: ToolExecuteAfterEvent,
   sourceId: string,
   guardEvent: NonNullable<ReturnType<typeof createGuardEvent>>,
+  parserDiagnostic?: ParserDiagnostic,
 ): { event: NonNullable<ReturnType<typeof createGuardEvent>> } {
   const unverified = () => {
     const event = validateGuardEvent({
@@ -562,7 +563,7 @@ function enrichBlockedToolResult(
     applicationReason: "DIAGNOSTIC_APPLY_FAILED",
   }) ?? unverified()
   try {
-    const message = formatInlineBlock(guardEvent)
+    const message = formatInlineBlock(guardEvent, parserDiagnostic)
     const checked = engine.evaluateValue(message, { boundary: "tool", sourceId })
     if (checked.decision !== Decision.ALLOW || checked.inspectionFailed) {
       throw new Error("inline diagnostic reinspection failed")
