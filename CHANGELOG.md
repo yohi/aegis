@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.0](https://github.com/yohi/aegis/compare/v0.3.0...v0.4.0) (2026-12-19)
+
+
+### Features
+
+* record safe diagnostics for nested JSON failures ([b50b7ff](https://github.com/yohi/aegis/commit/b50b7ff6d7f775cd7fa3d268d79d7ba52821b4ae))
+* ネストJSON検査の安全な診断情報を記録 ([b946f35](https://github.com/yohi/aegis/commit/b946f35c7d63904bc155fe4b97fd9d8f31dd8804))
+
+
+### Bug Fixes
+
+* **parsers:** フェンス境界の診断欠落を修正 ([55adce0](https://github.com/yohi/aegis/commit/55adce08933d287aa9b9eb0eb306e14c7f80d343))
+* 複数サーフェスのパーサ診断を監査 ([dc996c5](https://github.com/yohi/aegis/commit/dc996c5df04b45549b0d87dfb5da6657e0eb9f48))
+
 ## [0.3.0](https://github.com/yohi/aegis/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 
