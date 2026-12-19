@@ -96,6 +96,25 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(inspectPayload("id,password\n1,2,3", "csv").decision).toBe("BLOCK")
   })
 
+  test("nested JSON crossing an explicit fence boundary reports a bounded diagnostic", () => {
+    const canary = "AEGIS_FAKE_FENCE_BOUNDARY_SECRET_7F31"
+    const content = '🚀 prefix {"a":1\n```json\n{"secret":"' + canary + '"}\n```\n}'
+    const fenceStart = content.indexOf("```json") + "```json\n".length
+    const result = inspectPayload(JSON.stringify({ content }), "json")
+
+    expect(fenceStart).toBe(25)
+    expect(result.decision).toBe("BLOCK")
+    expect(result.failureReason).toBe("nested_json_parse_failed")
+    expect(result.parserDiagnostic).toEqual({
+      format: "json",
+      stage: "candidate_balance",
+      failure: "unclosed_container",
+      offset: fenceStart,
+    })
+    expect(result.parserDiagnostic?.offset).toBeLessThanOrEqual(content.length)
+    expect(JSON.stringify(result.parserDiagnostic)).not.toContain(canary)
+  })
+
   test("nested JSON failures report body-free structural diagnostics", () => {
     const cases = [
       {

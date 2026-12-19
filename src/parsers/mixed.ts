@@ -216,7 +216,14 @@ export function inspectMixedText(
     }
     if ((text[index] === "{" || text[index] === "[") && jsonCandidate(text, index)) {
       const end = jsonEnd(text, index, ctx, depth)
-      if (fence && end > fence.start) throw new InspectionBlocked("nested_json_parse_failed")
+      if (fence && end > fence.start) {
+        throw new InspectionBlocked("nested_json_parse_failed", {
+          format: "json",
+          stage: "candidate_balance",
+          failure: "unclosed_container",
+          offset: Math.min(fence.start, text.length),
+        })
+      }
       appendFragment(index, end, "json")
       index = end
     } else index++

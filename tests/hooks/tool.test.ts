@@ -76,12 +76,15 @@ describe("tool result guard", () => {
     const path = join(root, "audit.jsonl")
     try {
       const audit = createAudit({ enabled: true, path })
+      const canary = "AEGIS_FAKE_FENCE_PARSE_CANARY_7F31"
+      const output = '🚀 prefix {"a":1\n```json\n{"secret":"' + canary + '"}\n```\n}'
+      const offset = output.indexOf("```json") + "```json\n".length
       const event = {
         status: "completed",
         tool: "mcp__catalog__search",
         result: {
-          output: 'prefix {"secret":"AEGIS_FAKE_PARSE_CANARY"',
-          content: [{ type: "text", text: 'prefix {"secret":}' }],
+          output,
+          content: [],
           metadata: {},
         },
       } as unknown as ToolExecuteAfterEvent
@@ -95,10 +98,10 @@ describe("tool result guard", () => {
         parserFormat: "json",
         parserStage: "candidate_balance",
         parserFailure: "unclosed_container",
-        parserOffset: 7,
+        parserOffset: offset,
       })
-      expect(readFileSync(path, "utf8")).not.toContain("AEGIS_FAKE_PARSE_CANARY")
-      expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_PARSE_CANARY")
+      expect(readFileSync(path, "utf8")).not.toContain(canary)
+      expect(JSON.stringify(event.result)).not.toContain(canary)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
