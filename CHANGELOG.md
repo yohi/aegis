@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.1](https://github.com/yohi/aegis/compare/v0.4.0...v0.4.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* Tool BLOCK診断にパーサー情報を追加 ([48ff6ef](https://github.com/yohi/aegis/commit/48ff6ef4434fb3e092d156bea6fc70c109afeea3))
+* **tool:** 監査用Parser診断を維持 ([bad1973](https://github.com/yohi/aegis/commit/bad19731d6fa5793bede0adb4dbf85a7f1de1298))
+* **tool:** 診断理由とParser情報を一致 ([cf508f4](https://github.com/yohi/aegis/commit/cf508f46a1fc6f49c005170ffc62ec8a6709aa4a))
+* パーサーブロック診断を表示 ([5634135](https://github.com/yohi/aegis/commit/5634135260091f2308d653ba7804e8441026f441))
+
 ## [0.4.0](https://github.com/yohi/aegis/compare/v0.3.0...v0.4.0) (2026-12-19)
 
 
