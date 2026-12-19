@@ -6,6 +6,7 @@ import type {
   GuardOutcome,
   InspectionReason,
   InspectionStatus,
+  ParserDiagnostic,
   SafeRuleCode,
 } from "./types"
 
@@ -209,19 +210,36 @@ export function formatGuardDiagnostic(event: GuardEvent): string {
   return truncateUtf8(text, 1024)
 }
 
-export function formatInlineBlock(event: GuardEvent | undefined): string {
+export function formatInlineBlock(event: GuardEvent | undefined, parserDiagnostic?: ParserDiagnostic): string {
   const safeEvent = event ? validateGuardEvent(event) : undefined
   if (!safeEvent || safeEvent.action !== "block" ||
     (safeEvent.applicationStatus !== "applied" && safeEvent.applicationStatus !== "fallback_applied")) {
     return "[AEGIS BLOCKED: sensitive data removed]"
   }
+  const parser = formatInlineParserDiagnostic(parserDiagnostic)
   return truncateUtf8(
     `[AEGIS BLOCKED: sensitive data removed]\nEvent: ${safeEvent.eventID}` +
     `${safeEvent.reason ? `\nReason: ${safeEvent.reason}.` : ""}` +
+    parser +
     `\nInspection: ${safeEvent.inspectionStatus}\nApplied Action: BLOCK\nOriginal content withheld.` +
     `${inlineNextStep(safeEvent.reason)}`,
     1024,
   )
+}
+
+function formatInlineParserDiagnostic(value?: ParserDiagnostic): string {
+  if (!value) return ""
+  try {
+    if (!["json", "jsonl"].includes(value.format) ||
+      !["candidate_balance", "strict_parse", "fence"].includes(value.stage) ||
+      !["unclosed_container", "mismatched_closer", "invalid_json", "duplicate_keys", "unclosed_fence"].includes(value.failure) ||
+      !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > 16_777_216) {
+      return ""
+    }
+    return `\nParser: ${value.format} / ${value.stage} / ${value.failure} / offset ${value.offset}`
+  } catch {
+    return ""
+  }
 }
 
 function validOutcome(input: GuardOutcome): boolean {

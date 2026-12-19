@@ -21,6 +21,50 @@ test("inline block diagnosis includes the verified event correlation ID", () => 
   expect(formatInlineBlock(event)).toContain("POLICY_BLOCK")
 })
 
+test("inline block diagnosis includes validated parser coordinates", () => {
+  const event = createGuardEvent({
+    boundary: "tool",
+    inspectionStatus: "failed",
+    decision: "BLOCK",
+    applicationStatus: "applied",
+    action: "block",
+    reason: "NESTED_JSON_PARSE_FAILED",
+    findings: 0,
+  })!
+  const diagnostic = {
+    format: "json",
+    stage: "strict_parse",
+    failure: "invalid_json",
+    offset: 7,
+  } as const
+
+  const text = formatInlineBlock(event, diagnostic)
+
+  expect(text).toContain("Parser: json / strict_parse / invalid_json / offset 7")
+})
+
+test("inline block diagnosis omits parser coordinates outside the validated range", () => {
+  const event = createGuardEvent({
+    boundary: "tool",
+    inspectionStatus: "failed",
+    decision: "BLOCK",
+    applicationStatus: "applied",
+    action: "block",
+    reason: "NESTED_JSON_PARSE_FAILED",
+    findings: 0,
+  })!
+
+  const text = formatInlineBlock(event, {
+    format: "json",
+    stage: "strict_parse",
+    failure: "invalid_json",
+    offset: 16_777_217,
+  })
+
+  expect(text).not.toContain("Parser:")
+  expect(text).toContain("Original content withheld.")
+})
+
 test("missing or unverified application returns only the fixed safe marker", () => {
   expect(formatInlineBlock(undefined)).toBe("[AEGIS BLOCKED: sensitive data removed]")
   const unverified = createGuardEvent({

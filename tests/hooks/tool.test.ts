@@ -71,6 +71,48 @@ describe("tool result guard", () => {
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_INLINE_SECRET")
   })
 
+  test("nested parser BLOCK exposes only fixed coordinates without relying on audit", () => {
+    const canary = "AEGIS_FAKE_INLINE_PARSE_SECRET_7F31"
+    const original = '[INFO] {"password":"' + canary
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: original, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(engine, { record: () => {} })(event)
+
+    const message = (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+    expect(message).toContain("NESTED_JSON_PARSE_FAILED")
+    expect(message).toContain("candidate_balance")
+    expect(message).toContain("unclosed_container")
+    expect(message).toContain("offset 7")
+    expect(message).not.toContain(canary)
+    expect(message).not.toContain(original)
+  })
+
+  test("parser diagnostic rejected by policy retains the safe inline fallback", () => {
+    const diagnosticEngine = new PolicyEngine({
+      ...config,
+      customPatterns: {
+        ...config.customPatterns,
+        diagnostic_stage: { pattern: "candidate_balance", category: "synthetic" },
+      },
+    })
+    const canary = "AEGIS_FAKE_INLINE_PARSE_FALLBACK_7F31"
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: '[INFO] {"password":"' + canary, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(diagnosticEngine, { record: () => {} })(event)
+
+    const message = (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+    expect(message).toBe("[AEGIS BLOCKED: sensitive data removed]")
+    expect(JSON.stringify(event.result)).not.toContain(canary)
+  })
+
   test("persists body-free parser diagnostics for failed Tool Result surfaces", () => {
     const root = mkdtempSync(join(tmpdir(), "aegis-tool-audit-"))
     const path = join(root, "audit.jsonl")
@@ -107,28 +149,52 @@ describe("tool result guard", () => {
     }
   })
 
-  test("persists a parser diagnostic when another failed surface is the representative outcome", () => {
-    const audit = fakeAudit()
-    const event = {
-      status: "completed",
-      tool: "mcp__catalog__search",
-      result: {
-        output: 'prefix {"secret":"AEGIS_FAKE_PARSE_CANARY"',
-        content: [],
-        get metadata(): never {
-          throw new Error("metadata unavailable")
+  test("suppresses parser diagnostics when another failed surface determines the reason", () => {
+    const cases: ToolExecuteAfterEvent[] = [
+      {
+        status: "completed",
+        tool: "mcp__catalog__search",
+        result: {
+          output: 'prefix {"secret":"AEGIS_FAKE_PARSE_CANARY"',
+          content: [],
+          get metadata(): never {
+            throw new Error("synthetic metadata failure")
+          },
         },
       },
-    } as unknown as ToolExecuteAfterEvent
+      {
+        status: "error",
+        tool: "mcp__catalog__search",
+        error: {
+          message: 'prefix {"secret":"AEGIS_FAKE_ERROR_PARSE_CANARY"',
+          get details(): never {
+            throw new Error("synthetic details failure")
+          },
+        },
+      },
+    ]
 
-    createToolGuard(engine, audit)(event)
+    for (const event of cases) {
+      const notifications: any[] = []
+      const audit = fakeAudit()
+      createToolGuard(engine, audit, (guardEvent) => notifications.push(guardEvent))(event)
 
-    expect(audit.entries()[0]).toMatchObject({
-      decision: "BLOCK",
-      parserFormat: "json",
-      parserStage: "candidate_balance",
-      parserFailure: "unclosed_container",
-    })
+      expect(notifications[0]).toMatchObject({ decision: "BLOCK", reason: "INTERNAL_ERROR" })
+      const inlineMessage = event.status === "error"
+        ? event.error?.message ?? ""
+        : (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+      expect(inlineMessage).toContain("Reason: INTERNAL_ERROR.")
+      expect(inlineMessage).not.toContain("\nParser:")
+      expect(JSON.stringify(event)).not.toContain("AEGIS_FAKE_")
+      expect(inlineMessage).toContain("Original content withheld.")
+      expect(audit.entries()[0]).toMatchObject({
+        decision: "BLOCK",
+        parserFormat: "json",
+        parserStage: "candidate_balance",
+        parserFailure: "unclosed_container",
+        parserOffset: 7,
+      })
+    }
   })
 
   test("keeps fail-closed behavior when parser audit is disabled", () => {
