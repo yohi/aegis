@@ -13,16 +13,16 @@ Configuration is loaded from OpenCode plugin options (`ctx.options.config`) or f
 | `limits.maxWorkBytes` | integer | `33554432` | Independent cumulative inspection work units; hard ceiling 64 MiB-equivalent units. |
 | `limits.maxDepth` | integer | `64` | Maximum nesting depth, including nested encoded JSON. Hard ceiling 128. |
 | `limits.maxDurationMs` | integer | `5000` | Per-phase body-read and inspection deadline; hard ceiling 30000 ms. Inspection checks are cooperative, not preemptive. |
-| `failure.defaultDecision` | `ALLOW` \| `REDACT` \| `BLOCK` | `BLOCK` | Decision used when inspection fails. |
+| `failure.defaultDecision` | `REDACT` \| `BLOCK` | `BLOCK` | Decision used when inspection fails. `ALLOW` is rejected because inspection failures must not fail open. |
 | `audit.enabled` | boolean | `false` | Enable audit logging. |
 | `audit.path` | string | `undefined` | Audit log file path. |
 
 When audit is enabled, Tool Result inspection failures caused by nested JSON
 include fixed parser stage/failure codes and a UTF-16 code-unit offset in the
 JSONL audit record. The input, snippets, parser exception text, and content
-hashes are not recorded. Audit is disabled by default, so enable it before an
-incident to retain these diagnostics; enabling it later cannot recover past
-events.
+hashes are not recorded. Audit is disabled by default; before an incident,
+configure both `audit.enabled: true` and a writable `audit.path` to retain these
+diagnostics. Enabling audit later cannot recover past events.
 
 ## Rules
 
