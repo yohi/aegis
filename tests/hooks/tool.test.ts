@@ -176,7 +176,8 @@ describe("tool result guard", () => {
 
     for (const event of cases) {
       const notifications: any[] = []
-      createToolGuard(engine, fakeAudit(), (guardEvent) => notifications.push(guardEvent))(event)
+      const audit = fakeAudit()
+      createToolGuard(engine, audit, (guardEvent) => notifications.push(guardEvent))(event)
 
       expect(notifications[0]).toMatchObject({ decision: "BLOCK", reason: "INTERNAL_ERROR" })
       const inlineMessage = event.status === "error"
@@ -186,6 +187,13 @@ describe("tool result guard", () => {
       expect(inlineMessage).not.toContain("\nParser:")
       expect(JSON.stringify(event)).not.toContain("AEGIS_FAKE_")
       expect(inlineMessage).toContain("Original content withheld.")
+      expect(audit.entries()[0]).toMatchObject({
+        decision: "BLOCK",
+        parserFormat: "json",
+        parserStage: "candidate_balance",
+        parserFailure: "unclosed_container",
+        parserOffset: 7,
+      })
     }
   })
 

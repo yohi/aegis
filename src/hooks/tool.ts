@@ -143,6 +143,7 @@ interface SurfaceAggregate {
   readonly findings: number
   readonly observation: InspectionObservation
   readonly parserDiagnostic?: ParserDiagnostic
+  readonly inlineParserDiagnostic?: ParserDiagnostic
 }
 
 /**
@@ -327,7 +328,8 @@ function aggregateOutcomes(outcomes: readonly SurfaceOutcome[]): SurfaceAggregat
     return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0
   })
   const representative = candidates[0]
-  const parserDiagnostic = failed.find((outcome) =>
+  const parserDiagnostic = failed.find((outcome) => outcome.parserDiagnostic)?.parserDiagnostic
+  const inlineParserDiagnostic = failed.find((outcome) =>
     outcome.reason === representative?.reason && outcome.parserDiagnostic)?.parserDiagnostic
   const observation = combineObservations(outcomes.map((outcome) => outcome.observation))
   return {
@@ -336,6 +338,7 @@ function aggregateOutcomes(outcomes: readonly SurfaceOutcome[]): SurfaceAggregat
     ...(representative?.reason ? { reason: representative.reason } : {}),
     ...(representative?.category ? { category: representative.category } : {}),
     ...(parserDiagnostic ? { parserDiagnostic } : {}),
+    ...(inlineParserDiagnostic ? { inlineParserDiagnostic } : {}),
     findings: applicable.reduce((total, outcome) =>
       total + outcome.detections.filter((detection) => detection.category !== "inspection-failure").length, 0),
     observation,
@@ -495,7 +498,7 @@ function recordToolOutcome(
     })
     if (finalGuardEvent?.action === "block" &&
       (finalGuardEvent.applicationStatus === "applied" || finalGuardEvent.applicationStatus === "fallback_applied")) {
-      const enriched = enrichBlockedToolResult(engine, event, sourceId, finalGuardEvent, aggregate.parserDiagnostic)
+      const enriched = enrichBlockedToolResult(engine, event, sourceId, finalGuardEvent, aggregate.inlineParserDiagnostic)
       finalGuardEvent = enriched.event
       finalApplication = applicationFromGuardEvent(finalGuardEvent)
     }
