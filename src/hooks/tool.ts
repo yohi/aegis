@@ -327,15 +327,14 @@ function aggregateOutcomes(outcomes: readonly SurfaceOutcome[]): SurfaceAggregat
     return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0
   })
   const representative = candidates[0]
+  const parserDiagnostic = failed.find((outcome) => outcome.parserDiagnostic)?.parserDiagnostic
   const observation = combineObservations(outcomes.map((outcome) => outcome.observation))
   return {
     decision,
     inspectionFailed: failed.length > 0,
     ...(representative?.reason ? { reason: representative.reason } : {}),
     ...(representative?.category ? { category: representative.category } : {}),
-    ...(representative?.inspectionFailed && representative.parserDiagnostic
-      ? { parserDiagnostic: representative.parserDiagnostic }
-      : {}),
+    ...(parserDiagnostic ? { parserDiagnostic } : {}),
     findings: applicable.reduce((total, outcome) =>
       total + outcome.detections.filter((detection) => detection.category !== "inspection-failure").length, 0),
     observation,

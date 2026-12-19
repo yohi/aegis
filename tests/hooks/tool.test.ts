@@ -107,6 +107,30 @@ describe("tool result guard", () => {
     }
   })
 
+  test("persists a parser diagnostic when another failed surface is the representative outcome", () => {
+    const audit = fakeAudit()
+    const event = {
+      status: "completed",
+      tool: "mcp__catalog__search",
+      result: {
+        output: 'prefix {"secret":"AEGIS_FAKE_PARSE_CANARY"',
+        content: [],
+        get metadata(): never {
+          throw new Error("metadata unavailable")
+        },
+      },
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(engine, audit)(event)
+
+    expect(audit.entries()[0]).toMatchObject({
+      decision: "BLOCK",
+      parserFormat: "json",
+      parserStage: "candidate_balance",
+      parserFailure: "unclosed_container",
+    })
+  })
+
   test("keeps fail-closed behavior when parser audit is disabled", () => {
     const root = mkdtempSync(join(tmpdir(), "aegis-tool-audit-disabled-"))
     const path = join(root, "audit.jsonl")
