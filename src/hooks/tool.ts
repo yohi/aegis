@@ -327,7 +327,8 @@ function aggregateOutcomes(outcomes: readonly SurfaceOutcome[]): SurfaceAggregat
     return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0
   })
   const representative = candidates[0]
-  const parserDiagnostic = failed.find((outcome) => outcome.parserDiagnostic)?.parserDiagnostic
+  const parserDiagnostic = failed.find((outcome) =>
+    outcome.reason === representative?.reason && outcome.parserDiagnostic)?.parserDiagnostic
   const observation = combineObservations(outcomes.map((outcome) => outcome.observation))
   return {
     decision,

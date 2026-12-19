@@ -149,28 +149,44 @@ describe("tool result guard", () => {
     }
   })
 
-  test("persists a parser diagnostic when another failed surface is the representative outcome", () => {
-    const audit = fakeAudit()
-    const event = {
-      status: "completed",
-      tool: "mcp__catalog__search",
-      result: {
-        output: 'prefix {"secret":"AEGIS_FAKE_PARSE_CANARY"',
-        content: [],
-        get metadata(): never {
-          throw new Error("metadata unavailable")
+  test("suppresses parser diagnostics when another failed surface determines the reason", () => {
+    const cases: ToolExecuteAfterEvent[] = [
+      {
+        status: "completed",
+        tool: "mcp__catalog__search",
+        result: {
+          output: 'prefix {"secret":"AEGIS_FAKE_PARSE_CANARY"',
+          content: [],
+          get metadata(): never {
+            throw new Error("synthetic metadata failure")
+          },
         },
       },
-    } as unknown as ToolExecuteAfterEvent
+      {
+        status: "error",
+        tool: "mcp__catalog__search",
+        error: {
+          message: 'prefix {"secret":"AEGIS_FAKE_ERROR_PARSE_CANARY"',
+          get details(): never {
+            throw new Error("synthetic details failure")
+          },
+        },
+      },
+    ]
 
-    createToolGuard(engine, audit)(event)
+    for (const event of cases) {
+      const notifications: any[] = []
+      createToolGuard(engine, fakeAudit(), (guardEvent) => notifications.push(guardEvent))(event)
 
-    expect(audit.entries()[0]).toMatchObject({
-      decision: "BLOCK",
-      parserFormat: "json",
-      parserStage: "candidate_balance",
-      parserFailure: "unclosed_container",
-    })
+      expect(notifications[0]).toMatchObject({ decision: "BLOCK", reason: "INTERNAL_ERROR" })
+      const inlineMessage = event.status === "error"
+        ? event.error?.message ?? ""
+        : (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+      expect(inlineMessage).toContain("Reason: INTERNAL_ERROR.")
+      expect(inlineMessage).not.toContain("\nParser:")
+      expect(JSON.stringify(event)).not.toContain("AEGIS_FAKE_")
+      expect(inlineMessage).toContain("Original content withheld.")
+    }
   })
 
   test("keeps fail-closed behavior when parser audit is disabled", () => {
