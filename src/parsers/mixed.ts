@@ -207,7 +207,56 @@ function readQuotedSourceKey(text: string, start: number): ParsedSourceKey | und
   if (triple
     ? !(text[end] === quote && text[end + 1] === quote && text[end + 2] === quote)
     : text[end] !== quote) return undefined
-  return { name: text.slice(contentStart, end), end: end + closingLength }
+  return { name: decodeSourceKey(text.slice(contentStart, end)), end: end + closingLength }
+}
+
+function decodeSourceKey(raw: string): string {
+  return raw.replace(
+    /\\(?:([\\'"`])|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}|([nrtbfv0])|([^xuU\r\n])|(\r\n|\r|\n))/g,
+    (_match, escaped: string | undefined, hex: string | undefined, unicode: string | undefined,
+    upperUnicode: string | undefined, codePoint: string | undefined, control: string | undefined,
+    identity: string | undefined) => {
+      if (escaped !== undefined) return escaped
+      if (hex !== undefined) return String.fromCodePoint(Number.parseInt(hex, 16))
+      if (unicode !== undefined) return String.fromCodePoint(Number.parseInt(unicode, 16))
+      if (upperUnicode !== undefined) {
+        const value = Number.parseInt(upperUnicode, 16)
+        return value <= 0x10ffff ? String.fromCodePoint(value) : _match
+      }
+      if (codePoint !== undefined) {
+        const value = Number.parseInt(codePoint, 16)
+        return value <= 0x10ffff ? String.fromCodePoint(value) : _match
+      }
+      if (control !== undefined) {
+        return ({ n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0" })[control] ?? control
+      }
+      if (identity !== undefined) return identity
+      return ""
+    },
+  )
+}
+
+function sourceStringPrefixLength(text: string, start: number): number {
+  const match = /^(?:b|r|u|f|br|rb|fr|rf)(?=["'])/i.exec(text.slice(start, start + 3))
+  return match?.[0].length ?? 0
+}
+
+function readStaticTemplateSourceKey(text: string, start: number): ParsedSourceKey | undefined {
+  if (text[start] !== "\x60") return undefined
+  let index = start + 1
+  let escaped = false
+  while (index < text.length && index - start <= 129) {
+    const ch = text[index]
+    if (escaped) escaped = false
+    else if (ch === "\\") escaped = true
+    else if (ch === "$" && text[index + 1] === "{") return undefined
+    else if (ch === "\x60") {
+      const raw = text.slice(start + 1, index)
+      return { name: decodeSourceKey(raw), end: index + 1 }
+    } else if (ch === "\r" || ch === "\n") return undefined
+    index++
+  }
+  return undefined
 }
 
 function isSourceKeyCharacter(ch: string | undefined): boolean {
@@ -275,6 +324,7 @@ function advanceSourceKeyContext(text: string, index: number, state: SourceKeyCo
     if (ch === "{") mode.depth++
     else if (mode.depth === 0) {
       state.modes.pop()
+      state.canStartKey = false
       return index + 1
     } else mode.depth--
   }
@@ -284,6 +334,16 @@ function advanceSourceKeyContext(text: string, index: number, state: SourceKeyCo
     state.escaped = false
     state.canStartKey = false
     return index + (state.triple ? 3 : 1)
+  }
+  const prefixLength = state.canStartKey ? sourceStringPrefixLength(text, index) : 0
+  if (prefixLength) {
+    const quoteIndex = index + prefixLength
+    const quote = text[quoteIndex]
+    state.quote = quote
+    state.triple = text[quoteIndex + 1] === quote && text[quoteIndex + 2] === quote
+    state.escaped = false
+    state.canStartKey = false
+    return quoteIndex + (state.triple ? 3 : 1)
   }
   if (ch === "\x60") {
     state.modes.push({ kind: "template" })
@@ -353,10 +413,17 @@ function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
   if (ch === "'" || ch === '"') return readQuotedSourceKey(text, start)
   if (ch === "[") {
     let index = skipSourceComments(text, start + 1)
-    const key = readQuotedSourceKey(text, index)
+    const key = text[index] === "\x60"
+      ? readStaticTemplateSourceKey(text, index)
+      : readQuotedSourceKey(text, index)
     if (!key) return undefined
     index = skipSourceComments(text, key.end)
     return text[index] === "]" ? { name: key.name, end: index + 1 } : undefined
+  }
+  const prefixLength = sourceStringPrefixLength(text, start)
+  if (prefixLength) {
+    const key = readQuotedSourceKey(text, start + prefixLength)
+    return key ? { name: key.name, end: key.end } : undefined
   }
   let end = start
   while (isSourceKeyCharacter(text[end]) && end - start < 128) end++

@@ -183,6 +183,50 @@ describe("Issue #16: distinguish prose from structured data", () => {
     }
   })
 
+  test("Python-prefixed string keys are inspected", () => {
+    for (const key of ['b"password"', 'r"api_key"', 'u"secret"', 'f"token"', 'rb"password"']) {
+      const source = "```py\n{ 'ok': True, " + key + ': "' + OPAQUE + '" }\n```'
+      const result = inspectPayload(source)
+
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("static template literals are recognized as computed source keys", () => {
+    const source = 'const config = { host: "localhost", [`password`]: "' + OPAQUE + '" } satisfies Config;'
+    const result = inspectPayload(source)
+
+    expect(result.decision).not.toBe("ALLOW")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("escaped quoted source keys are decoded before sensitivity checks", () => {
+    for (const key of ["'api\\_key'", "'pass\\x77ord'", '"\\u0070assword"', '"tok\\u0065n"']) {
+      const source = "const config = { " + key + ': "' + OPAQUE + '" } satisfies Config;'
+      const result = inspectPayload(source)
+
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("template expression text after a newline is not interpreted as an object key", () => {
+    const source = [
+      "```ts",
+      "const config = {",
+      "  message: `status ${",
+      "    getStatus()",
+      "} password: ok`",
+      "} satisfies Config;",
+      "```",
+    ].join("\n")
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
   test("unquoted computed expressions are not interpreted as quoted source keys", () => {
     const source = "```ts\n{ [xpasswordx]: '" + OPAQUE + "' }\n```"
     const result = inspectPayload(source)
