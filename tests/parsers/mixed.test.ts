@@ -152,57 +152,54 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(String(result.value)).not.toContain(OPAQUE)
   })
 
-  test("private field access does not hide later sensitive source keys", () => {
-    const source = [
-      "```ts",
-      "class Example {",
-      "  #field = 1",
-      "  getConfig() {",
-      "    return { value: this.#field, password: \"" + OPAQUE + "\"",
-      "    }",
-      "  }",
-      "}",
-      "```",
-    ].join("\n")
-    const result = inspectPayload(source)
+  const privateSyntaxCases: Array<{ name: string; source: string }> = [
+    {
+      name: "private field access in a fence",
+      source: [
+        "```ts",
+        "class Example {",
+        "  #field = 1",
+        "  getConfig() {",
+        "    return { value: this.#field, password: \"" + OPAQUE + "\"",
+        "    }",
+        "  }",
+        "}",
+        "```",
+      ].join("\n"),
+    },
+    {
+      name: "private brand check in a fence",
+      source: [
+        "```ts",
+        "class Example {",
+        "  #field = 1",
+        "  getConfig() {",
+        "    return { has: #field in this, password: \"" + OPAQUE + "\" }",
+        "  }",
+        "}",
+        "```",
+      ].join("\n"),
+    },
+    {
+      name: "private brand check in an unfenced source file",
+      source: [
+        "export function create() {",
+        "  class Example {",
+        "    #field = 1",
+        "    getConfig() {",
+        '      return { has: #field in this, password: "' + OPAQUE + '" }',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+    },
+  ]
 
-    expect(result.decision).not.toBe("ALLOW")
-    expect(String(result.value)).not.toContain(OPAQUE)
-  })
-
-  test("private brand checks do not hide later sensitive source keys", () => {
-    const source = [
-      "```ts",
-      "class Example {",
-      "  #field = 1",
-      "  getConfig() {",
-      "    return { has: #field in this, password: \"" + OPAQUE + "\" }",
-      "  }",
-      "}",
-      "```",
-    ].join("\n")
-    const result = inspectPayload(source)
-
-    expect(result.decision).not.toBe("ALLOW")
-    expect(String(result.value)).not.toContain(OPAQUE)
-  })
-
-  test("private brand checks in unfenced source files do not hide sensitive keys", () => {
-    const source = [
-      "export function create() {",
-      "  class Example {",
-      "    #field = 1",
-      "    getConfig() {",
-      '      return { has: #field in this, password: "' + OPAQUE + '" }',
-      "    }",
-      "  }",
-      "}",
-    ].join("\n")
-    const result = inspectPayload(source)
-
-    expect(result.decision).not.toBe("ALLOW")
-    expect(String(result.value)).not.toContain(OPAQUE)
-  })
+  for (const { name, source } of privateSyntaxCases) {
+    test(name + " does not hide sensitive source keys", () => {
+      expectOpaqueNotAllowed(source)
+    })
+  }
 
   test("key-like text inside source strings and comments is not treated as an object key", () => {
     for (const source of [
