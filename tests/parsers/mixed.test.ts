@@ -21,6 +21,12 @@ function expectOpaqueRedacted(text: string): string {
   return value
 }
 
+function expectOpaqueNotAllowed(text: string): void {
+  const result = inspectPayload(text)
+  expect(result.decision).not.toBe("ALLOW")
+  expect(String(result.value)).not.toContain(OPAQUE)
+}
+
 describe("Issue #16: distinguish prose from structured data", () => {
   for (const text of [
     "[INFO] Status: completed",
@@ -193,30 +199,21 @@ describe("Issue #16: distinguish prose from structured data", () => {
   test("computed source keys may contain comments around quoted keys", () => {
     for (const key of ['[/* c */ "password"]', '["password" /* c */]']) {
       const source = "```ts\n{ " + key + ': "' + OPAQUE + '" }\n```'
-      const result = inspectPayload(source)
-
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
+      expectOpaqueNotAllowed(source)
     }
   })
 
   test("Python-prefixed string keys are inspected", () => {
     for (const key of ['b"password"', 'r"api_key"', 'u"secret"', 'f"token"', 'rb"password"']) {
       const source = "```py\n{ 'ok': True, " + key + ': "' + OPAQUE + '" }\n```'
-      const result = inspectPayload(source)
-
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
+      expectOpaqueNotAllowed(source)
     }
   })
 
   test("static template literals are recognized as computed source keys", () => {
     for (const key of ["`password`", "`pass\\\r\nword`"]) {
       const source = 'const config = { host: "localhost", [' + key + ']: "' + OPAQUE + '" } satisfies Config;'
-      const result = inspectPayload(source)
-
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
+      expectOpaqueNotAllowed(source)
     }
   })
 
@@ -226,10 +223,7 @@ describe("Issue #16: distinguish prose from structured data", () => {
       '["pass\\\r\nword"]', '["\\u{0000070}assword"]',
     ]) {
       const source = "const config = { " + key + ': "' + OPAQUE + '" } satisfies Config;'
-      const result = inspectPayload(source)
-
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
+      expectOpaqueNotAllowed(source)
     }
   })
 
