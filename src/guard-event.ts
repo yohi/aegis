@@ -52,7 +52,7 @@ const INSPECTION_STATUSES = new Set<InspectionStatus>(["complete", "failed", "no
 const APPLICATION_STATUSES = new Set<ApplicationStatus>(["applied", "fallback_applied", "host_stopped", "failed", "unknown"])
 const APPLICATION_REASONS = new Set<ApplicationFailureReason>([
   "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED",
-  "OUTPUT_SIZE_LIMIT", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
+  "OUTPUT_SIZE_LIMIT", "AUDIT_WRITE_FAILED", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
 ])
 const RULE_CODES = new Set<SafeRuleCode>([
   "BUILTIN_FIELD_RULE", "BUILTIN_CONTENT_PATTERN", "CONFIGURED_FIELD_RULE",
@@ -256,6 +256,7 @@ function validOutcome(input: GuardOutcome): boolean {
   if (input.applicationStatus === "fallback_applied" &&
     (input.action !== "block" || ![
       "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED",
+      "AUDIT_WRITE_FAILED",
     ].includes(input.applicationReason ?? ""))) return false
   if (input.applicationStatus === "host_stopped" &&
     (input.action !== "block" || input.applicationReason !== "BLOCK_APPLY_FAILED")) return false

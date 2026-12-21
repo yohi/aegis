@@ -32,6 +32,12 @@ test("RPC schema encodes failed and unknown application states without success a
   expect(conditions).toContain('"not":{"required":["action"]}')
 })
 
+test("RPC schema accepts the audit-failure reason for a verified REDACT fallback", () => {
+  const conditions = JSON.stringify(GuardRpc.events.guard.schema)
+  expect(conditions).toContain('"AUDIT_WRITE_FAILED"')
+  expect(conditions).toContain('"fallback_applied"')
+})
+
 test("RPC exposes no query or mutation methods without native caller authorization", () => {
   expect(Object.keys(GuardRpc.methods)).toEqual([])
 })

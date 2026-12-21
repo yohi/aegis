@@ -370,14 +370,72 @@ describe("http egress guard", () => {
 
   test("blocks HTTP when Audit fails after sanitizing a REDACT request", async () => {
     const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    let calls = 0
     const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_AUDIT_CANARY"}')
-    const audit = { record: () => { throw new Error("synthetic audit failure") } }
+    const audit = {
+      record: (entry: Record<string, unknown>) => {
+        calls += 1
+        if (calls === 1) throw new Error("synthetic audit failure")
+        auditEntries.push(entry)
+      },
+    }
 
     await createHttpGuard(engine, audit, (guardEvent) => events.push(guardEvent))(event)
 
     expect(event.response?.status).toBe(400)
     expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
-    expect(events[0]).toMatchObject({ decision: "REDACT", action: "block", reason: "AUDIT_WRITE_FAILED" })
+    expect(auditEntries[0]).toMatchObject({ decision: "REDACT", count: 1 })
+    expect(events[0]).toMatchObject({
+      decision: "REDACT",
+      action: "block",
+      reason: "AUDIT_WRITE_FAILED",
+      findings: 1,
+      applicationStatus: "fallback_applied",
+      applicationReason: "AUDIT_WRITE_FAILED",
+    })
+  })
+
+  test("preserves parser diagnostics when Audit fails after REDACT", async () => {
+    const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    let calls = 0
+    const event = makeRequest('{"password":"synthetic"}')
+    const redactEngine = {
+      limits: config.limits,
+      evaluate: () => ({
+        decision: "REDACT",
+        value: '{"password":"[REDACTED]"}',
+        findings: [{ category: "credential", ruleId: "test-rule" }],
+        inspectionFailed: false,
+        inspectionObservation: { status: "complete", evaluation: "performed" },
+        parserDiagnostic: {
+          format: "json",
+          stage: "strict_parse",
+          failure: "duplicate_keys",
+          offset: 11,
+        },
+      }),
+    } as unknown as PolicyEngine
+    const audit = {
+      record: (entry: Record<string, unknown>) => {
+        calls += 1
+        if (calls === 1) throw new Error("synthetic audit failure")
+        auditEntries.push(entry)
+      },
+    }
+
+    await createHttpGuard(redactEngine, audit, (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(auditEntries[0]).toMatchObject({
+      failure: "AUDIT_WRITE_FAILED",
+      parserFormat: "json",
+      parserStage: expect.any(String),
+      parserFailure: expect.any(String),
+      parserOffset: expect.any(Number),
+    })
+    expect(events[0]).toMatchObject({ decision: "REDACT", reason: "AUDIT_WRITE_FAILED" })
   })
 
   test("keeps HTTP REDACT when the notification sink throws", async () => {

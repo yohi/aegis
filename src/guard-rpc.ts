@@ -105,7 +105,7 @@ export const GuardRpc = {
               properties: {
                 action: { const: "block" },
                 applicationReason: {
-                  enum: ["REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED"],
+                  enum: ["REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED", "AUDIT_WRITE_FAILED"],
                 },
               },
             },

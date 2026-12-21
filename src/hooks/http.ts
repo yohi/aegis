@@ -107,6 +107,7 @@ export function createHttpGuard(
       const applicationStatus = protectedRequest
         ? requestedApplicationReason === "REDACT_APPLY_FAILED" ||
           requestedApplicationReason === "REQUEST_APPLY_FAILED" ||
+          (decision === Decision.REDACT && reason === "AUDIT_WRITE_FAILED") ||
           decision === Decision.ALLOW
           ? "fallback_applied" as const
           : "applied" as const
@@ -114,7 +115,8 @@ export function createHttpGuard(
           ? "failed" as const
           : "unknown" as const
       const applicationReason = protectedRequest
-        ? requestedApplicationReason
+        ? requestedApplicationReason ??
+          (decision === Decision.REDACT && reason === "AUDIT_WRITE_FAILED" ? "AUDIT_WRITE_FAILED" : undefined)
         : applicationStatus === "failed" ? "BLOCK_APPLY_FAILED" as const : "FINAL_STATE_UNVERIFIED" as const
       try {
         audit.record({
@@ -190,7 +192,7 @@ export function createHttpGuard(
         })
         return true
       } catch {
-        block("AUDIT_WRITE_FAILED", undefined, false, undefined, 0, decision)
+        block("AUDIT_WRITE_FAILED", undefined, false, undefined, findings, decision, undefined, parserDiagnostic)
         return false
       }
     }
