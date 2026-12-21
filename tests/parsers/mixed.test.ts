@@ -60,79 +60,142 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(engine.evaluate(String(result.value), { format: "json" }).decision).toBe("REDACT")
   })
 
-  test("Python dictionary syntax is inspected as source text", () => {
-    const source = "row = {'status': True, 'count': 2}"
-    const result = inspectPayload(source)
-    expect(result.decision).toBe("ALLOW")
-    expect(result.value).toBe(source)
-  })
+  const sourceInspectionCases: Array<{
+    label: string
+    source: string
+    expected: "ALLOW" | "INSPECTED"
+    format?: "text"
+    maxWorkBytes?: number
+  }> = [
+    {
+      label: "Python dictionary syntax",
+      source: "row = {'status': True, 'count': 2}",
+      expected: "ALLOW",
+    },
+    {
+      label: "single-quoted fields in source",
+      source: "```ts\n{'password': '" + OPAQUE + "'}\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "single-quoted fields in Python assignment",
+      source: "config = {'ok': True, 'password': '" + OPAQUE + "'}",
+      expected: "INSPECTED",
+    },
+    {
+      label: "single-quoted fields in TypeScript assignment",
+      source: "const config = { ok: 1, 'password': '" + OPAQUE + "' } as Config",
+      expected: "INSPECTED",
+    },
+    {
+      label: "Python comments",
+      source: "```py\n{ 'ok': True, # don't\n 'x': '}', 'password': '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "Python triple-quoted strings",
+      source: "```py\n{ 'doc': \"\"\" \" } \"\"\", 'password': '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "nested template literals",
+      source: "```ts\n{ a: `${`}`}`, password: \"" + OPAQUE + "\" }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "newline before colon",
+      source: "```ts\n{ password\n: '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "block comment before colon",
+      source: "```ts\n{ password/*c*/: '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "block comment before quoted key",
+      source: "```ts\n{/**/\"password\": '" + OPAQUE + "'}\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "line comment before sensitive key",
+      source: "```ts\n{ ok: 1, // comment\n password: '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "CRLF line comment before sensitive key",
+      source: "```ts\n{ ok: 1, // comment\r\n password: '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "CR-only line comment before sensitive key",
+      source: "```ts\n{ ok: 1, // comment\r password: '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "nested comment marker before sensitive key",
+      source: "```ts\n{ /* comment with /* marker */ \"password\": '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "computed property",
+      source: "```ts\n{[\"password\"]: '" + OPAQUE + "'}\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "arbitrary brace-heavy text",
+      source: "[INFO] " + "{ a / ".repeat(100),
+      expected: "ALLOW",
+      format: "text",
+      maxWorkBytes: 5_000,
+    },
+    {
+      label: "unquoted source-fence fields",
+      source: '```ts\n{password: "' + OPAQUE + '"}\n```',
+      expected: "INSPECTED",
+    },
+    {
+      label: "unquoted TypeScript assignment fields",
+      source: 'const config = {password: "' + OPAQUE + '"} as Config',
+      expected: "INSPECTED",
+    },
+    {
+      label: "unquoted returned object fields",
+      source: 'export function state() {\n  return {password: "' + OPAQUE + '"}\n}',
+      expected: "INSPECTED",
+    },
+    {
+      label: "sensitive field after a long benign source-object prefix",
+      source: "```ts\nconst config = {" +
+        " benign: 1,".repeat(120) +
+        " password: '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+    },
+    {
+      label: "long source-object keys",
+      source: "```ts\nconst config = {" +
+        " /* benign key-like text: */ value: 1,".repeat(180) +
+        " password: '" + OPAQUE + "' }\n```",
+      expected: "INSPECTED",
+      maxWorkBytes: 16_000,
+    },
+  ]
 
-  for (const [label, source] of [
-    ["source fence", "```ts\n{'password': '" + OPAQUE + "'}\n```"],
-    ["Python assignment", "config = {'ok': True, 'password': '" + OPAQUE + "'}"],
-    ["TypeScript assignment", "const config = { ok: 1, 'password': '" + OPAQUE + "' } as Config"],
-  ]) {
-    test("single-quoted sensitive fields cannot bypass inspection: " + label, () => {
-      const result = inspectPayload(source)
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
+  for (const testCase of sourceInspectionCases) {
+    test("source inspection: " + testCase.label, () => {
+      const result = inspectPayload(testCase.source, testCase.format, {
+        ...(testCase.maxWorkBytes === undefined ? {} : { maxWorkBytes: testCase.maxWorkBytes }),
+      })
+
+      if (testCase.expected === "ALLOW") {
+        expect(result.decision).toBe("ALLOW")
+        expect(result.value).toBe(testCase.source)
+      } else {
+        expect(result.decision).not.toBe("ALLOW")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      }
     })
   }
-
-  for (const [label, source] of [
-    ["Python comment", "```py\n{ 'ok': True, # don't\n 'x': '}', 'password': '" + OPAQUE + "' }\n```"],
-    ["Python triple-quoted string", "```py\n{ 'doc': \"\"\" \" } \"\"\", 'password': '" + OPAQUE + "' }\n```"],
-    ["nested template literal", "```ts\n{ a: `${`}`}`, password: \"" + OPAQUE + "\" }\n```"],
-  ]) {
-    test("source-object boundary scanning retains later sensitive fields: " + label, () => {
-      const result = inspectPayload(source)
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
-    })
-  }
-
-  for (const [label, source] of [
-    ["newline before colon", "```ts\n{ password\n: '" + OPAQUE + "' }\n```"],
-    ["block comment before colon", "```ts\n{ password/*c*/: '" + OPAQUE + "' }\n```"],
-    ["block comment before quoted key", "```ts\n{/**/\"password\": '" + OPAQUE + "'}\n```"],
-    ["computed property", "```ts\n{[\"password\"]: '" + OPAQUE + "'}\n```"],
-  ]) {
-    test("source-object key scanning recognizes valid key syntax: " + label, () => {
-      const result = inspectPayload(source)
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
-    })
-  }
-
-  test("arbitrary brace-heavy text does not consume repeated candidate work", () => {
-    const source = "[INFO] " + "{ a / ".repeat(100)
-    const result = inspectPayload(source, "text", { maxWorkBytes: 5_000 })
-
-    expect(result.decision).toBe("ALLOW")
-    expect(result.value).toBe(source)
-  })
-
-  for (const [label, source] of [
-    ["source fence", '```ts\n{password: "' + OPAQUE + '"}\n```'],
-    ["TypeScript assignment", 'const config = {password: "' + OPAQUE + '"} as Config'],
-    ["returned source object", 'export function state() {\n  return {password: "' + OPAQUE + '"}\n}'],
-  ]) {
-    test("brace-adjacent unquoted sensitive fields cannot bypass inspection: " + label, () => {
-      const result = inspectPayload(source)
-      expect(result.decision).not.toBe("ALLOW")
-      expect(String(result.value)).not.toContain(OPAQUE)
-    })
-  }
-
-  test("sensitive fields after a long benign source-object prefix cannot bypass inspection", () => {
-    const source = "```ts\nconst config = {" +
-      " benign: 1,".repeat(120) +
-      " password: '" + OPAQUE + "' }\n```"
-    const result = inspectPayload(source)
-
-    expect(result.decision).not.toBe("ALLOW")
-    expect(String(result.value)).not.toContain(OPAQUE)
-  })
 
   test("TypeScript object literals with trailing TypeScript syntax are inspected as source", () => {
     const source = 'const user = { name: "Ada", active: true } satisfies User;'

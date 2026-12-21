@@ -53,88 +53,288 @@ function jsonCandidate(text: string, start: number): boolean {
   return /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*[,\]]/.test(text.slice(next, next + 256))
 }
 
+type SourceMode = { kind: "template" } | { kind: "expression"; depth: number }
+
+interface SourceObjectState {
+  depth: number
+  quote?: string
+  triple: boolean
+  escaped: boolean
+  modes: SourceMode[]
+  lineComment: boolean
+  blockComment: boolean
+}
+
+function advanceTemplate(text: string, index: number, state: SourceObjectState): number {
+  const ch = text[index]
+  if (state.escaped) state.escaped = false
+  else if (ch === "\\") state.escaped = true
+  else if (ch === "\x60") state.modes.pop()
+  else if (ch === "$" && text[index + 1] === "{") {
+    state.modes.push({ kind: "expression", depth: 0 })
+    return index + 2
+  }
+  return index + 1
+}
+
+function advanceComment(text: string, index: number, state: SourceObjectState): number {
+  const ch = text[index]
+  if (state.lineComment) {
+    if (ch === "\n" || ch === "\r") state.lineComment = false
+    return index + 1
+  }
+  if (ch === "*" && text[index + 1] === "/") {
+    state.blockComment = false
+    return index + 2
+  }
+  return index + 1
+}
+
+function advanceQuoted(text: string, index: number, state: SourceObjectState): number {
+  const ch = text[index]
+  if (state.escaped) state.escaped = false
+  else if (ch === "\\") state.escaped = true
+  else if (state.triple
+    ? ch === state.quote && text[index + 1] === state.quote && text[index + 2] === state.quote
+    : ch === state.quote) {
+    const next = index + (state.triple ? 3 : 1)
+    state.quote = undefined
+    state.triple = false
+    return next
+  }
+  return index + 1
+}
+
+function openSourceQuote(text: string, index: number, state: SourceObjectState): number {
+  const quote = text[index]
+  state.quote = quote
+  state.triple = text[index + 1] === quote && text[index + 2] === quote
+  return index + (state.triple ? 3 : 1)
+}
+
+function advanceExpression(text: string, index: number, state: SourceObjectState, mode: SourceMode): void {
+  if (mode.kind !== "expression") return
+  if (text[index] === "{") mode.depth++
+  else if (text[index] === "}") {
+    if (mode.depth === 0) state.modes.pop()
+    else mode.depth--
+  }
+}
+
+function sourceObjectStep(text: string, index: number, state: SourceObjectState): number | undefined {
+  const ch = text[index]
+  const mode = state.modes.at(-1)
+  if (mode?.kind === "template") return advanceTemplate(text, index, state)
+  if (state.lineComment || state.blockComment) return advanceComment(text, index, state)
+  if (state.quote) return advanceQuoted(text, index, state)
+  if (ch === "'" || ch === '"') return openSourceQuote(text, index, state)
+  if (ch === "\x60") {
+    state.modes.push({ kind: "template" })
+    return index + 1
+  }
+  if (ch === "/" && text[index + 1] === "/") {
+    state.lineComment = true
+    return index + 2
+  }
+  if (ch === "/" && text[index + 1] === "*") {
+    state.blockComment = true
+    return index + 2
+  }
+  if (ch === "#") {
+    state.lineComment = true
+    return index + 1
+  }
+  if (ch === "/") return undefined
+  if (mode?.kind === "expression") {
+    advanceExpression(text, index, state, mode)
+    return index + 1
+  }
+  if (ch === "{") state.depth++
+  else if (ch === "}" && --state.depth === 0) return index + 1
+  return index + 1
+}
+
 function sourceObjectEnd(text: string, start: number, ctx: InspectContext): number {
-  let depth = 0
-  let quote: string | undefined
-  let triple = false
-  let escaped = false
-  const modes: Array<{ kind: "template" } | { kind: "expression"; depth: number }> = []
-  let lineComment = false
-  let blockComment = false
-  for (let index = start; index < text.length; index++) {
+  const state: SourceObjectState = {
+    depth: 0, triple: false, escaped: false, modes: [], lineComment: false, blockComment: false,
+  }
+  for (let index = start; index < text.length;) {
     if ((index & 4095) === 0) checkDeadline(ctx)
-    const ch = text[index]
-    const mode = modes[modes.length - 1]
-    if (mode?.kind === "template") {
-      if (escaped) escaped = false
-      else if (ch === "\\") escaped = true
-      else if (ch === "\x60") modes.pop()
-      else if (ch === "$" && text[index + 1] === "{") {
-        modes.push({ kind: "expression", depth: 0 })
-        index++
-      }
-      continue
-    }
-    if (lineComment) {
-      if (ch === "\n" || ch === "\r") lineComment = false
-      continue
-    }
-    if (blockComment) {
-      if (ch === "*" && text[index + 1] === "/") {
-        blockComment = false
-        index++
-      }
-      continue
-    }
-    if (quote) {
-      if (escaped) escaped = false
-      else if (ch === "\\") escaped = true
-      else if (triple
-        ? ch === quote && text[index + 1] === quote && text[index + 2] === quote
-        : ch === quote) {
-        index += triple ? 2 : 0
-        quote = undefined
-        triple = false
-      }
-      continue
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch
-      triple = text[index + 1] === ch && text[index + 2] === ch
-      if (triple) index += 2
-    } else if (ch === "\x60") modes.push({ kind: "template" })
-    else if (ch === "/" && text[index + 1] === "/") {
-      lineComment = true
-      index++
-    } else if (ch === "/" && text[index + 1] === "*") {
-      blockComment = true
-      index++
-    } else if (ch === "#") lineComment = true
-    else if (ch === "/") return text.length
-    else if (mode?.kind === "expression") {
-      if (ch === "{") mode.depth++
-      else if (ch === "}") {
-        if (mode.depth === 0) modes.pop()
-        else mode.depth--
-      }
-    } else if (ch === "{") depth++
-    else if (ch === "}" && --depth === 0) return index + 1
+    const next = sourceObjectStep(text, index, state)
+    if (next === undefined) return text.length
+    if (!state.depth && next > index && text[index] === "}") return next
+    index = next
   }
   return text.length
 }
 
+interface ParsedSourceKey {
+  name: string
+  end: number
+}
+
+interface SourceKeyContext {
+  canStartKey: boolean
+  quote?: string
+  triple: boolean
+  escaped: boolean
+  lineComment: boolean
+  blockComment: boolean
+}
+
+function readQuotedSourceKey(text: string, start: number): ParsedSourceKey | undefined {
+  const quote = text[start]
+  let end = start + 1
+  let escaped = false
+  while (end < text.length && end - start <= 129) {
+    const ch = text[end]
+    if (escaped) escaped = false
+    else if (ch === "\\") escaped = true
+    else if (ch === quote) break
+    else if (ch === "\r" || ch === "\n") return undefined
+    end++
+  }
+  if (text[end] !== quote || end === start + 1 || end - start > 129) return undefined
+  return { name: text.slice(start + 1, end), end: end + 1 }
+}
+
+function isSourceKeyCharacter(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_$.-]/.test(ch)
+}
+
+function isSourceKeyDelimiter(ch: string): boolean {
+  return /[\s{;,]/.test(ch)
+}
+
+function advanceSourceKeyContext(text: string, index: number, state: SourceKeyContext): number {
+  const ch = text[index]
+  if (state.lineComment) {
+    if (ch === "\n" || ch === "\r") {
+      state.lineComment = false
+      state.canStartKey = true
+    }
+    return index + 1
+  }
+  if (state.blockComment) {
+    if (ch === "*" && text[index + 1] === "/") {
+      state.blockComment = false
+      state.canStartKey = true
+      return index + 2
+    }
+    return index + 1
+  }
+  if (state.quote) {
+    if (state.escaped) state.escaped = false
+    else if (ch === "\\") state.escaped = true
+    else if (state.triple
+      ? ch === state.quote && text[index + 1] === state.quote && text[index + 2] === state.quote
+      : ch === state.quote) {
+      index += state.triple ? 2 : 0
+      state.quote = undefined
+      state.triple = false
+    }
+    state.canStartKey = isSourceKeyDelimiter(ch)
+    return index + 1
+  }
+  if (ch === "'" || ch === '"') {
+    state.quote = ch
+    state.triple = text[index + 1] === ch && text[index + 2] === ch
+    state.escaped = false
+    state.canStartKey = false
+    return index + (state.triple ? 3 : 1)
+  }
+  if (ch === "/" && text[index + 1] === "/") {
+    state.lineComment = true
+    return index + 2
+  }
+  if (ch === "/" && text[index + 1] === "*") {
+    state.blockComment = true
+    return index + 2
+  }
+  if (ch === "#") {
+    state.lineComment = true
+    return index + 1
+  }
+  state.canStartKey = isSourceKeyDelimiter(ch)
+  return index + 1
+}
+
+function skipSourceSpace(text: string, start: number): number {
+  let index = start
+  while (index < text.length && /\s/.test(text[index])) index++
+  return index
+}
+
+function sourceLineEnd(text: string, start: number): number {
+  let index = start
+  while (index < text.length && text[index] !== "\r" && text[index] !== "\n") index++
+  return index
+}
+
+function skipSourceComments(text: string, start: number): number {
+  let index = start
+  while (index < text.length) {
+    const next = skipSourceSpace(text, index)
+    if (next !== index) {
+      index = next
+      continue
+    }
+    if (text[index] === "/" && text[index + 1] === "*") {
+      const end = text.indexOf("*/", index + 2)
+      if (end < 0) return text.length
+      index = end + 2
+      continue
+    }
+    if (text[index] === "/" && text[index + 1] === "/") {
+      const end = sourceLineEnd(text, index + 2)
+      if (end === text.length) return text.length
+      index = end + 1
+      continue
+    }
+    if (text[index] === "#") {
+      const end = sourceLineEnd(text, index + 1)
+      if (end === text.length) return text.length
+      index = end + 1
+      continue
+    }
+    return index
+  }
+  return index
+}
+
+function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
+  const ch = text[start]
+  if (ch === "'" || ch === '"') return readQuotedSourceKey(text, start)
+  if (ch === "[") {
+    let index = skipSourceSpace(text, start + 1)
+    const key = readQuotedSourceKey(text, index)
+    if (!key) return undefined
+    index = skipSourceSpace(text, key.end)
+    return text[index] === "]" ? { name: key.name, end: index + 1 } : undefined
+  }
+  let end = start
+  while (isSourceKeyCharacter(text[end]) && end - start < 128) end++
+  return end > start ? { name: text.slice(start, end), end } : undefined
+}
+
 function sourceObjectHasSensitiveKey(text: string, start: number, ctx: InspectContext): boolean {
-  const candidate = text.slice(start, sourceObjectEnd(text, start, ctx))
+  const end = sourceObjectEnd(text, start, ctx)
+  const candidate = text.slice(start, end)
   accountWork(ctx, candidate.length)
-  const uncommented = candidate.replace(
-    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\/|#[^\r\n]*/g,
-    (match, quoted: string | undefined) => quoted ?? " ".repeat(match.length),
-  )
-  const key = /(?:^|[\s{;,])(?:"([^"\r\n]{1,128})"|'([^'\r\n]{1,128})'|([\w$.-]{1,128})|\[\s*(?:"([^"\r\n]{1,128})"|'([^'\r\n]{1,128})')\s*\])(?:[ \t\r\n]|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|#[^\r\n]*)*:/g
-  for (const match of uncommented.matchAll(key)) {
-    checkDeadline(ctx)
-    const name = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5]
-    if (isSensitiveName(name, ctx)) return true
+  const state: SourceKeyContext = {
+    canStartKey: true, triple: false, escaped: false, lineComment: false, blockComment: false,
+  }
+  for (let index = 0; index < candidate.length; index++) {
+    if ((index & 4095) === 0) checkDeadline(ctx)
+    const ch = candidate[index]
+    if (state.canStartKey && (ch === "'" || ch === '"' || ch === "[" || isSourceKeyCharacter(ch))) {
+      const key = sourceKeyAt(candidate, index)
+      if (key) {
+        const colon = skipSourceComments(candidate, key.end)
+        if (candidate[colon] === ":" && isSensitiveName(key.name, ctx)) return true
+      }
+    }
+    index = advanceSourceKeyContext(candidate, index, state) - 1
   }
   return false
 }
