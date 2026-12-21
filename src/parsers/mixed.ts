@@ -121,6 +121,10 @@ function advanceExpression(text: string, index: number, state: SourceObjectState
   }
 }
 
+function isPrivateBrandCheckStart(text: string, index: number): boolean {
+  return /^#[$A-Z_a-z][\w$]*\s+in\b/.test(text.slice(index))
+}
+
 function sourceObjectStep(text: string, index: number, state: SourceObjectState): number | undefined {
   const ch = text[index]
   const mode = state.modes.at(-1)
@@ -140,7 +144,7 @@ function sourceObjectStep(text: string, index: number, state: SourceObjectState)
     state.blockComment = true
     return index + 2
   }
-  if (ch === "#" && text[index - 1] !== ".") {
+  if (ch === "#" && text[index - 1] !== "." && !isPrivateBrandCheckStart(text, index)) {
     state.lineComment = true
     return index + 1
   }
@@ -361,7 +365,7 @@ function advanceSourceKeyContext(text: string, index: number, state: SourceKeyCo
     state.canStartKey = false
     return index + 2
   }
-  if (ch === "#" && text[index - 1] !== ".") {
+  if (ch === "#" && text[index - 1] !== "." && !isPrivateBrandCheckStart(text, index)) {
     state.lineComment = true
     state.canStartKey = false
     return index + 1

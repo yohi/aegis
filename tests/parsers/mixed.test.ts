@@ -151,6 +151,23 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(String(result.value)).not.toContain(OPAQUE)
   })
 
+  test("private brand checks do not hide later sensitive source keys", () => {
+    const source = [
+      "```ts",
+      "class Example {",
+      "  #field = 1",
+      "  getConfig() {",
+      "    return { has: #field in this, password: \"" + OPAQUE + "\" }",
+      "  }",
+      "}",
+      "```",
+    ].join("\n")
+    const result = inspectPayload(source)
+
+    expect(result.decision).not.toBe("ALLOW")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
   test("key-like text inside source strings and comments is not treated as an object key", () => {
     for (const source of [
       'const config = { note: "reset password: no" } satisfies Config;',
