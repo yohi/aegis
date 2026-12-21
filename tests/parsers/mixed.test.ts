@@ -133,6 +133,24 @@ describe("Issue #16: distinguish prose from structured data", () => {
     }
   })
 
+  test("private field access does not hide later sensitive source keys", () => {
+    const source = [
+      "```ts",
+      "class Example {",
+      "  #field = 1",
+      "  getConfig() {",
+      "    return { value: this.#field, password: \"" + OPAQUE + "\"",
+      "    }",
+      "  }",
+      "}",
+      "```",
+    ].join("\n")
+    const result = inspectPayload(source)
+
+    expect(result.decision).not.toBe("ALLOW")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
   test("key-like text inside source strings and comments is not treated as an object key", () => {
     for (const source of [
       'const config = { note: "reset password: no" } satisfies Config;',
@@ -303,6 +321,23 @@ describe("Issue #16: distinguish prose from structured data", () => {
 
     const value = expectOpaqueRedacted(source)
     expect(value.split(REDACTED).length - 1).toBe(3)
+  })
+
+  test("an incomplete source object cannot consume a later JSON fence", () => {
+    const source = [
+      "~~~ts",
+      "const config = { name: 1",
+      "~~~",
+      "~~~json",
+      '{"password":"' + OPAQUE + '"}',
+      "~~~",
+      "}",
+    ].join("\n")
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(String(result.value)).toContain(REDACTED)
   })
 
   test("a structured fence crossing a source fence cannot hide the outside payload", () => {

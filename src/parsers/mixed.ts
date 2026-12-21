@@ -140,7 +140,7 @@ function sourceObjectStep(text: string, index: number, state: SourceObjectState)
     state.blockComment = true
     return index + 2
   }
-  if (ch === "#") {
+  if (ch === "#" && text[index - 1] !== ".") {
     state.lineComment = true
     return index + 1
   }
@@ -154,11 +154,13 @@ function sourceObjectStep(text: string, index: number, state: SourceObjectState)
   return index + 1
 }
 
-function sourceObjectEnd(text: string, start: number, ctx: InspectContext): number | undefined {
+function sourceObjectEnd(
+  text: string, start: number, ctx: InspectContext, boundary = text.length,
+): number | undefined {
   const state: SourceObjectState = {
     depth: 0, triple: false, escaped: false, modes: [], lineComment: false, blockComment: false,
   }
-  for (let index = start; index < text.length;) {
+  for (let index = start; index < boundary;) {
     if ((index & 4095) === 0) checkDeadline(ctx)
     const next = sourceObjectStep(text, index, state)
     if (next === undefined) return undefined
@@ -299,7 +301,7 @@ function advanceSourceKeyContext(text: string, index: number, state: SourceKeyCo
     state.canStartKey = false
     return index + 2
   }
-  if (ch === "#") {
+  if (ch === "#" && text[index - 1] !== ".") {
     state.lineComment = true
     state.canStartKey = false
     return index + 1
@@ -390,6 +392,7 @@ function sourceObjectHasSensitiveKey(
 /** Recognize a narrow set of unambiguous source-code object contexts. */
 function sourceObjectCandidate(
   text: string, start: number, sourceFile: boolean, sourceFence: boolean, ctx: InspectContext,
+  boundary?: number,
 ): number | false | undefined {
   if (text[start] !== "{") return undefined
   const next = skipSpace(text, start + 1)
@@ -407,8 +410,12 @@ function sourceObjectCandidate(
   if (!sourceContext) return undefined
   // Source-shaped objects remain text only when their fields are benign.
   // Otherwise let the ordinary structured candidate path fail closed.
-  const end = sourceObjectEnd(text, start, ctx)
-  if (end === undefined || sourceObjectHasSensitiveKey(text, start, ctx, end)) return false
+  const end = sourceObjectEnd(text, start, ctx, boundary)
+  if (end === undefined) {
+    if (boundary === undefined || sourceObjectHasSensitiveKey(text, start, ctx, boundary)) return false
+    return boundary
+  }
+  if (sourceObjectHasSensitiveKey(text, start, ctx, end)) return false
   return end
 }
 
@@ -679,9 +686,21 @@ export function inspectMixedText(
       continue
     }
     const insideSourceFence = sourceFence && index >= sourceFence.start && index < sourceFence.end
+    let sourceObjectBoundary: number | undefined
+    if (text[index] === "{") {
+      if (fence && fence.start > index) sourceObjectBoundary = fence.start
+      if (sourceFence && sourceFence.start > index) {
+        sourceObjectBoundary = Math.min(sourceObjectBoundary ?? sourceFence.start, sourceFence.start)
+      }
+      if (insideSourceFence) {
+        sourceObjectBoundary = Math.min(sourceObjectBoundary ?? sourceFence.end, sourceFence.end)
+      }
+    }
     const sourceObjectEndIndex = ctx.databaseSource
       ? undefined
-      : sourceObjectCandidate(text, index, sourceFile, Boolean(insideSourceFence), ctx)
+      : sourceObjectCandidate(
+        text, index, sourceFile, Boolean(insideSourceFence), ctx, sourceObjectBoundary,
+      )
     if (typeof sourceObjectEndIndex === "number") {
       index = fence && sourceObjectEndIndex > fence.start ? fence.start : sourceObjectEndIndex
     } else if ((text[index] === "{" || text[index] === "[") &&
