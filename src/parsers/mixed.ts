@@ -32,6 +32,9 @@ interface OpenFence {
   format?: StructuredFormat
 }
 
+const SOURCE_LANGUAGES = new Set(["typescript", "ts", "javascript", "js", "python", "py"])
+const STRUCTURED_FORMATS = new Set<StructuredFormat>(["jsonl", "json", "csv"])
+
 /** Distinguish structural evidence from arbitrary braces in prose/code.
  * Never use failed JSON.parse as permission to scan a candidate as text.
  */
@@ -128,8 +131,78 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
 /** Locate all recognized fences in one pass so independent matchers cannot
  * pair an opener across another fence's boundary.
  */
+function fenceKind(info: string): Pick<OpenFence, "source" | "format"> | undefined {
+  const language = info.trim().toLowerCase()
+  if (SOURCE_LANGUAGES.has(language)) return { source: true }
+  if (STRUCTURED_FORMATS.has(language as StructuredFormat)) {
+    return { source: false, format: language as StructuredFormat }
+  }
+  return undefined
+}
+
+function matchingFence(stack: OpenFence[], delimiter: string): number {
+  const isBacktick = delimiter.startsWith("\x60")
+  for (let index = stack.length - 1; index >= 0; index--) {
+    const open = stack[index]
+    if (open.delimiter.startsWith("\x60") === isBacktick && delimiter.length >= open.delimiter.length) {
+      return index
+    }
+  }
+  return -1
+}
+
+function recordClosedFence(
+  open: OpenFence, end: number, fragments: Fragment[], sourceFences: SourceFence[], ctx: InspectContext,
+): void {
+  if (open.source) {
+    sourceFences.push({ start: open.start, end })
+  } else if (open.format) {
+    accountWork(ctx, 64)
+    fragments.push({ start: open.start, end, format: open.format })
+  }
+}
+
+function closeFenceStack(
+  stack: OpenFence[], delimiter: string, end: number,
+  fragments: Fragment[], sourceFences: SourceFence[], ctx: InspectContext,
+): void {
+  const closing = matchingFence(stack, delimiter)
+  if (closing < 0) return
+
+  // A parent closer also ends nested source text. An incomplete structured
+  // opener inside source code is text, not a fence that can consume later
+  // content outside that source fence.
+  for (let index = stack.length - 1; index > closing; index--) {
+    if (stack[index].source) recordClosedFence(stack[index], end, fragments, sourceFences, ctx)
+  }
+  recordClosedFence(stack[closing], end, fragments, sourceFences, ctx)
+  stack.length = closing
+}
+
+function rejectUnclosedFences(stack: OpenFence[], textLength: number): void {
+  for (const open of stack) {
+    if (open.source) {
+      throw new InspectionBlocked("nested_json_parse_failed", {
+        format: "json",
+        stage: "fence",
+        failure: "unclosed_fence",
+        offset: Math.min(open.offset, textLength),
+      })
+    }
+    if (open.format === "json" || open.format === "jsonl") {
+      throw new InspectionBlocked(open.format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
+        format: open.format,
+        stage: "fence",
+        failure: "unclosed_fence",
+        offset: Math.min(open.offset, textLength),
+      })
+    }
+    if (open.format === "csv") throw new InspectionBlocked("invalid_table_quoting")
+  }
+}
+
 function scanFences(text: string, ctx: InspectContext): FenceScan {
-  const token = /^ {0,3}(\x60{3,}|~{3,})(?:[ \t]*(typescript|ts|javascript|js|python|py|jsonl|json|csv))?[ \t]*\r?$/gmi
+  const token = /^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)\r?$/gm
   const stack: OpenFence[] = []
   const fragments: Fragment[] = []
   const sourceFences: SourceFence[] = []
@@ -138,61 +211,18 @@ function scanFences(text: string, ctx: InspectContext): FenceScan {
   while ((match = token.exec(text))) {
     checkDeadline(ctx)
     const delimiter = match[1]
-    const language = match[2]?.toLowerCase()
-    const source = Boolean(language && ["typescript", "ts", "javascript", "js", "python", "py"].includes(language))
-    const format = language && ["jsonl", "json", "csv"].includes(language)
-      ? language as StructuredFormat
-      : undefined
-    const start = token.lastIndex + 1
-
-    if (source || format) {
-      stack.push({ start, offset: match.index, delimiter, source, format })
+    const info = match[2].trim()
+    if (info) {
+      const kind = fenceKind(info)
+      if (kind) stack.push({
+        start: token.lastIndex + 1, offset: match.index, delimiter, ...kind,
+      })
       continue
     }
-
-    let closing = stack.length - 1
-    while (closing >= 0 &&
-        (stack[closing].delimiter[0] !== delimiter[0] || delimiter.length < stack[closing].delimiter.length)) {
-      closing--
-    }
-    if (closing < 0) continue
-
-    // A parent closer also ends nested source text. An incomplete structured
-    // opener inside source code is text, not a fence that can consume later
-    // content outside that source fence.
-    for (let i = stack.length - 1; i > closing; i--) {
-      const nested = stack[i]
-      if (nested.source) sourceFences.push({ start: nested.start, end: match.index })
-    }
-    const closed = stack[closing]
-    stack.length = closing
-    if (closed.source) {
-      sourceFences.push({ start: closed.start, end: match.index })
-    } else if (closed.format) {
-      accountWork(ctx, 64)
-      fragments.push({ start: closed.start, end: match.index, format: closed.format })
-    }
+    closeFenceStack(stack, delimiter, match.index, fragments, sourceFences, ctx)
   }
 
-  for (const open of stack) {
-    if (open.source) {
-      throw new InspectionBlocked("nested_json_parse_failed", {
-        format: "json",
-        stage: "fence",
-        failure: "unclosed_fence",
-        offset: Math.min(open.offset, text.length),
-      })
-    }
-    if (open.format === "json" || open.format === "jsonl") {
-      throw new InspectionBlocked(open.format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
-        format: open.format,
-        stage: "fence",
-        failure: "unclosed_fence",
-        offset: Math.min(open.offset, text.length),
-      })
-    }
-    if (open.format === "csv") throw new InspectionBlocked("invalid_table_quoting")
-  }
+  rejectUnclosedFences(stack, text.length)
 
   fragments.sort((a, b) => a.start - b.start)
   sourceFences.sort((a, b) => a.start - b.start)

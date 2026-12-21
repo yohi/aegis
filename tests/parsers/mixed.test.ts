@@ -12,6 +12,15 @@ function nested(content: string) {
   return engine.evaluate(JSON.stringify({ content }), { format: "json" })
 }
 
+function expectOpaqueRedacted(text: string): string {
+  const result = inspectPayload(text)
+  expect(result.decision).toBe("REDACT")
+  const value = String(result.value)
+  expect(value).not.toContain(OPAQUE)
+  expect(value).toContain(REDACTED)
+  return value
+}
+
 describe("Issue #16: distinguish prose from structured data", () => {
   for (const text of [
     "[INFO] Status: completed",
@@ -112,11 +121,7 @@ describe("Issue #16: distinguish prose from structured data", () => {
   test("JSON objects inside source fences retain structured field inspection", () => {
     const source = '```ts\n{"password":"' + OPAQUE + '"}\n```'
 
-    const result = inspectPayload(source)
-
-    expect(result.decision).toBe("REDACT")
-    expect(String(result.value)).not.toContain(OPAQUE)
-    expect(String(result.value)).toContain(REDACTED)
+    expectOpaqueRedacted(source)
   })
 
   test("explicit JSON, JSONL, and CSV fences inside source fences remain inspected", () => {
@@ -135,11 +140,8 @@ describe("Issue #16: distinguish prose from structured data", () => {
       "````",
     ].join("\n")
 
-    const result = inspectPayload(source)
-
-    expect(result.decision).toBe("REDACT")
-    expect(String(result.value)).not.toContain(OPAQUE)
-    expect(String(result.value).split(REDACTED).length - 1).toBe(3)
+    const value = expectOpaqueRedacted(source)
+    expect(value.split(REDACTED).length - 1).toBe(3)
   })
 
   test("a structured fence crossing a source fence cannot hide the outside payload", () => {
@@ -154,11 +156,8 @@ describe("Issue #16: distinguish prose from structured data", () => {
       "~~~",
     ].join("\n")
 
-    const result = inspectPayload(text)
-
-    expect(result.decision).toBe("REDACT")
-    expect(String(result.value)).not.toContain(OPAQUE)
-    expect(String(result.value)).toContain("1," + REDACTED)
+    const value = expectOpaqueRedacted(text)
+    expect(value).toContain("1," + REDACTED)
   })
 
   test("a source fence inside CSV cannot stale-skip later structured JSON", () => {
@@ -173,11 +172,7 @@ describe("Issue #16: distinguish prose from structured data", () => {
       "```",
     ].join("\n")
 
-    const result = inspectPayload(text)
-
-    expect(result.decision).toBe("REDACT")
-    expect(String(result.value)).not.toContain(OPAQUE)
-    expect(String(result.value)).toContain(REDACTED)
+    expectOpaqueRedacted(text)
   })
 
   test("structured fences after nested source examples are still inspected", () => {
@@ -193,11 +188,8 @@ describe("Issue #16: distinguish prose from structured data", () => {
       "```",
     ].join("\n")
 
-    const result = inspectPayload(text)
-
-    expect(result.decision).toBe("REDACT")
-    expect(String(result.value)).not.toContain(OPAQUE)
-    expect(String(result.value)).toContain("1," + REDACTED)
+    const value = expectOpaqueRedacted(text)
+    expect(value).toContain("1," + REDACTED)
   })
 
   test("inline JSON after a nested source example is not rejected by a stale fence", () => {
@@ -210,10 +202,7 @@ describe("Issue #16: distinguish prose from structured data", () => {
       '[INFO] {"password":"' + OPAQUE + '"}',
     ].join("\n")
 
-    const result = inspectPayload(text)
-
-    expect(result.decision).toBe("REDACT")
-    expect(String(result.value)).not.toContain(OPAQUE)
+    expectOpaqueRedacted(text)
   })
 
   test("an unclosed source fence cannot hide a later inline JSON fragment", () => {
