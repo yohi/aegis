@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.2](https://github.com/yohi/aegis/compare/v0.4.1...v0.4.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* Markdown fence境界の誤認を防止 ([1008382](https://github.com/yohi/aegis/commit/100838272568f02a61a4434611ec5595be33bbbb))
+* mixed fence検査とDB fail-closedを修正 ([c0499d2](https://github.com/yohi/aegis/commit/c0499d2bbe8b5e80b28b698dda9ab138e325886c))
+* **mixed:** fence横断時も構造化検査を維持 ([89fec2e](https://github.com/yohi/aegis/commit/89fec2e0e8e31e9cd75574747e5f86d2ef467dd4))
+* mixedソースキー検出の見逃しを修正 ([429f7f3](https://github.com/yohi/aegis/commit/429f7f38cb7c2333cc1aa93fc9eaee2227d23670))
+* mixedソース候補の検出漏れを修正 ([b7c1cd5](https://github.com/yohi/aegis/commit/b7c1cd5b34b32f7051d33b5d47d4b7f72ecfd2ee))
+* **mixed:** フェンス行の正規表現コストを抑制 ([60d2f3f](https://github.com/yohi/aegis/commit/60d2f3f1e59240705a9915ec4154162abdcdbe0a))
+* **sonar:** 重複と解析複雑度を削減 ([56b5b2c](https://github.com/yohi/aegis/commit/56b5b2cb6bc254c5fa13330e67974366d6a4f9cb))
+* コメント境界検査とSonar重複を改善 ([bdc55fc](https://github.com/yohi/aegis/commit/bdc55fc467c11560a10c78d0d87669c4f66793af))
+* プライベートブランド判定で機密キーを見逃さない ([5aaa08b](https://github.com/yohi/aegis/commit/5aaa08b95a6c71ad39b24d54ea9525a0428e191b))
+* 混在ソースの静的キー検査を強化 ([82649e9](https://github.com/yohi/aegis/commit/82649e97812ef5063632aa0c7bc7250527a97fe2))
+* 混在ソース候補の境界とprivate識別子を修正 ([c117005](https://github.com/yohi/aegis/commit/c117005b9e47c1d613a98c401c67c8215987c1ae))
+* 混在ソース候補の機密検査を堅牢化 ([4ca5783](https://github.com/yohi/aegis/commit/4ca57830dbe4c00d3737377579828d9a2aa76968))
+* 混在ソース内の後続候補を構造化検査 ([b8054ff](https://github.com/yohi/aegis/commit/b8054fff98b690e9580bfc8ad03712ee3d6a46b0))
+* 混在ソース内の機密フィールド検査を強化 ([ea5e9be](https://github.com/yohi/aegis/commit/ea5e9be57813a9a18832a323e0d6006f52a9e8a9))
+* 混在ソース検査のSonar指摘を修正 ([62a6248](https://github.com/yohi/aegis/commit/62a6248da1bb99eeac180052562944eaa0e93218))
+* 混在テキストの機密キー検出を修正 ([faa4547](https://github.com/yohi/aegis/commit/faa4547658beff9570bc088d8cc9fac6073df9bb))
+* 混在テキスト中のコード断片をJSON誤認しない ([2817077](https://github.com/yohi/aegis/commit/2817077c6cc70907c580c6372384facc5c1e3b47))
+* 混在テキスト中のコード断片をJSON誤認しない ([75f4e54](https://github.com/yohi/aegis/commit/75f4e54847ca1d74a980f57f935ea3bc3fffaa59))
+
 ## [0.4.1](https://github.com/yohi/aegis/compare/v0.4.0...v0.4.1) (2026-12-19)
 
 
