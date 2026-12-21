@@ -76,6 +76,19 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.value).toBe(source)
   })
 
+  test("source syntax classification does not exempt later malformed structured candidates", () => {
+    const source = [
+      "export function state() {",
+      '  return { mode: "safe", active: true }',
+      "}",
+      '[INFO] {password: "' + OPAQUE + '"}',
+    ].join("\n")
+    const result = nested(source)
+
+    expect(result.decision).toBe("BLOCK")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
   test("source-code classification retains ordinary secret scanning", () => {
     const source = [
       "export function settings() {",

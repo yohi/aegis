@@ -54,7 +54,9 @@ function sourceObjectCandidate(text: string, start: number, sourceFile: boolean)
   if (pythonAssignment && /^\{\s*'[^'\r\n]+'\s*:\s*(?:True|False|None)\b/.test(candidate)) {
     return true
   }
-  return sourceFile
+  // A file-level source hint only recognizes locally placed return objects;
+  // it must not exempt unrelated later candidates from structured inspection.
+  return sourceFile && /\breturn\s*$/.test(before)
 }
 
 /** Detect source-file syntax without treating every brace-bearing result as code. */
