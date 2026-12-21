@@ -123,6 +123,68 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.value).toBe(source)
   })
 
+  test("template literal comment markers do not hide later sensitive source keys", () => {
+    for (const value of ["`https://example.com`", "`src/*`", "`src/#file`"]) {
+      const source = "const config = { url: " + value + ', password: "' + OPAQUE + '" } satisfies Config;'
+      const result = inspectPayload(source)
+
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("key-like text inside source strings and comments is not treated as an object key", () => {
+    for (const source of [
+      'const config = { note: "reset password: no" } satisfies Config;',
+      "const config = { // password: unused\n host: \"localhost\" } satisfies Config;",
+    ]) {
+      const result = inspectPayload(source)
+
+      expect(result.decision).toBe("ALLOW")
+      expect(result.value).toBe(source)
+    }
+  })
+
+  test("Python triple-quoted sensitive dictionary keys are inspected", () => {
+    for (const key of ["'''password'''", '"""password"""']) {
+      const source = "```py\n{ " + key + ": '" + OPAQUE + "' }\n```"
+      const result = inspectPayload(source)
+
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("computed source keys may contain comments around quoted keys", () => {
+    for (const key of ['[/* c */ "password"]', '["password" /* c */]']) {
+      const source = "```ts\n{ " + key + ': "' + OPAQUE + '" }\n```'
+      const result = inspectPayload(source)
+
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("unquoted computed expressions are not interpreted as quoted source keys", () => {
+    const source = "```ts\n{ [xpasswordx]: '" + OPAQUE + "' }\n```"
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
+  test("malformed source-object boundaries do not swallow later structured JSON", () => {
+    for (const source of [
+      'const ratio = { value: 1 / 2 } satisfies Ratio;\n[INFO] {"id":1,"id":2}',
+      'export function ratio() { return { value: 1 / 2\n[INFO] {"id":1,"id":2}',
+    ]) {
+      const result = inspectPayload(source)
+
+      expect(result.decision).toBe("BLOCK")
+      expect(result.failureReason).toBe("nested_json_parse_failed")
+    }
+  })
+
   test("TypeScript source files with returned object literals are inspected as source", () => {
     const source = [
       "export function state() {",
@@ -302,6 +364,31 @@ describe("Issue #16: distinguish prose from structured data", () => {
     ].join("\n")
 
     expectOpaqueRedacted(text)
+  })
+
+  test("source objects spanning structured fences do not stale-skip later fragments", () => {
+    const text = [
+      "````ts",
+      "const config = {",
+      "  note: `",
+      "~~~csv",
+      "id,status",
+      "1,ready",
+      "~~~",
+      "`,",
+      "  ready: true",
+      "}",
+      "````",
+      "```csv",
+      "id,password",
+      "2," + OPAQUE,
+      "```",
+      '[INFO] {"password":"' + OPAQUE + '"}',
+    ].join("\n")
+
+    const value = expectOpaqueRedacted(text)
+    expect(value).toContain("2," + REDACTED)
+    expect(value).not.toContain(OPAQUE)
   })
 
   test("an unclosed source fence cannot hide a later inline JSON fragment", () => {
@@ -571,6 +658,20 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.reason).toBe("DATABASE_ALLOWLIST")
     expect(result.inspectionFailed).toBe(true)
     expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("ordinary bracketed database text is not parsed as an inline JSON candidate", () => {
+    const db = new PolicyEngine({
+      ...defaultConfig(),
+      sensitiveSources: { db: { type: "database", allowlist: ["id"] } },
+    })
+
+    const result = db.evaluate("[INFO] ordinary log text", { sourceId: "db" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("DATABASE_ALLOWLIST")
+    expect(result.findings.some((finding) => finding.ruleId === "failure:nested_json_parse_failed")).toBe(false)
+    expect(result.findings.some((finding) => finding.ruleId === "failure:database_mixed_content_unverifiable")).toBe(true)
   })
 
   test("unchanged embedded data preserve original formatting", () => {
