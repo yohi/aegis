@@ -1,6 +1,14 @@
 # Configuration Reference
 
-Configuration is loaded from OpenCode plugin options (`ctx.options.config`) or from the file at `AEGIS_CONFIG_PATH`.
+Configuration is loaded from OpenCode plugin options (`ctx.options.config`) or from the file at `AEGIS_CONFIG_PATH`. When both are present, plugin options take precedence; the external file is not used to alter or invalidate the selected options.
+
+If the selected source cannot be read or parsed, or its configuration is
+invalid, HTTP forwarding fails closed because the audit requirement cannot be
+established safely. An omitted `audit.enabled` uses the existing
+disabled-by-default behavior; an explicit `false` also disables auditing. A
+valid `true` requires `audit.path` and a successful audit write before
+forwarding. Invalid lower-priority external configuration does not override
+valid plugin options.
 
 ## Top-level fields
 

@@ -1,10 +1,12 @@
 import { appendFileSync, chmodSync, existsSync, statSync, renameSync } from "node:fs"
-import type { Boundary, Decision, ParserDiagnostic } from "../types"
+import type { Boundary, Decision, InspectionObservation, ParserDiagnostic } from "../types"
 
 export interface AuditEntry {
   readonly timestamp: string
   readonly boundary: Boundary
-  readonly decision: Decision
+  readonly decision?: Decision
+  readonly inspectionStatus?: InspectionObservation["status"]
+  readonly evaluation?: InspectionObservation["evaluation"]
   readonly action?: "allow" | "redact" | "block"
   readonly sourceId?: string
   readonly ruleId?: string
@@ -24,6 +26,14 @@ export interface Audit {
   readonly record: (entry: Omit<AuditEntry, "timestamp">) => void
 }
 
+export interface AuditFileSystem {
+  existsSync(path: string): boolean
+  chmodSync(path: string, mode: number): void
+  statSync(path: string): { readonly size: number }
+  renameSync(oldPath: string, newPath: string): void
+  appendFileSync(path: string, data: string, options: { readonly mode: number }): void
+}
+
 export interface AuditConfig {
   readonly enabled: boolean
   readonly path?: string
@@ -36,7 +46,9 @@ const PARSER_FORMATS = new Set(["json", "jsonl"])
 const PARSER_STAGES = new Set(["candidate_balance", "strict_parse", "fence"])
 const PARSER_FAILURES = new Set(["unclosed_container", "mismatched_closer", "invalid_json", "duplicate_keys", "unclosed_fence"])
 
-export function createAudit(config: AuditConfig): Audit {
+const nodeFileSystem: AuditFileSystem = { existsSync, chmodSync, statSync, renameSync, appendFileSync }
+
+export function createAudit(config: AuditConfig, fileSystem: AuditFileSystem = nodeFileSystem): Audit {
   if (!config.enabled) {
     return { record: () => {} }
   }
@@ -48,10 +60,9 @@ export function createAudit(config: AuditConfig): Audit {
   return {
     record: (entry) => {
       if (!initialized) {
-        initialized = true
-        if (existsSync(path)) {
-          chmodSync(path, 0o600)
-          rotateIfNeeded(path)
+        if (fileSystem.existsSync(path)) {
+          fileSystem.chmodSync(path, 0o600)
+          rotateIfNeeded(path, fileSystem)
         }
       }
       const safe: Record<string, unknown> = {}
@@ -67,8 +78,9 @@ export function createAudit(config: AuditConfig): Audit {
       }
       safe.timestamp = new Date().toISOString()
       const line = JSON.stringify(safe)
-      appendFileSync(path, `${line}\n`, { mode: 0o600 })
-      chmodSync(path, 0o600)
+      fileSystem.appendFileSync(path, `${line}\n`, { mode: 0o600 })
+      fileSystem.chmodSync(path, 0o600)
+      initialized = true
     },
   }
 }
@@ -90,9 +102,9 @@ function sanitizeString(value: string): string {
   return value
 }
 
-function rotateIfNeeded(path: string) {
-  const stats = statSync(path)
+function rotateIfNeeded(path: string, fileSystem: AuditFileSystem) {
+  const stats = fileSystem.statSync(path)
   if (stats.size > MAX_FILE_BYTES) {
-    renameSync(path, `${path}.1`)
+    fileSystem.renameSync(path, `${path}.1`)
   }
 }

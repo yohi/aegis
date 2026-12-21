@@ -119,9 +119,9 @@ export function createHttpGuard(
       try {
         audit.record({
           boundary: "http",
-          // The legacy audit schema requires a decision; the GuardEvent below
-          // omits it when inspection never produced one.
-          decision: decision ?? Decision.BLOCK,
+          ...(decision ? { decision } : {}),
+          inspectionStatus: observation.status,
+          evaluation: observation.evaluation,
           ...(protectedRequest ? { action: "block" } : {}),
           failure: reason,
           count: findings,
@@ -170,11 +170,37 @@ export function createHttpGuard(
       recordEvidence("session.http.request", protectedRequest ? "blocked" : "hold")
     }
 
+    const recordSuccessfulTransfer = (decision?: Decision, findings = 0, parserDiagnostic?: ParserDiagnostic): boolean => {
+      try {
+        audit.record({
+          boundary: "http",
+          ...(decision ? {
+            decision,
+            action: decision.toLowerCase() as "allow" | "redact",
+            count: findings,
+          } : {}),
+          inspectionStatus: observation.status,
+          evaluation: observation.evaluation,
+          ...(parserDiagnostic ? {
+            parserFormat: parserDiagnostic.format,
+            parserStage: parserDiagnostic.stage,
+            parserFailure: parserDiagnostic.failure,
+            parserOffset: parserDiagnostic.offset,
+          } : {}),
+        })
+        return true
+      } catch {
+        block("AUDIT_WRITE_FAILED", undefined, false, undefined, 0, decision)
+        return false
+      }
+    }
+
     try {
       original = event.request
       if (!original) throw new Error("HTTP request unavailable")
       if (!original.body) {
         observation = { status: "not_inspected", evaluation: "not_performed" }
+        if (!recordSuccessfulTransfer()) return
         return
       }
       const read = await readBodyWithLimit(original, maxBytes, engine.limits.maxDurationMs)
@@ -188,7 +214,9 @@ export function createHttpGuard(
           if (event.request !== emptyRequest) throw new Error("Host did not accept empty request")
         } catch {
           block("INTERNAL_ERROR", undefined, false, undefined, 0, undefined, "REQUEST_APPLY_FAILED")
+          return
         }
+        if (!recordSuccessfulTransfer()) return
         return
       }
       const contentType = original.headers.get("content-type") ?? ""
@@ -229,23 +257,7 @@ export function createHttpGuard(
         block("INTERNAL_ERROR", undefined, false, result.findings[0]?.category, result.findings.length, result.decision, "REQUEST_APPLY_FAILED")
         return
       }
-      try {
-        audit.record({
-          boundary: "http",
-          decision: result.decision,
-          action: result.decision.toLowerCase() as "allow" | "redact",
-          count: result.findings.length,
-          ...(result.parserDiagnostic ? {
-            parserFormat: result.parserDiagnostic.format,
-            parserStage: result.parserDiagnostic.stage,
-            parserFailure: result.parserDiagnostic.failure,
-            parserOffset: result.parserDiagnostic.offset,
-          } : {}),
-        })
-      } catch {
-        block("AUDIT_WRITE_FAILED", undefined, false, undefined, 0, result.decision)
-        return
-      }
+      if (!recordSuccessfulTransfer(result.decision, result.findings.length, result.parserDiagnostic)) return
       try {
         const guardEvent = createGuardEvent({
           boundary: "http",

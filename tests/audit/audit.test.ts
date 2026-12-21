@@ -73,4 +73,46 @@ describe("privacy-preserving audit", () => {
     const audit = createAudit({ enabled: true, path: "/nonexistent-dir/audit.jsonl" })
     expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).toThrow()
   })
+
+  test("retries initialization after permission setup fails and does not append early", () => {
+    let failChmod = true
+    const appended: string[] = []
+    const audit = createAudit({ enabled: true, path: "/synthetic/audit.jsonl" }, {
+      existsSync: () => true,
+      chmodSync: () => {
+        if (failChmod) throw new Error("synthetic chmod failure")
+      },
+      statSync: () => ({ size: 0 }),
+      renameSync: () => {},
+      appendFileSync: (_path, data) => appended.push(data),
+    })
+
+    expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).toThrow()
+    expect(appended).toHaveLength(0)
+    failChmod = false
+    audit.record({ boundary: "http", decision: "ALLOW" })
+
+    expect(appended).toHaveLength(1)
+  })
+
+  test("does not mark initialization complete or append when rotation fails", () => {
+    let failRename = true
+    const appended: string[] = []
+    const audit = createAudit({ enabled: true, path: "/synthetic/rotate.jsonl" }, {
+      existsSync: () => true,
+      chmodSync: () => {},
+      statSync: () => ({ size: 10 * 1024 * 1024 + 1 }),
+      renameSync: () => {
+        if (failRename) throw new Error("synthetic rotation failure")
+      },
+      appendFileSync: (_path, data) => appended.push(data),
+    })
+
+    expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).toThrow()
+    expect(appended).toHaveLength(0)
+    failRename = false
+    audit.record({ boundary: "http", decision: "ALLOW" })
+
+    expect(appended).toHaveLength(1)
+  })
 })

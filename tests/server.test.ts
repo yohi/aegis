@@ -1,9 +1,42 @@
 import { describe, expect, test } from "bun:test"
-import AegisPlugin from "../src/server"
+import AegisPlugin, { resolveAuditConfiguration } from "../src/server"
 import { defaultConfig } from "../src/config/schema"
 import { PolicyEngine } from "../src/policies/engine"
 
 describe("native plugin entrypoint", () => {
+  test("distinguishes unspecified, disabled, required, and invalid audit configuration", () => {
+    const externalUnset = { kind: "unset" } as const
+
+    expect(resolveAuditConfiguration(undefined, externalUnset).state).toBe("unspecified")
+    expect(resolveAuditConfiguration({ audit: { enabled: false } }, externalUnset).state).toBe("disabled")
+    expect(resolveAuditConfiguration({ audit: { enabled: true, path: "/synthetic/audit.jsonl" } }, externalUnset).state).toBe("required")
+    expect(resolveAuditConfiguration({ audit: { enabled: true } }, externalUnset).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "unreadable" }).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "loaded", value: { audit: { enabled: true } } }).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "loaded", value: "{ invalid json" }).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "loaded", value: "null" }).state).toBe("invalid")
+  })
+
+  test("does not let an ignored external source override valid plugin options", () => {
+    const selection = resolveAuditConfiguration(
+      { audit: { enabled: false } },
+      { kind: "loaded", value: { audit: { enabled: true, path: "/synthetic/lower.jsonl" } } },
+    )
+    const invalidLowerSource = resolveAuditConfiguration(
+      { audit: { enabled: false } },
+      { kind: "loaded", value: { audit: { enabled: true } } },
+    )
+    const unreadableLowerSource = resolveAuditConfiguration(
+      { audit: { enabled: false } },
+      { kind: "unreadable" },
+    )
+
+    expect(selection.state).toBe("disabled")
+    expect(selection.source).toBe("options")
+    expect(invalidLowerSource.state).toBe("disabled")
+    expect(unreadableLowerSource.state).toBe("disabled")
+  })
+
   test("registers enforcement hooks without exposing unscoped event RPC", async () => {
     const toolHooks = new Map<string, (event: unknown) => void>()
     const sessionHooks = new Map<string, (event: unknown) => void>()
@@ -28,7 +61,8 @@ describe("native plugin entrypoint", () => {
   test("blocks HTTP when audit was requested but its configuration is invalid", async () => {
     const sessionHooks = new Map<string, (event: any) => void | Promise<void>>()
     const originalError = console.error
-    console.error = () => {}
+    const diagnostics: string[] = []
+    console.error = (...values: unknown[]) => diagnostics.push(values.join(" "))
     try {
       await AegisPlugin.setup({
         options: { config: { audit: { enabled: true } } },
@@ -53,6 +87,8 @@ describe("native plugin entrypoint", () => {
       const response = await event.response!.json() as { error: { code: string } }
       expect(response.error.code).toBe("AUDIT_WRITE_FAILED")
       expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+      expect(diagnostics).toContain("Aegis audit configuration is unavailable; HTTP requests will be blocked.")
+      expect(diagnostics.join(" ")).not.toContain("/synthetic")
     } finally {
       console.error = originalError
     }

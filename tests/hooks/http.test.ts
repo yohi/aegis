@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
+import { createAudit } from "../../src/audit/audit"
 import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 
 function fakeAudit() {
@@ -207,6 +208,74 @@ describe("http egress guard", () => {
     ])
   })
 
+  test("records empty and bodyless HTTP requests as not inspected before allowing them", async () => {
+    const auditEntries: Record<string, unknown>[] = []
+    const audit = { record: (entry: Record<string, unknown>) => auditEntries.push(entry) }
+    const bodyless = makeRequest("")
+    Object.defineProperty(bodyless.request, "body", { value: null })
+    const empty = makeRequest("")
+
+    await createHttpGuard(engine, audit)(bodyless)
+    await createHttpGuard(engine, audit)(empty)
+
+    expect(auditEntries).toHaveLength(2)
+    expect(auditEntries).toEqual([
+      expect.objectContaining({
+        boundary: "http",
+        inspectionStatus: "not_inspected",
+        evaluation: "not_performed",
+      }),
+      expect.objectContaining({
+        boundary: "http",
+        inspectionStatus: "not_inspected",
+        evaluation: "not_performed",
+      }),
+    ])
+    expect(auditEntries.every((entry) => !("decision" in entry) && !("action" in entry))).toBe(true)
+  })
+
+  test("blocks empty and bodyless HTTP requests when their required audit cannot be recorded", async () => {
+    const bodyless = makeRequest("")
+    Object.defineProperty(bodyless.request, "body", { value: null })
+    const empty = makeRequest("")
+    const audit = { record: () => { throw new Error("synthetic audit failure") } }
+
+    await createHttpGuard(engine, audit)(bodyless)
+    await createHttpGuard(engine, audit)(empty)
+
+    for (const event of [bodyless, empty]) {
+      expect(event.response?.status).toBe(400)
+      expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    }
+  })
+
+  test("blocks on audit initialization failure and permits a later request only after initialization succeeds", async () => {
+    let permissionsReady = false
+    const appended: string[] = []
+    const audit = createAudit({ enabled: true, path: "/synthetic/http-audit.jsonl" }, {
+      existsSync: () => true,
+      chmodSync: () => {
+        if (!permissionsReady) throw new Error("synthetic permission failure")
+      },
+      statSync: () => ({ size: 0 }),
+      renameSync: () => {},
+      appendFileSync: (_path, data) => appended.push(data),
+    })
+    const guard = createHttpGuard(engine, audit)
+    const first = makeRequest('{"status":"ok"}')
+
+    await guard(first)
+
+    expect(first.response?.status).toBe(400)
+    expect(appended).toHaveLength(0)
+    permissionsReady = true
+    const second = makeRequest('{"status":"ok"}')
+    await guard(second)
+
+    expect(second.response).toBeUndefined()
+    expect(appended).toHaveLength(1)
+  })
+
   test("HTTP body-read failure omits a policy decision that inspection never produced", async () => {
     const limitedEngine = new PolicyEngine({
       ...config,
@@ -228,13 +297,14 @@ describe("http egress guard", () => {
 
   test("HTTP evaluation exception keeps unavailable inspection evidence unknown", async () => {
     const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
     const observations: unknown[] = []
     const throwingEngine = {
       limits: engine.limits,
       evaluate: () => { throw new Error("synthetic engine failure") },
     }
     const event = makeRequest('{"status":"ok"}')
-    await createHttpGuard(throwingEngine as any, fakeAudit(), (guardEvent) => events.push(guardEvent),
+    await createHttpGuard(throwingEngine as any, { record: (entry) => auditEntries.push(entry) }, (guardEvent) => events.push(guardEvent),
       (observation) => observations.push(observation))(event)
     expect(observations).toEqual([
       { boundary: "http", status: "unknown", evaluation: "unknown" },
@@ -244,6 +314,8 @@ describe("http egress guard", () => {
       applicationStatus: "applied",
     })
     expect(events[0]?.decision).toBeUndefined()
+    expect(auditEntries[0]).toMatchObject({ inspectionStatus: "unknown", evaluation: "unknown" })
+    expect(auditEntries[0]?.decision).toBeUndefined()
   })
 
   test("reports BLOCK action when applying a REDACTed HTTP body fails", async () => {
