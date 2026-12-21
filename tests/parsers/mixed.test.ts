@@ -67,6 +67,40 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.value).toBe(source)
   })
 
+  for (const [label, source] of [
+    ["source fence", "```ts\n{'password': '" + OPAQUE + "'}\n```"],
+    ["Python assignment", "config = {'ok': True, 'password': '" + OPAQUE + "'}"],
+    ["TypeScript assignment", "const config = { ok: 1, 'password': '" + OPAQUE + "' } as Config"],
+  ]) {
+    test("single-quoted sensitive fields cannot bypass inspection: " + label, () => {
+      const result = inspectPayload(source)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
+  for (const [label, source] of [
+    ["source fence", '```ts\n{password: "' + OPAQUE + '"}\n```'],
+    ["TypeScript assignment", 'const config = {password: "' + OPAQUE + '"} as Config'],
+    ["returned source object", 'export function state() {\n  return {password: "' + OPAQUE + '"}\n}'],
+  ]) {
+    test("brace-adjacent unquoted sensitive fields cannot bypass inspection: " + label, () => {
+      const result = inspectPayload(source)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
+  test("sensitive fields after a long benign source-object prefix cannot bypass inspection", () => {
+    const source = "```ts\nconst config = {" +
+      " benign: 1,".repeat(120) +
+      " password: '" + OPAQUE + "' }\n```"
+    const result = inspectPayload(source)
+
+    expect(result.decision).not.toBe("ALLOW")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
   test("TypeScript object literals with trailing TypeScript syntax are inspected as source", () => {
     const source = 'const user = { name: "Ada", active: true } satisfies User;'
     const result = inspectPayload(source)
