@@ -118,6 +118,56 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.value).not.toContain("synthetic-placeholder")
   })
 
+  test("same-character fence info lines do not extend a source fence boundary", () => {
+    const source = [
+      "```ts",
+      "const first = 1;",
+      "```ts",
+      "ordinary prose",
+      "```bash",
+      "echo hi",
+      "```",
+      '{ password: "' + OPAQUE + '" }',
+      "```",
+    ].join("\n")
+
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("BLOCK")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("fence-looking lines inside multiline CSV cells do not open nested fences", () => {
+    const source = [
+      "```csv",
+      "id,note",
+      '1,"first line',
+      "```ts",
+      'last line"',
+      "```",
+    ].join("\n")
+
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
+  test("a longer parent closer closes the parent instead of an unclosed inner fence", () => {
+    const source = [
+      "````ts",
+      "```json",
+      '{"id":1}',
+      "````",
+      "ordinary prose",
+    ].join("\n")
+
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
   test("JSON objects inside source fences retain structured field inspection", () => {
     const source = '```ts\n{"password":"' + OPAQUE + '"}\n```'
 

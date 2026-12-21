@@ -142,7 +142,10 @@ function fenceKind(info: string): Pick<OpenFence, "source" | "format"> | undefin
 
 function matchingFence(stack: OpenFence[], delimiter: string): number {
   const isBacktick = delimiter.startsWith("\x60")
-  for (let index = stack.length - 1; index >= 0; index--) {
+  // A closer belongs to the outermost compatible fence. In particular, a
+  // parent closer must not be consumed by a shorter same-character opener
+  // that CommonMark treats as literal content inside the parent.
+  for (let index = 0; index < stack.length; index++) {
     const open = stack[index]
     if (open.delimiter.startsWith("\x60") === isBacktick && delimiter.length >= open.delimiter.length) {
       return index
