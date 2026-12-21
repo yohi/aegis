@@ -14,6 +14,27 @@ interface Fragment {
   format: StructuredFormat
 }
 
+interface SourceFence {
+  start: number
+  end: number
+}
+
+interface FenceScan {
+  fragments: Fragment[]
+  sourceFences: SourceFence[]
+}
+
+interface OpenFence {
+  start: number
+  offset: number
+  delimiter: string
+  source: boolean
+  format?: StructuredFormat
+}
+
+const SOURCE_LANGUAGES = new Set(["typescript", "ts", "javascript", "js", "python", "py"])
+const STRUCTURED_FORMATS = new Set<StructuredFormat>(["jsonl", "json", "csv"])
+
 /** Distinguish structural evidence from arbitrary braces in prose/code.
  * Never use failed JSON.parse as permission to scan a candidate as text.
  */
@@ -30,6 +51,577 @@ function jsonCandidate(text: string, start: number): boolean {
   // Numeric indexes and literal arrays are valid JSON fragments. Numbered
   // log prefixes/timestamps are prose unless a JSON delimiter follows.
   return /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*[,\]]/.test(text.slice(next, next + 256))
+}
+
+type SourceMode = { kind: "template" } | { kind: "expression"; depth: number }
+
+interface SourceObjectState {
+  depth: number
+  quote?: string
+  triple: boolean
+  escaped: boolean
+  modes: SourceMode[]
+  lineComment: boolean
+  blockComment: boolean
+}
+
+function advanceTemplate(text: string, index: number, state: SourceObjectState): number {
+  const ch = text[index]
+  if (state.escaped) state.escaped = false
+  else if (ch === "\\") state.escaped = true
+  else if (ch === "\x60") state.modes.pop()
+  else if (ch === "$" && text[index + 1] === "{") {
+    state.modes.push({ kind: "expression", depth: 0 })
+    return index + 2
+  }
+  return index + 1
+}
+
+function advanceComment(text: string, index: number, state: SourceObjectState): number {
+  const ch = text[index]
+  if (state.lineComment) {
+    if (ch === "\n" || ch === "\r") state.lineComment = false
+    return index + 1
+  }
+  if (ch === "*" && text[index + 1] === "/") {
+    state.blockComment = false
+    return index + 2
+  }
+  return index + 1
+}
+
+function advanceQuoted(text: string, index: number, state: SourceObjectState): number {
+  const ch = text[index]
+  if (state.escaped) state.escaped = false
+  else if (ch === "\\") state.escaped = true
+  else if (state.triple
+    ? ch === state.quote && text[index + 1] === state.quote && text[index + 2] === state.quote
+    : ch === state.quote) {
+    const next = index + (state.triple ? 3 : 1)
+    state.quote = undefined
+    state.triple = false
+    return next
+  }
+  return index + 1
+}
+
+function openSourceQuote(text: string, index: number, state: SourceObjectState): number {
+  const quote = text[index]
+  state.quote = quote
+  state.triple = text[index + 1] === quote && text[index + 2] === quote
+  return index + (state.triple ? 3 : 1)
+}
+
+function advanceExpression(text: string, index: number, state: SourceObjectState, mode: SourceMode): void {
+  if (mode.kind !== "expression") return
+  if (text[index] === "{") mode.depth++
+  else if (text[index] === "}") {
+    if (mode.depth === 0) state.modes.pop()
+    else mode.depth--
+  }
+}
+
+function isPrivateBrandCheckStart(text: string, index: number): boolean {
+  return /^#[$A-Z_a-z][\w$]*\s+in\b/.test(text.slice(index))
+}
+
+function sourceObjectStep(text: string, index: number, state: SourceObjectState): number | undefined {
+  const ch = text[index]
+  const mode = state.modes.at(-1)
+  if (mode?.kind === "template") return advanceTemplate(text, index, state)
+  if (state.lineComment || state.blockComment) return advanceComment(text, index, state)
+  if (state.quote) return advanceQuoted(text, index, state)
+  if (ch === "'" || ch === '"') return openSourceQuote(text, index, state)
+  if (ch === "\x60") {
+    state.modes.push({ kind: "template" })
+    return index + 1
+  }
+  if (ch === "/" && text[index + 1] === "/") {
+    state.lineComment = true
+    return index + 2
+  }
+  if (ch === "/" && text[index + 1] === "*") {
+    state.blockComment = true
+    return index + 2
+  }
+  if (ch === "#" && text[index - 1] !== "." && !isPrivateBrandCheckStart(text, index)) {
+    state.lineComment = true
+    return index + 1
+  }
+  if (ch === "/") return undefined
+  if (mode?.kind === "expression") {
+    advanceExpression(text, index, state, mode)
+    return index + 1
+  }
+  if (ch === "{") state.depth++
+  else if (ch === "}" && --state.depth === 0) return index + 1
+  return index + 1
+}
+
+function sourceObjectEnd(
+  text: string, start: number, ctx: InspectContext, boundary = text.length,
+): number | undefined {
+  const state: SourceObjectState = {
+    depth: 0, triple: false, escaped: false, modes: [], lineComment: false, blockComment: false,
+  }
+  let steps = 0
+  for (let index = start; index < boundary;) {
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
+    const next = sourceObjectStep(text, index, state)
+    if (next === undefined) return undefined
+    if (!state.depth && next > index && text[index] === "}") return next
+    index = next
+  }
+  return undefined
+}
+
+interface ParsedSourceKey {
+  name: string
+  end: number
+  verifiable?: boolean
+  literal?: boolean
+}
+
+function unverifiableSourceKey(start: number): ParsedSourceKey {
+  return { name: "", end: start, verifiable: false }
+}
+
+interface SourceKeyContext {
+  canStartKey: boolean
+  modes: SourceMode[]
+  quote?: string
+  triple: boolean
+  escaped: boolean
+  lineComment: boolean
+  blockComment: boolean
+}
+
+function readQuotedSourceKey(text: string, start: number): ParsedSourceKey | undefined {
+  const quote = text[start]
+  if (quote !== "'" && quote !== '"') return undefined
+  const triple = text[start + 1] === quote && text[start + 2] === quote
+  const contentStart = start + (triple ? 3 : 1)
+  let end = contentStart
+  let escaped = false
+  while (end < text.length && end - start <= 129) {
+    const ch = text[end]
+    if (escaped) {
+      escaped = false
+      if (ch === "\r" && text[end + 1] === "\n") end++
+    } else if (ch === "\\") {
+      escaped = true
+    } else if (triple
+      ? ch === quote && text[end + 1] === quote && text[end + 2] === quote
+      : ch === quote) break
+    else if (!triple && (ch === "\r" || ch === "\n")) return undefined
+    end++
+  }
+  const closingLength = triple ? 3 : 1
+  if (end - contentStart >= 128 || end - start > 129) return unverifiableSourceKey(start)
+  if (triple
+    ? !(text[end] === quote && text[end + 1] === quote && text[end + 2] === quote)
+    : text[end] !== quote) return unverifiableSourceKey(start)
+  const name = decodeSourceKey(text.slice(contentStart, end))
+  return name === undefined
+    ? unverifiableSourceKey(start)
+    : { name, end: end + closingLength, literal: true }
+}
+
+function decodeSourceKey(raw: string): string | undefined {
+  let decoded = ""
+  for (let index = 0; index < raw.length; index++) {
+    if (raw[index] !== "\\") {
+      decoded += raw[index]
+      continue
+    }
+    const escaped = raw[++index]
+    if (escaped === undefined) return undefined
+    if (escaped === "\r" || escaped === "\n") {
+      if (escaped === "\r" && raw[index + 1] === "\n") index++
+      continue
+    }
+    if (escaped === "\\" || escaped === "'" || escaped === '"' || escaped === "\x60") {
+      decoded += escaped
+      continue
+    }
+    if (/[0-7]/.test(escaped)) {
+      let octal = escaped
+      while (octal.length < 3 && /[0-7]/.test(raw[index + 1] ?? "")) octal += raw[++index]
+      decoded += String.fromCodePoint(Number.parseInt(octal, 8))
+      continue
+    }
+    if (escaped === "N") return undefined
+    const fixedLength = escaped === "x" ? 2 : escaped === "u" ? 4 : escaped === "U" ? 8 : 0
+    if (escaped === "u" && raw[index + 1] === "{") {
+      const close = raw.indexOf("}", index + 2)
+      const hex = close < 0 ? "" : raw.slice(index + 2, close)
+      const value = Number.parseInt(hex, 16)
+      if (!hex || !/^[0-9a-fA-F]+$/.test(hex) || value > 0x10ffff) return undefined
+      decoded += String.fromCodePoint(value)
+      index = close
+      continue
+    }
+    if (fixedLength) {
+      const hex = raw.slice(index + 1, index + 1 + fixedLength)
+      if (hex.length !== fixedLength || !/^[0-9a-fA-F]+$/.test(hex)) return undefined
+      const value = Number.parseInt(hex, 16)
+      if (value > 0x10ffff) return undefined
+      decoded += String.fromCodePoint(value)
+      index += fixedLength
+      continue
+    }
+    const controls: Record<string, string> = {
+      n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0",
+    }
+    if (controls[escaped] !== undefined) {
+      decoded += controls[escaped]
+      continue
+    }
+    // JavaScript identity escapes are supported only for the existing underscore case.
+    if (escaped === "_") {
+      decoded += escaped
+      continue
+    }
+    return undefined
+  }
+  return decoded
+}
+
+function sourceStringPrefixLength(text: string, start: number): number {
+  const match = /^(?:b|r|u|f|br|rb|fr|rf)(?=["'])/i.exec(text.slice(start, start + 3))
+  return match?.[0].length ?? 0
+}
+
+function readStaticTemplateSourceKey(text: string, start: number): ParsedSourceKey | undefined {
+  if (text[start] !== "\x60") return undefined
+  let index = start + 1
+  let escaped = false
+  while (index < text.length && index - start <= 129) {
+    const ch = text[index]
+    if (escaped) {
+      escaped = false
+      if (ch === "\r" && text[index + 1] === "\n") index++
+    } else if (ch === "\\") {
+      escaped = true
+    } else if (ch === "$" && text[index + 1] === "{") return undefined
+    else if (ch === "\x60") {
+      if (index - (start + 1) >= 128) return unverifiableSourceKey(start)
+      const name = decodeSourceKey(text.slice(start + 1, index))
+      return name === undefined ? unverifiableSourceKey(start) : { name, end: index + 1, literal: true }
+    } else if (ch === "\r" || ch === "\n") return undefined
+    index++
+  }
+  return unverifiableSourceKey(start)
+}
+
+function isSourceKeyCharacter(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_$.-]/.test(ch)
+}
+
+function isSourceKeyDelimiter(ch: string): boolean {
+  return /[\s{;,]/.test(ch)
+}
+
+function advanceLineCommentContext(ch: string, index: number, state: SourceKeyContext): number {
+  if (ch === "\n" || ch === "\r") {
+    state.lineComment = false
+    state.canStartKey = true
+  }
+  return index + 1
+}
+
+function advanceBlockCommentContext(text: string, index: number, state: SourceKeyContext): number {
+  if (text[index] === "*" && text[index + 1] === "/") {
+    state.blockComment = false
+    state.canStartKey = true
+    return index + 2
+  }
+  return index + 1
+}
+
+function advanceQuotedKeyContext(text: string, index: number, state: SourceKeyContext): number {
+  const ch = text[index]
+  let closed = false
+  if (state.escaped) {
+    state.escaped = false
+  } else if (ch === "\\") {
+    state.escaped = true
+  } else if (state.triple
+    ? ch === state.quote && text[index + 1] === state.quote && text[index + 2] === state.quote
+    : ch === state.quote) {
+    index += state.triple ? 2 : 0
+    state.quote = undefined
+    state.triple = false
+    closed = true
+  }
+  if (closed) state.canStartKey = false
+  return index + 1
+}
+
+function advanceSourceKeyContext(text: string, index: number, state: SourceKeyContext): number {
+  const ch = text[index]
+  const mode = state.modes.at(-1)
+  if (mode?.kind === "template") {
+    if (state.escaped) state.escaped = false
+    else if (ch === "\\") state.escaped = true
+    else if (ch === "\x60") state.modes.pop()
+    else if (ch === "$" && text[index + 1] === "{") {
+      state.modes.push({ kind: "expression", depth: 0 })
+      state.canStartKey = false
+      return index + 2
+    }
+    return index + 1
+  }
+  if (state.lineComment) return advanceLineCommentContext(ch, index, state)
+  if (state.blockComment) return advanceBlockCommentContext(text, index, state)
+  if (state.quote) return advanceQuotedKeyContext(text, index, state)
+  if (mode?.kind === "expression" && (ch === "{" || ch === "}")) {
+    if (ch === "{") mode.depth++
+    else if (mode.depth === 0) {
+      state.modes.pop()
+      state.canStartKey = false
+      return index + 1
+    } else mode.depth--
+  }
+  if (ch === "'" || ch === '"') {
+    state.quote = ch
+    state.triple = text[index + 1] === ch && text[index + 2] === ch
+    state.escaped = false
+    state.canStartKey = false
+    return index + (state.triple ? 3 : 1)
+  }
+  const prefixLength = state.canStartKey ? sourceStringPrefixLength(text, index) : 0
+  if (prefixLength) {
+    const quoteIndex = index + prefixLength
+    const quote = text[quoteIndex]
+    state.quote = quote
+    state.triple = text[quoteIndex + 1] === quote && text[quoteIndex + 2] === quote
+    state.escaped = false
+    state.canStartKey = false
+    return quoteIndex + (state.triple ? 3 : 1)
+  }
+  if (ch === "\x60") {
+    state.modes.push({ kind: "template" })
+    state.canStartKey = false
+    state.escaped = false
+    return index + 1
+  }
+  if (ch === "/" && text[index + 1] === "/") {
+    state.lineComment = true
+    state.canStartKey = false
+    return index + 2
+  }
+  if (ch === "/" && text[index + 1] === "*") {
+    state.blockComment = true
+    state.canStartKey = false
+    return index + 2
+  }
+  if (ch === "#" && text[index - 1] !== "." && !isPrivateBrandCheckStart(text, index)) {
+    state.lineComment = true
+    state.canStartKey = false
+    return index + 1
+  }
+  state.canStartKey = isSourceKeyDelimiter(ch)
+  return index + 1
+}
+
+function skipSourceSpace(text: string, start: number): number {
+  let index = start
+  while (index < text.length && /\s/.test(text[index])) index++
+  return index
+}
+
+function sourceLineEnd(text: string, start: number): number {
+  let index = start
+  while (index < text.length && text[index] !== "\r" && text[index] !== "\n") index++
+  return index
+}
+
+function skipSourceLineComment(text: string, start: number, markerLength: number): number {
+  const end = sourceLineEnd(text, start + markerLength)
+  return end === text.length ? text.length : end + 1
+}
+
+function skipSourceComment(text: string, index: number): number | undefined {
+  if (text[index] === "/" && text[index + 1] === "*") {
+    const end = text.indexOf("*/", index + 2)
+    return end < 0 ? text.length : end + 2
+  }
+  if (text[index] === "/" && text[index + 1] === "/") return skipSourceLineComment(text, index, 2)
+  if (text[index] === "#") return skipSourceLineComment(text, index, 1)
+  return undefined
+}
+
+function skipSourceComments(text: string, start: number): number {
+  let index = start
+  while (index < text.length) {
+    index = skipSourceSpace(text, index)
+    const afterComment = skipSourceComment(text, index)
+    if (afterComment === undefined) return index
+    index = afterComment
+  }
+  return index
+}
+
+function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
+  const ch = text[start]
+  if (ch === "'" || ch === '"') return readQuotedSourceKey(text, start)
+  if (ch === "[") {
+    let index = skipSourceComments(text, start + 1)
+    const key = text[index] === "\x60"
+      ? readStaticTemplateSourceKey(text, index)
+      : readQuotedSourceKey(text, index)
+    if (!key) return undefined
+    if (key.verifiable === false) return key
+    index = skipSourceComments(text, key.end)
+    return text[index] === "]" ? { name: key.name, end: index + 1 } : undefined
+  }
+  const prefixLength = sourceStringPrefixLength(text, start)
+  if (prefixLength) {
+    const key = readQuotedSourceKey(text, start + prefixLength)
+    return key ? { ...key, end: key.end } : undefined
+  }
+  let end = start
+  let name = ""
+  while (end - start < 128) {
+    if (text[end] === "\\") {
+      if (text[end + 1] !== "u") return unverifiableSourceKey(start)
+      let escapeEnd: number
+      let hex: string
+      if (text[end + 2] === "{") {
+        const close = text.indexOf("}", end + 3)
+        if (close < 0) return unverifiableSourceKey(start)
+        hex = text.slice(end + 3, close)
+        escapeEnd = close + 1
+      } else {
+        hex = text.slice(end + 2, end + 6)
+        escapeEnd = end + 6
+      }
+      if (!/^(?:[0-9a-fA-F]{4}|[0-9a-fA-F]{1,6})$/.test(hex)) return unverifiableSourceKey(start)
+      const value = Number.parseInt(hex, 16)
+      if (value > 0x10ffff) return unverifiableSourceKey(start)
+      const decoded = String.fromCodePoint(value)
+      if (!isSourceKeyCharacter(decoded)) return unverifiableSourceKey(start)
+      name += decoded
+      end = escapeEnd
+      continue
+    }
+    if (!isSourceKeyCharacter(text[end])) break
+    name += text[end]
+    end++
+  }
+  if (end - start >= 128) return unverifiableSourceKey(start)
+  return end > start ? { name, end } : undefined
+}
+
+function sourceObjectHasSensitiveKey(
+  text: string, start: number, ctx: InspectContext, end = sourceObjectEnd(text, start, ctx),
+): boolean {
+  if (end === undefined) return true
+  const candidate = text.slice(start, end)
+  accountWork(ctx, candidate.length)
+  const state: SourceKeyContext = {
+    canStartKey: true, modes: [], triple: false, escaped: false, lineComment: false, blockComment: false,
+  }
+  let cursor = 0
+  let steps = 0
+  while (cursor < candidate.length) {
+    const index = cursor
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
+    const ch = candidate[index]
+    if (state.canStartKey && (
+      ch === "'" || ch === '"' || ch === "[" || isSourceKeyCharacter(ch) ||
+      (ch === "\\" && candidate[index + 1] === "u")
+    )) {
+      let key = sourceKeyAt(candidate, index)
+      if (key) {
+        if (key.verifiable === false) return true
+        if (key.literal) {
+          let next = skipSourceComments(candidate, key.end)
+          let adjacentSteps = 0
+          while (next < candidate.length) {
+            if ((adjacentSteps++ & 63) === 0) checkDeadline(ctx)
+            const prefixLength = sourceStringPrefixLength(candidate, next)
+            const quoteIndex = next + prefixLength
+            if (candidate[quoteIndex] !== "'" && candidate[quoteIndex] !== '"') break
+            const adjacent = readQuotedSourceKey(candidate, quoteIndex)
+            if (!adjacent || adjacent.verifiable === false) return true
+            if (key.name.length + adjacent.name.length >= 128) return true
+            key = { name: key.name + adjacent.name, end: adjacent.end, literal: true }
+            next = skipSourceComments(candidate, key.end)
+          }
+        }
+        const colon = skipSourceComments(candidate, key.end)
+        if (candidate[colon] === ":" && isSensitiveName(key.name, ctx)) return true
+      }
+    }
+    cursor = advanceSourceKeyContext(candidate, index, state)
+  }
+  return false
+}
+
+/** Recognize a narrow set of unambiguous source-code object contexts. */
+function sourceObjectCandidate(
+  text: string, start: number, sourceFile: boolean, sourceFence: boolean, ctx: InspectContext,
+  boundary?: number,
+): number | false | undefined {
+  if (text[start] !== "{") return undefined
+  const next = skipSpace(text, start + 1)
+  if (text[next] === '"' || text[next] === "}") return undefined
+  const candidate = text.slice(start, start + 1024)
+  const before = text.slice(Math.max(0, start - 256), start)
+  const variableAssignment = /\b(?:const|let|var)\s+[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
+  const pythonAssignment = /(?:^|[\r\n;])\s*[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
+  const returnedObject = sourceFile && /\breturn\s*$/.test(before)
+  const sourceContext = sourceFence || returnedObject ||
+    (variableAssignment &&
+      /^\{\s*[$A-Z_a-z][\w$]*\s*:/.test(candidate) &&
+      /^\{[^{}]*\}\s*(?:satisfies|as)\s+[$A-Z_a-z][\w$]*(?:\s*;)?/.test(candidate)) ||
+    (pythonAssignment && /^\{\s*'[^'\r\n]+'\s*:\s*(?:True|False|None)\b/.test(candidate))
+  if (!sourceContext) return undefined
+  // Source-shaped objects remain text only when their fields are benign.
+  // Otherwise let the ordinary structured candidate path fail closed.
+  const end = sourceObjectEnd(text, start, ctx, boundary)
+  if (end === undefined) {
+    if (boundary === undefined || !sourceFence ||
+        sourceObjectHasSensitiveKey(text, start, ctx, boundary)) return false
+    return boundary
+  }
+  if (sourceObjectHasSensitiveKey(text, start, ctx, end)) return false
+  return end
+}
+
+function outermostFragments(fragments: Fragment[], ctx: InspectContext): Fragment[] {
+  const selected: Fragment[] = []
+  let maximumEnd = -1
+  let index = 0
+  let steps = 0
+  while (index < fragments.length) {
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
+    const start = fragments[index].start
+    let groupEnd = index + 1
+    while (groupEnd < fragments.length && fragments[groupEnd].start === start) {
+      if ((steps++ & 4095) === 0) checkDeadline(ctx)
+      groupEnd++
+    }
+    for (let current = index; current < groupEnd; current++) {
+      if ((steps++ & 4095) === 0) checkDeadline(ctx)
+      const fragment = fragments[current]
+      if (maximumEnd < fragment.end) selected.push(fragment)
+    }
+    for (let current = index; current < groupEnd; current++) {
+      if ((steps++ & 4095) === 0) checkDeadline(ctx)
+      maximumEnd = Math.max(maximumEnd, fragments[current].end)
+    }
+    index = groupEnd
+  }
+  return selected
+}
+
+/** Detect source-file syntax without treating every brace-bearing result as code. */
+function sourceFileText(text: string): boolean {
+  return /^(?:export\s+)?(?:async\s+)?function\s+[$A-Z_a-z][\w$]*\s*\(/m.test(text) ||
+    /^(?:async\s+)?def\s+[A-Z_a-z]\w*\s*\(/m.test(text)
 }
 
 function skipSpace(text: string, from: number): number {
@@ -76,42 +668,111 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
   })
 }
 
-/** Find explicitly marked JSON/JSONL/CSV fences, even inside log text.
- * The body is strict and delimiters are preserved; no unknown-language
- * fence exempts its contents from ordinary mixed scanning.
+/** Locate all recognized fences in one pass so independent matchers cannot
+ * pair an opener across another fence's boundary.
  */
-function fencedFragments(text: string, ctx: InspectContext): Fragment[] {
-  const opening = /^ {0,3}(\x60{3,}|~{3,})[ \t]*(jsonl|json|csv)[ \t]*\r?$/gmi
-  const closing = /^ {0,3}(\x60{3,}|~{3,})[ \t]*\r?$/gm
-  const out: Fragment[] = []
-  let match: RegExpExecArray | null
-  while ((match = opening.exec(text))) {
-    checkDeadline(ctx)
-    const start = opening.lastIndex + 1
-    const format = match[2].toLowerCase() as StructuredFormat
-    closing.lastIndex = start
-    let end: RegExpExecArray | null
-    do {
-      checkDeadline(ctx)
-      end = closing.exec(text)
-    } while (end && (end[1][0] !== match[1][0] || end[1].length < match[1].length))
-    if (!end) {
-      if (format === "json" || format === "jsonl") {
-        throw new InspectionBlocked(format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
-          format,
-          stage: "fence",
-          failure: "unclosed_fence",
-          offset: Math.min(match.index, text.length),
-        })
-      }
-      throw new InspectionBlocked("invalid_table_quoting")
-    }
-    accountWork(ctx, 64)
-    // End before the fence, retaining the body newline as part of the value.
-    out.push({ start, end: end.index, format })
-    opening.lastIndex = closing.lastIndex
+function fenceKind(info: string): Pick<OpenFence, "source" | "format"> | undefined {
+  const language = info.trim().toLowerCase()
+  if (SOURCE_LANGUAGES.has(language)) return { source: true }
+  if (STRUCTURED_FORMATS.has(language as StructuredFormat)) {
+    return { source: false, format: language as StructuredFormat }
   }
-  return out
+  return undefined
+}
+
+function matchingFence(stack: OpenFence[], delimiter: string): number {
+  const isBacktick = delimiter.startsWith("\x60")
+  // A closer belongs to the outermost compatible fence. In particular, a
+  // parent closer must not be consumed by a shorter same-character opener
+  // that CommonMark treats as literal content inside the parent.
+  for (let index = 0; index < stack.length; index++) {
+    const open = stack[index]
+    if (open.delimiter.startsWith("\x60") === isBacktick && delimiter.length >= open.delimiter.length) {
+      return index
+    }
+  }
+  return -1
+}
+
+function recordClosedFence(
+  open: OpenFence, end: number, fragments: Fragment[], sourceFences: SourceFence[], ctx: InspectContext,
+): void {
+  if (open.source) {
+    sourceFences.push({ start: open.start, end })
+  } else if (open.format) {
+    accountWork(ctx, 64)
+    fragments.push({ start: open.start, end, format: open.format })
+  }
+}
+
+function closeFenceStack(
+  stack: OpenFence[], delimiter: string, end: number,
+  fragments: Fragment[], sourceFences: SourceFence[], ctx: InspectContext,
+): void {
+  const closing = matchingFence(stack, delimiter)
+  if (closing < 0) return
+
+  // A parent closer also ends nested source text. An incomplete structured
+  // opener inside source code is text, not a fence that can consume later
+  // content outside that source fence.
+  for (let index = stack.length - 1; index > closing; index--) {
+    if (stack[index].source) recordClosedFence(stack[index], end, fragments, sourceFences, ctx)
+  }
+  recordClosedFence(stack[closing], end, fragments, sourceFences, ctx)
+  stack.length = closing
+}
+
+function rejectUnclosedFences(stack: OpenFence[], textLength: number): void {
+  for (const open of stack) {
+    if (open.source) {
+      throw new InspectionBlocked("nested_json_parse_failed", {
+        format: "json",
+        stage: "fence",
+        failure: "unclosed_fence",
+        offset: Math.min(open.offset, textLength),
+      })
+    }
+    if (open.format === "json" || open.format === "jsonl") {
+      throw new InspectionBlocked(open.format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
+        format: open.format,
+        stage: "fence",
+        failure: "unclosed_fence",
+        offset: Math.min(open.offset, textLength),
+      })
+    }
+    if (open.format === "csv") throw new InspectionBlocked("invalid_table_quoting")
+  }
+}
+
+function scanFences(text: string, ctx: InspectContext): FenceScan {
+  const token = /^ {0,3}(\x60{3,}|~{3,})/gm
+  const stack: OpenFence[] = []
+  const fragments: Fragment[] = []
+  const sourceFences: SourceFence[] = []
+  let match: RegExpExecArray | null
+
+  while ((match = token.exec(text))) {
+    checkDeadline(ctx)
+    const delimiter = match[1]
+    const lineEnd = text.indexOf("\n", token.lastIndex)
+    const infoEnd = lineEnd < 0 ? text.length : lineEnd
+    const info = text.slice(token.lastIndex, infoEnd).replace(/\r$/, "").trim()
+    const nextLine = lineEnd < 0 ? text.length : lineEnd + 1
+    if (info) {
+      const kind = fenceKind(info)
+      if (kind) stack.push({
+        start: nextLine, offset: match.index, delimiter, ...kind,
+      })
+      continue
+    }
+    closeFenceStack(stack, delimiter, match.index, fragments, sourceFences, ctx)
+  }
+
+  rejectUnclosedFences(stack, text.length)
+
+  fragments.sort((a, b) => a.start - b.start)
+  sourceFences.sort((a, b) => a.start - b.start)
+  return { fragments, sourceFences }
 }
 
 /** A formerly rejected bracketed payload may contain loose field/column
@@ -183,10 +844,14 @@ export function inspectMixedText(
   if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
   const bracketed = isBracketedText(text)
   accountWork(ctx, text.length)
-  const fences = fencedFragments(text, ctx)
+  const scanned = scanFences(text, ctx)
+  const fences = outermostFragments(scanned.fragments, ctx)
+  const sourceFences = ctx.databaseSource ? [] : scanned.sourceFences
+  const sourceFile = !ctx.databaseSource && sourceFileText(text)
   const parts: string[] = []
   let cursor = 0
   let fenceIndex = 0
+  let sourceFenceIndex = 0
   const appendPlain = (end: number) => {
     const plain = text.slice(cursor, end)
     if (bracketed) rejectLooseFields(plain, ctx)
@@ -208,13 +873,36 @@ export function inspectMixedText(
   for (let index = 0; index < text.length;) {
     if ((index & 4095) === 0) checkDeadline(ctx)
     const fence = fences[fenceIndex]
+    while (sourceFenceIndex < sourceFences.length && index >= sourceFences[sourceFenceIndex].end) {
+      sourceFenceIndex++
+    }
+    const sourceFence = sourceFences[sourceFenceIndex]
     if (fence && index === fence.start) {
       appendFragment(fence.start, fence.end, fence.format)
       index = fence.end
       fenceIndex++
       continue
     }
-    if ((text[index] === "{" || text[index] === "[") && jsonCandidate(text, index)) {
+    const insideSourceFence = sourceFence && index >= sourceFence.start && index < sourceFence.end
+    let sourceObjectBoundary: number | undefined
+    if (text[index] === "{") {
+      if (fence && fence.start > index) sourceObjectBoundary = fence.start
+      if (sourceFence && sourceFence.start > index) {
+        sourceObjectBoundary = Math.min(sourceObjectBoundary ?? sourceFence.start, sourceFence.start)
+      }
+      if (insideSourceFence) {
+        sourceObjectBoundary = Math.min(sourceObjectBoundary ?? sourceFence.end, sourceFence.end)
+      }
+    }
+    const sourceObjectEndIndex = ctx.databaseSource
+      ? undefined
+      : sourceObjectCandidate(
+        text, index, sourceFile, Boolean(insideSourceFence), ctx, sourceObjectBoundary,
+      )
+    if (typeof sourceObjectEndIndex === "number") {
+      index = fence && sourceObjectEndIndex > fence.start ? fence.start : sourceObjectEndIndex
+    } else if ((text[index] === "{" || text[index] === "[") &&
+        (sourceObjectEndIndex === false || jsonCandidate(text, index))) {
       const end = jsonEnd(text, index, ctx, depth)
       if (fence && end > fence.start) {
         throw new InspectionBlocked("nested_json_parse_failed", {
