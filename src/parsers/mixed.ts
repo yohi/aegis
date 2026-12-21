@@ -202,7 +202,7 @@ function rejectUnclosedFences(stack: OpenFence[], textLength: number): void {
 }
 
 function scanFences(text: string, ctx: InspectContext): FenceScan {
-  const token = /^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)\r?$/gm
+  const token = /^ {0,3}(\x60{3,}|~{3,})/gm
   const stack: OpenFence[] = []
   const fragments: Fragment[] = []
   const sourceFences: SourceFence[] = []
@@ -211,11 +211,14 @@ function scanFences(text: string, ctx: InspectContext): FenceScan {
   while ((match = token.exec(text))) {
     checkDeadline(ctx)
     const delimiter = match[1]
-    const info = match[2].trim()
+    const lineEnd = text.indexOf("\n", token.lastIndex)
+    const infoEnd = lineEnd < 0 ? text.length : lineEnd
+    const info = text.slice(token.lastIndex, infoEnd).replace(/\r$/, "").trim()
+    const nextLine = lineEnd < 0 ? text.length : lineEnd + 1
     if (info) {
       const kind = fenceKind(info)
       if (kind) stack.push({
-        start: token.lastIndex + 1, offset: match.index, delimiter, ...kind,
+        start: nextLine, offset: match.index, delimiter, ...kind,
       })
       continue
     }
