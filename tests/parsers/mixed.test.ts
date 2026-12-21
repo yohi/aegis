@@ -73,6 +73,11 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.value).toBe(source)
   })
 
+  test("adjacent Python string keys are joined before sensitivity checks", () => {
+    const source = "row = {'status': True, 'pass' 'word': '" + OPAQUE + "'}"
+    expectOpaqueNotAllowed(source)
+  })
+
   const sensitiveSourceCases = [
     "```ts\n{'password': '" + OPAQUE + "'}\n```",
     "config = {'ok': True, 'password': '" + OPAQUE + "'}",
@@ -120,6 +125,28 @@ describe("Issue #16: distinguish prose from structured data", () => {
 
     expect(result.decision).not.toBe("ALLOW")
     expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("source keys at the static-key limit are rejected as unverifiable", () => {
+    for (const key of [
+      "'" + "a".repeat(128) + "password'",
+      "`" + "a".repeat(128) + "password`",
+      "a".repeat(128) + "password",
+    ]) {
+      const source = key.startsWith("`")
+        ? "const config = { status: 'ready', [" + key + "]: '" + OPAQUE + "' } satisfies Config;"
+        : key.startsWith("'")
+          ? "row = {'status': True, " + key + ": '" + OPAQUE + "'}"
+          : "const config = { status: 'ready', " + key + ": '" + OPAQUE + "' } satisfies Config;"
+      expectOpaqueNotAllowed(source)
+    }
+  })
+
+  test("short benign source keys remain allowed", () => {
+    const source = "const config = { status: 'ready' } satisfies Config;"
+    const result = inspectPayload(source)
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
   })
 
   test("TypeScript object literals with trailing TypeScript syntax are inspected as source", () => {
@@ -251,6 +278,25 @@ describe("Issue #16: distinguish prose from structured data", () => {
     ]) {
       const source = "const config = { " + key + ': "' + OPAQUE + '" } satisfies Config;'
       expectOpaqueNotAllowed(source)
+    }
+  })
+
+  test("Python octal escapes decode and unsupported named escapes fail closed", () => {
+    for (const key of [
+      "'\\160assword'",
+      "'se\\143ret'",
+      "'pa\\N{LATIN SMALL LETTER S}word'",
+      "'p\\qassword'",
+    ]) {
+      expectOpaqueNotAllowed("row = {'status': True, " + key + ": '" + OPAQUE + "'}")
+    }
+  })
+
+  test("Unicode escapes in identifier keys are decoded before sensitivity checks", () => {
+    for (const key of ["pass\\u0077ord", "pass\\u{77}ord", "\\u0070assword"]) {
+      expectOpaqueNotAllowed(
+        "const config = { status: 'ready', " + key + ": '" + OPAQUE + "' } satisfies Config;",
+      )
     }
   })
 
@@ -496,6 +542,16 @@ describe("Issue #16: distinguish prose from structured data", () => {
 
     const value = expectOpaqueRedacted(text)
     expect(value).toContain("1," + REDACTED)
+  })
+
+  test("many independent structured fragments remain independently inspected", () => {
+    const source = Array.from({ length: 300 }, (_, index) =>
+      "```json\n{\"id\":" + index + ",\"password\":\"" + OPAQUE + "\"}\n```",
+    ).join("\n")
+    const result = inspectPayload(source)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(String(result.value).split(REDACTED).length - 1).toBe(300)
   })
 
   test("inline JSON after a nested source example is not rejected by a stale fence", () => {

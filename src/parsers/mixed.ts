@@ -178,6 +178,12 @@ function sourceObjectEnd(
 interface ParsedSourceKey {
   name: string
   end: number
+  verifiable?: boolean
+  literal?: boolean
+}
+
+function unverifiableSourceKey(start: number): ParsedSourceKey {
+  return { name: "", end: start, verifiable: false }
 }
 
 interface SourceKeyContext {
@@ -211,37 +217,74 @@ function readQuotedSourceKey(text: string, start: number): ParsedSourceKey | und
     end++
   }
   const closingLength = triple ? 3 : 1
-  if (end === contentStart || end - start > 129) return undefined
+  if (end - contentStart >= 128 || end - start > 129) return unverifiableSourceKey(start)
   if (triple
     ? !(text[end] === quote && text[end + 1] === quote && text[end + 2] === quote)
-    : text[end] !== quote) return undefined
-  return { name: decodeSourceKey(text.slice(contentStart, end)), end: end + closingLength }
+    : text[end] !== quote) return unverifiableSourceKey(start)
+  const name = decodeSourceKey(text.slice(contentStart, end))
+  return name === undefined
+    ? unverifiableSourceKey(start)
+    : { name, end: end + closingLength, literal: true }
 }
 
-function decodeSourceKey(raw: string): string {
-  return raw.replace(
-    /\\(?:([\\'"`])|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]+)\}|([nrtbfv0])|([^xuU\r\n])|(\r\n|\r|\n))/g,
-    (_match, escaped: string | undefined, hex: string | undefined, unicode: string | undefined,
-    upperUnicode: string | undefined, codePoint: string | undefined, control: string | undefined,
-    identity: string | undefined) => {
-      if (escaped !== undefined) return escaped
-      if (hex !== undefined) return String.fromCodePoint(Number.parseInt(hex, 16))
-      if (unicode !== undefined) return String.fromCodePoint(Number.parseInt(unicode, 16))
-      if (upperUnicode !== undefined) {
-        const value = Number.parseInt(upperUnicode, 16)
-        return value <= 0x10ffff ? String.fromCodePoint(value) : _match
-      }
-      if (codePoint !== undefined) {
-        const value = Number.parseInt(codePoint, 16)
-        return value <= 0x10ffff ? String.fromCodePoint(value) : _match
-      }
-      if (control !== undefined) {
-        return ({ n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0" })[control] ?? control
-      }
-      if (identity !== undefined) return identity
-      return ""
-    },
-  )
+function decodeSourceKey(raw: string): string | undefined {
+  let decoded = ""
+  for (let index = 0; index < raw.length; index++) {
+    if (raw[index] !== "\\") {
+      decoded += raw[index]
+      continue
+    }
+    const escaped = raw[++index]
+    if (escaped === undefined) return undefined
+    if (escaped === "\r" || escaped === "\n") {
+      if (escaped === "\r" && raw[index + 1] === "\n") index++
+      continue
+    }
+    if (escaped === "\\" || escaped === "'" || escaped === '"' || escaped === "\x60") {
+      decoded += escaped
+      continue
+    }
+    if (/[0-7]/.test(escaped)) {
+      let octal = escaped
+      while (octal.length < 3 && /[0-7]/.test(raw[index + 1] ?? "")) octal += raw[++index]
+      decoded += String.fromCodePoint(Number.parseInt(octal, 8))
+      continue
+    }
+    if (escaped === "N") return undefined
+    const fixedLength = escaped === "x" ? 2 : escaped === "u" ? 4 : escaped === "U" ? 8 : 0
+    if (escaped === "u" && raw[index + 1] === "{") {
+      const close = raw.indexOf("}", index + 2)
+      const hex = close < 0 ? "" : raw.slice(index + 2, close)
+      const value = Number.parseInt(hex, 16)
+      if (!hex || !/^[0-9a-fA-F]+$/.test(hex) || value > 0x10ffff) return undefined
+      decoded += String.fromCodePoint(value)
+      index = close
+      continue
+    }
+    if (fixedLength) {
+      const hex = raw.slice(index + 1, index + 1 + fixedLength)
+      if (hex.length !== fixedLength || !/^[0-9a-fA-F]+$/.test(hex)) return undefined
+      const value = Number.parseInt(hex, 16)
+      if (value > 0x10ffff) return undefined
+      decoded += String.fromCodePoint(value)
+      index += fixedLength
+      continue
+    }
+    const controls: Record<string, string> = {
+      n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0",
+    }
+    if (controls[escaped] !== undefined) {
+      decoded += controls[escaped]
+      continue
+    }
+    // JavaScript identity escapes are supported only for the existing underscore case.
+    if (escaped === "_") {
+      decoded += escaped
+      continue
+    }
+    return undefined
+  }
+  return decoded
 }
 
 function sourceStringPrefixLength(text: string, start: number): number {
@@ -262,12 +305,13 @@ function readStaticTemplateSourceKey(text: string, start: number): ParsedSourceK
       escaped = true
     } else if (ch === "$" && text[index + 1] === "{") return undefined
     else if (ch === "\x60") {
-      const raw = text.slice(start + 1, index)
-      return { name: decodeSourceKey(raw), end: index + 1 }
+      if (index - (start + 1) >= 128) return unverifiableSourceKey(start)
+      const name = decodeSourceKey(text.slice(start + 1, index))
+      return name === undefined ? unverifiableSourceKey(start) : { name, end: index + 1, literal: true }
     } else if (ch === "\r" || ch === "\n") return undefined
     index++
   }
-  return undefined
+  return unverifiableSourceKey(start)
 }
 
 function isSourceKeyCharacter(ch: string | undefined): boolean {
@@ -428,17 +472,46 @@ function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
       ? readStaticTemplateSourceKey(text, index)
       : readQuotedSourceKey(text, index)
     if (!key) return undefined
+    if (key.verifiable === false) return key
     index = skipSourceComments(text, key.end)
     return text[index] === "]" ? { name: key.name, end: index + 1 } : undefined
   }
   const prefixLength = sourceStringPrefixLength(text, start)
   if (prefixLength) {
     const key = readQuotedSourceKey(text, start + prefixLength)
-    return key ? { name: key.name, end: key.end } : undefined
+    return key ? { ...key, end: key.end } : undefined
   }
   let end = start
-  while (isSourceKeyCharacter(text[end]) && end - start < 128) end++
-  return end > start ? { name: text.slice(start, end), end } : undefined
+  let name = ""
+  while (end - start < 128) {
+    if (text[end] === "\\") {
+      if (text[end + 1] !== "u") return unverifiableSourceKey(start)
+      let escapeEnd: number
+      let hex: string
+      if (text[end + 2] === "{") {
+        const close = text.indexOf("}", end + 3)
+        if (close < 0) return unverifiableSourceKey(start)
+        hex = text.slice(end + 3, close)
+        escapeEnd = close + 1
+      } else {
+        hex = text.slice(end + 2, end + 6)
+        escapeEnd = end + 6
+      }
+      if (!/^(?:[0-9a-fA-F]{4}|[0-9a-fA-F]{1,6})$/.test(hex)) return unverifiableSourceKey(start)
+      const value = Number.parseInt(hex, 16)
+      if (value > 0x10ffff) return unverifiableSourceKey(start)
+      const decoded = String.fromCodePoint(value)
+      if (!isSourceKeyCharacter(decoded)) return unverifiableSourceKey(start)
+      name += decoded
+      end = escapeEnd
+      continue
+    }
+    if (!isSourceKeyCharacter(text[end])) break
+    name += text[end]
+    end++
+  }
+  if (end - start >= 128) return unverifiableSourceKey(start)
+  return end > start ? { name, end } : undefined
 }
 
 function sourceObjectHasSensitiveKey(
@@ -456,9 +529,28 @@ function sourceObjectHasSensitiveKey(
     const index = cursor
     if ((steps++ & 4095) === 0) checkDeadline(ctx)
     const ch = candidate[index]
-    if (state.canStartKey && (ch === "'" || ch === '"' || ch === "[" || isSourceKeyCharacter(ch))) {
-      const key = sourceKeyAt(candidate, index)
+    if (state.canStartKey && (
+      ch === "'" || ch === '"' || ch === "[" || isSourceKeyCharacter(ch) ||
+      (ch === "\\" && candidate[index + 1] === "u")
+    )) {
+      let key = sourceKeyAt(candidate, index)
       if (key) {
+        if (key.verifiable === false) return true
+        if (key.literal) {
+          let next = skipSourceComments(candidate, key.end)
+          let adjacentSteps = 0
+          while (next < candidate.length) {
+            if ((adjacentSteps++ & 63) === 0) checkDeadline(ctx)
+            const prefixLength = sourceStringPrefixLength(candidate, next)
+            const quoteIndex = next + prefixLength
+            if (candidate[quoteIndex] !== "'" && candidate[quoteIndex] !== '"') break
+            const adjacent = readQuotedSourceKey(candidate, quoteIndex)
+            if (!adjacent || adjacent.verifiable === false) return true
+            if (key.name.length + adjacent.name.length >= 128) return true
+            key = { name: key.name + adjacent.name, end: adjacent.end, literal: true }
+            next = skipSourceComments(candidate, key.end)
+          }
+        }
         const colon = skipSourceComments(candidate, key.end)
         if (candidate[colon] === ":" && isSensitiveName(key.name, ctx)) return true
       }
@@ -497,6 +589,33 @@ function sourceObjectCandidate(
   }
   if (sourceObjectHasSensitiveKey(text, start, ctx, end)) return false
   return end
+}
+
+function outermostFragments(fragments: Fragment[], ctx: InspectContext): Fragment[] {
+  const selected: Fragment[] = []
+  let maximumEnd = -1
+  let index = 0
+  let steps = 0
+  while (index < fragments.length) {
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
+    const start = fragments[index].start
+    let groupEnd = index + 1
+    while (groupEnd < fragments.length && fragments[groupEnd].start === start) {
+      if ((steps++ & 4095) === 0) checkDeadline(ctx)
+      groupEnd++
+    }
+    for (let current = index; current < groupEnd; current++) {
+      if ((steps++ & 4095) === 0) checkDeadline(ctx)
+      const fragment = fragments[current]
+      if (maximumEnd < fragment.end) selected.push(fragment)
+    }
+    for (let current = index; current < groupEnd; current++) {
+      if ((steps++ & 4095) === 0) checkDeadline(ctx)
+      maximumEnd = Math.max(maximumEnd, fragments[current].end)
+    }
+    index = groupEnd
+  }
+  return selected
 }
 
 /** Detect source-file syntax without treating every brace-bearing result as code. */
@@ -726,8 +845,7 @@ export function inspectMixedText(
   const bracketed = isBracketedText(text)
   accountWork(ctx, text.length)
   const scanned = scanFences(text, ctx)
-  const fences = scanned.fragments.filter((fragment) =>
-    !scanned.fragments.some((outer) => outer.start < fragment.start && outer.end >= fragment.end))
+  const fences = outermostFragments(scanned.fragments, ctx)
   const sourceFences = ctx.databaseSource ? [] : scanned.sourceFences
   const sourceFile = !ctx.databaseSource && sourceFileText(text)
   const parts: string[] = []
