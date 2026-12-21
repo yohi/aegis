@@ -80,6 +80,39 @@ describe("Issue #16: distinguish prose from structured data", () => {
   }
 
   for (const [label, source] of [
+    ["Python comment", "```py\n{ 'ok': True, # don't\n 'x': '}', 'password': '" + OPAQUE + "' }\n```"],
+    ["Python triple-quoted string", "```py\n{ 'doc': \"\"\" \" } \"\"\", 'password': '" + OPAQUE + "' }\n```"],
+    ["nested template literal", "```ts\n{ a: `${`}`}`, password: \"" + OPAQUE + "\" }\n```"],
+  ]) {
+    test("source-object boundary scanning retains later sensitive fields: " + label, () => {
+      const result = inspectPayload(source)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
+  for (const [label, source] of [
+    ["newline before colon", "```ts\n{ password\n: '" + OPAQUE + "' }\n```"],
+    ["block comment before colon", "```ts\n{ password/*c*/: '" + OPAQUE + "' }\n```"],
+    ["block comment before quoted key", "```ts\n{/**/\"password\": '" + OPAQUE + "'}\n```"],
+    ["computed property", "```ts\n{[\"password\"]: '" + OPAQUE + "'}\n```"],
+  ]) {
+    test("source-object key scanning recognizes valid key syntax: " + label, () => {
+      const result = inspectPayload(source)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
+  test("arbitrary brace-heavy text does not consume repeated candidate work", () => {
+    const source = "[INFO] " + "{ a / ".repeat(100)
+    const result = inspectPayload(source, "text", { maxWorkBytes: 5_000 })
+
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
+  for (const [label, source] of [
     ["source fence", '```ts\n{password: "' + OPAQUE + '"}\n```'],
     ["TypeScript assignment", 'const config = {password: "' + OPAQUE + '"} as Config'],
     ["returned source object", 'export function state() {\n  return {password: "' + OPAQUE + '"}\n}'],

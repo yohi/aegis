@@ -56,21 +56,68 @@ function jsonCandidate(text: string, start: number): boolean {
 function sourceObjectEnd(text: string, start: number, ctx: InspectContext): number {
   let depth = 0
   let quote: string | undefined
+  let triple = false
   let escaped = false
+  const modes: Array<{ kind: "template" } | { kind: "expression"; depth: number }> = []
+  let lineComment = false
+  let blockComment = false
   for (let index = start; index < text.length; index++) {
     if ((index & 4095) === 0) checkDeadline(ctx)
     const ch = text[index]
+    const mode = modes[modes.length - 1]
+    if (mode?.kind === "template") {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === "\x60") modes.pop()
+      else if (ch === "$" && text[index + 1] === "{") {
+        modes.push({ kind: "expression", depth: 0 })
+        index++
+      }
+      continue
+    }
+    if (lineComment) {
+      if (ch === "\n" || ch === "\r") lineComment = false
+      continue
+    }
+    if (blockComment) {
+      if (ch === "*" && text[index + 1] === "/") {
+        blockComment = false
+        index++
+      }
+      continue
+    }
     if (quote) {
       if (escaped) escaped = false
       else if (ch === "\\") escaped = true
-      else if (ch === quote) quote = undefined
+      else if (triple
+        ? ch === quote && text[index + 1] === quote && text[index + 2] === quote
+        : ch === quote) {
+        index += triple ? 2 : 0
+        quote = undefined
+        triple = false
+      }
       continue
     }
-    if (ch === "'" || ch === '"' || ch === "\x60") quote = ch
-    // Regex literals/comments do not have a simple delimiter here; scan the
-    // remainder rather than risk ending the object before a sensitive field.
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      triple = text[index + 1] === ch && text[index + 2] === ch
+      if (triple) index += 2
+    } else if (ch === "\x60") modes.push({ kind: "template" })
+    else if (ch === "/" && text[index + 1] === "/") {
+      lineComment = true
+      index++
+    } else if (ch === "/" && text[index + 1] === "*") {
+      blockComment = true
+      index++
+    } else if (ch === "#") lineComment = true
     else if (ch === "/") return text.length
-    else if (ch === "{") depth++
+    else if (mode?.kind === "expression") {
+      if (ch === "{") mode.depth++
+      else if (ch === "}") {
+        if (mode.depth === 0) modes.pop()
+        else mode.depth--
+      }
+    } else if (ch === "{") depth++
     else if (ch === "}" && --depth === 0) return index + 1
   }
   return text.length
@@ -79,10 +126,14 @@ function sourceObjectEnd(text: string, start: number, ctx: InspectContext): numb
 function sourceObjectHasSensitiveKey(text: string, start: number, ctx: InspectContext): boolean {
   const candidate = text.slice(start, sourceObjectEnd(text, start, ctx))
   accountWork(ctx, candidate.length)
-  const key = /(?:^|[\s{;,])(?:'([^'\r\n]{1,128})'|"([^"\r\n]{1,128})"|([\w$.-]{1,128}))[ \t]*:/g
-  for (const match of candidate.matchAll(key)) {
+  const uncommented = candidate.replace(
+    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\/|#[^\r\n]*/g,
+    (match, quoted: string | undefined) => quoted ?? " ".repeat(match.length),
+  )
+  const key = /(?:^|[\s{;,])(?:"([^"\r\n]{1,128})"|'([^'\r\n]{1,128})'|([\w$.-]{1,128})|\[\s*(?:"([^"\r\n]{1,128})"|'([^'\r\n]{1,128})')\s*\])(?:[ \t\r\n]|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|#[^\r\n]*)*:/g
+  for (const match of uncommented.matchAll(key)) {
     checkDeadline(ctx)
-    const name = match[1] ?? match[2] ?? match[3]
+    const name = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5]
     if (isSensitiveName(name, ctx)) return true
   }
   return false
@@ -91,31 +142,25 @@ function sourceObjectHasSensitiveKey(text: string, start: number, ctx: InspectCo
 /** Recognize a narrow set of unambiguous source-code object contexts. */
 function sourceObjectCandidate(
   text: string, start: number, sourceFile: boolean, sourceFence: boolean, ctx: InspectContext,
-): boolean {
-  if (text[start] !== "{") return false
+): number | false | undefined {
+  if (text[start] !== "{") return undefined
   const next = skipSpace(text, start + 1)
-  if (text[next] === '"' || text[next] === "}") return false
+  if (text[next] === '"' || text[next] === "}") return undefined
   const candidate = text.slice(start, start + 1024)
+  const before = text.slice(Math.max(0, start - 256), start)
+  const variableAssignment = /\b(?:const|let|var)\s+[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
+  const pythonAssignment = /(?:^|[\r\n;])\s*[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
+  const returnedObject = sourceFile && /\breturn\s*$/.test(before)
+  const sourceContext = sourceFence || returnedObject ||
+    (variableAssignment &&
+      /^\{\s*[$A-Z_a-z][\w$]*\s*:/.test(candidate) &&
+      /^\{[^{}]*\}\s*(?:satisfies|as)\s+[$A-Z_a-z][\w$]*(?:\s*;)?/.test(candidate)) ||
+    (pythonAssignment && /^\{\s*'[^'\r\n]+'\s*:\s*(?:True|False|None)\b/.test(candidate))
+  if (!sourceContext) return undefined
   // Source-shaped objects remain text only when their fields are benign.
   // Otherwise let the ordinary structured candidate path fail closed.
   if (sourceObjectHasSensitiveKey(text, start, ctx)) return false
-  // Unquoted object keys are source syntax, not valid JSON. A source fence
-  // does not exempt quoted JSON objects from structured field inspection.
-  if (sourceFence) return true
-  const before = text.slice(Math.max(0, start - 256), start)
-  const variableAssignment = /\b(?:const|let|var)\s+[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
-  if (variableAssignment &&
-      /^\{\s*[$A-Z_a-z][\w$]*\s*:/.test(candidate) &&
-      /^\{[^{}]*\}\s*(?:satisfies|as)\s+[$A-Z_a-z][\w$]*(?:\s*;)?/.test(candidate)) {
-    return true
-  }
-  const pythonAssignment = /(?:^|[\r\n;])\s*[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
-  if (pythonAssignment && /^\{\s*'[^'\r\n]+'\s*:\s*(?:True|False|None)\b/.test(candidate)) {
-    return true
-  }
-  // A file-level source hint only recognizes locally placed return objects;
-  // it must not exempt unrelated later candidates from structured inspection.
-  return sourceFile && /\breturn\s*$/.test(before)
+  return sourceObjectEnd(text, start, ctx)
 }
 
 /** Detect source-file syntax without treating every brace-bearing result as code. */
@@ -385,10 +430,12 @@ export function inspectMixedText(
       continue
     }
     const insideSourceFence = sourceFence && index >= sourceFence.start && index < sourceFence.end
-    const sourceObject = !ctx.databaseSource &&
+    const sourceObjectEndIndex = !ctx.databaseSource &&
       sourceObjectCandidate(text, index, sourceFile, Boolean(insideSourceFence), ctx)
-    if ((text[index] === "{" || text[index] === "[") &&
-        !sourceObject && jsonCandidate(text, index)) {
+    if (typeof sourceObjectEndIndex === "number") {
+      index = sourceObjectEndIndex
+    } else if ((text[index] === "{" || text[index] === "[") &&
+        (sourceObjectEndIndex === false || jsonCandidate(text, index))) {
       const end = jsonEnd(text, index, ctx, depth)
       if (fence && end > fence.start) {
         throw new InspectionBlocked("nested_json_parse_failed", {
