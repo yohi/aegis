@@ -296,16 +296,16 @@ describe("http egress guard", () => {
     expect(events[0]).toMatchObject({ decision: "ALLOW", action: "block" })
   })
 
-  test("keeps HTTP REDACT action and the sanitized body when Audit fails", async () => {
+  test("blocks HTTP when Audit fails after sanitizing a REDACT request", async () => {
     const events: any[] = []
     const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_AUDIT_CANARY"}')
     const audit = { record: () => { throw new Error("synthetic audit failure") } }
 
     await createHttpGuard(engine, audit, (guardEvent) => events.push(guardEvent))(event)
 
-    expect(event.response).toBeUndefined()
-    expect(await event.request.clone().text()).not.toContain("AEGIS_FAKE_HTTP_AUDIT_CANARY")
-    expect(events[0]).toMatchObject({ decision: "REDACT", action: "redact" })
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    expect(events[0]).toMatchObject({ decision: "REDACT", action: "block", reason: "AUDIT_WRITE_FAILED" })
   })
 
   test("keeps HTTP REDACT when the notification sink throws", async () => {
@@ -366,6 +366,40 @@ describe("http egress guard", () => {
       expect(await event.response?.clone().text()).not.toContain(secret)
       expect(JSON.stringify(audit.entries())).not.toContain(secret)
     }
+  })
+
+  test("audits fixed diagnostics for nested JSON parse failures without payload text", async () => {
+    const audit = fakeAudit()
+    const marker = "AEGIS_FAKE_HTTP_AUDIT_DIAGNOSTIC_CANARY"
+    const event = makeRequest(JSON.stringify({ content: `prefix {"a":"${marker}"` }))
+
+    await createHttpGuard(engine, audit)(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(audit.entries()[0]).toMatchObject({
+      boundary: "http",
+      failure: "NESTED_JSON_PARSE_FAILED",
+      parserFormat: "json",
+      parserStage: "candidate_balance",
+      parserFailure: "unclosed_container",
+    })
+    expect(audit.entries()[0]?.parserOffset).toBeGreaterThanOrEqual(0)
+    expect(JSON.stringify(audit.entries())).not.toContain(marker)
+  })
+
+  test("blocks an HTTP request when its required audit write fails", async () => {
+    const marker = "AEGIS_FAKE_HTTP_AUDIT_WRITE_CANARY"
+    const event = makeRequest(JSON.stringify({ prompt: marker }))
+    const audit = { record: () => { throw new Error(`private write detail ${marker}`) } }
+
+    await createHttpGuard(engine, audit)(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    const response = await event.response!.json() as { error: { code: string; message: string } }
+    expect(response.error.code).toBe("AUDIT_WRITE_FAILED")
+    expect(response.error.message).not.toContain(marker)
+    expect(response.error.message).not.toContain("private write detail")
   })
 
   test("blocks oversized body and does not send original", async () => {

@@ -25,6 +25,39 @@ describe("native plugin entrypoint", () => {
     expect(rpcRegistrations).toBe(0)
   })
 
+  test("blocks HTTP when audit was requested but its configuration is invalid", async () => {
+    const sessionHooks = new Map<string, (event: any) => void | Promise<void>>()
+    const originalError = console.error
+    console.error = () => {}
+    try {
+      await AegisPlugin.setup({
+        options: { config: { audit: { enabled: true } } },
+        tool: { hook: async () => {} },
+        session: {
+          hook: async (name: string, callback: (event: any) => void | Promise<void>) =>
+            sessionHooks.set(name, callback),
+        },
+        rpc: { register: async () => ({ events: { emit: async () => {} } }) },
+      } as any)
+      const event: any = {
+        request: new Request("http://127.0.0.1/v1/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: '{"prompt":"synthetic"}',
+        }),
+      }
+
+      await sessionHooks.get("http.request")?.(event)
+
+      expect(event.response?.status).toBe(400)
+      const response = await event.response!.json() as { error: { code: string } }
+      expect(response.error.code).toBe("AUDIT_WRITE_FAILED")
+      expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    } finally {
+      console.error = originalError
+    }
+  })
+
   test("withholds event-specific stderr and unscoped RPC publication", async () => {
     const originalError = console.error
     const toolHooks = new Map<string, (event: unknown) => void | Promise<void>>()

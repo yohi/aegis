@@ -37,41 +37,38 @@ const PARSER_STAGES = new Set(["candidate_balance", "strict_parse", "fence"])
 const PARSER_FAILURES = new Set(["unclosed_container", "mismatched_closer", "invalid_json", "duplicate_keys", "unclosed_fence"])
 
 export function createAudit(config: AuditConfig): Audit {
-  if (!config.enabled || !config.path) {
+  if (!config.enabled) {
     return { record: () => {} }
   }
+  if (!config.path?.trim()) throw new Error("Audit is enabled but audit.path is missing")
 
   const path = config.path
   let initialized = false
 
   return {
     record: (entry) => {
-      try {
-        if (!initialized) {
-          initialized = true
-          if (existsSync(path)) {
-            chmodSync(path, 0o600)
-            rotateIfNeeded(path)
-          }
+      if (!initialized) {
+        initialized = true
+        if (existsSync(path)) {
+          chmodSync(path, 0o600)
+          rotateIfNeeded(path)
         }
-        const safe: Record<string, unknown> = {}
-        const parserDiagnosticValid = validParserDiagnostic(entry)
-        for (const [key, value] of Object.entries(entry)) {
-          if ((PARSER_FIELDS as readonly string[]).includes(key)) continue
-          safe[key] = typeof value === "string" ? sanitizeString(value) : value
-        }
-        if (parserDiagnosticValid) {
-          for (const key of PARSER_FIELDS) {
-            if (key in entry) safe[key] = entry[key]
-          }
-        }
-        safe.timestamp = new Date().toISOString()
-        const line = JSON.stringify(safe)
-        appendFileSync(path, `${line}\n`)
-        chmodSync(path, 0o600)
-      } catch {
-        // Audit failures must never change the protection decision.
       }
+      const safe: Record<string, unknown> = {}
+      const parserDiagnosticValid = validParserDiagnostic(entry)
+      for (const [key, value] of Object.entries(entry)) {
+        if ((PARSER_FIELDS as readonly string[]).includes(key)) continue
+        safe[key] = typeof value === "string" ? sanitizeString(value) : value
+      }
+      if (parserDiagnosticValid) {
+        for (const key of PARSER_FIELDS) {
+          if (key in entry) safe[key] = entry[key]
+        }
+      }
+      safe.timestamp = new Date().toISOString()
+      const line = JSON.stringify(safe)
+      appendFileSync(path, `${line}\n`, { mode: 0o600 })
+      chmodSync(path, 0o600)
     },
   }
 }
@@ -94,12 +91,8 @@ function sanitizeString(value: string): string {
 }
 
 function rotateIfNeeded(path: string) {
-  try {
-    const stats = statSync(path)
-    if (stats.size > MAX_FILE_BYTES) {
-      renameSync(path, `${path}.1`)
-    }
-  } catch {
-    // ignore rotation errors
+  const stats = statSync(path)
+  if (stats.size > MAX_FILE_BYTES) {
+    renameSync(path, `${path}.1`)
   }
 }

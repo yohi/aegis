@@ -3,7 +3,7 @@ import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import type { Format } from "../parsers/format"
-import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason } from "../types"
+import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason, type ParserDiagnostic } from "../types"
 import { createGuardEvent, type GuardEventSink } from "../guard-event"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
@@ -62,6 +62,7 @@ export function createHttpGuard(
       findings = 0,
       decision?: Decision,
       requestedApplicationReason?: "REDACT_APPLY_FAILED" | "REQUEST_APPLY_FAILED" | "OUTPUT_SIZE_LIMIT",
+      parserDiagnostic?: ParserDiagnostic,
     ): void => {
       // Install the authoritative BLOCK response before diagnostics. An audit
       // or evidence failure must not permit the original body to escape.
@@ -126,6 +127,12 @@ export function createHttpGuard(
           count: findings,
           observedBytes,
           limitBytes,
+          ...(parserDiagnostic ? {
+            parserFormat: parserDiagnostic.format,
+            parserStage: parserDiagnostic.stage,
+            parserFailure: parserDiagnostic.failure,
+            parserOffset: parserDiagnostic.offset,
+          } : {}),
         })
       } catch {
         // Diagnostics cannot undo the short-circuit.
@@ -201,6 +208,8 @@ export function createHttpGuard(
           result.findings[0]?.category,
           result.findings.length,
           result.decision,
+          undefined,
+          result.parserDiagnostic,
         )
         return
       }
@@ -226,9 +235,16 @@ export function createHttpGuard(
           decision: result.decision,
           action: result.decision.toLowerCase() as "allow" | "redact",
           count: result.findings.length,
+          ...(result.parserDiagnostic ? {
+            parserFormat: result.parserDiagnostic.format,
+            parserStage: result.parserDiagnostic.stage,
+            parserFailure: result.parserDiagnostic.failure,
+            parserOffset: result.parserDiagnostic.offset,
+          } : {}),
         })
       } catch {
-        // Audit is independent of the completed request protection action.
+        block("AUDIT_WRITE_FAILED", undefined, false, undefined, 0, result.decision)
+        return
       }
       try {
         const guardEvent = createGuardEvent({

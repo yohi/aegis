@@ -36,6 +36,17 @@ describe("configuration schema", () => {
     expect(result.errors.length).toBeGreaterThan(0)
   })
 
+  test("audit requires a non-empty path only when enabled", () => {
+    expect(validateConfig({ audit: { enabled: false } }).valid).toBe(true)
+
+    const missingPath = validateConfig({ audit: { enabled: true } })
+    expect(missingPath.valid).toBe(false)
+    expect(missingPath.errors).toContain("audit.path is required when audit.enabled is true")
+
+    const emptyPath = validateConfig({ audit: { enabled: true, path: "" } })
+    expect(emptyPath.valid).toBe(false)
+  })
+
   test("loadConfig returns restricted fallback on invalid input", () => {
     const { config, restricted, errors } = loadConfig({ enabled: "yes" })
     expect(restricted).toBe(true)

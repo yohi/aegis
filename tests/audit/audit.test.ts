@@ -69,8 +69,8 @@ describe("privacy-preserving audit", () => {
     }
   })
 
-  test("write failure is swallowed", async () => {
+  test("enabled audit write failure is surfaced", async () => {
     const audit = createAudit({ enabled: true, path: "/nonexistent-dir/audit.jsonl" })
-    expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).not.toThrow()
+    expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).toThrow()
   })
 })

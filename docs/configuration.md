@@ -14,15 +14,17 @@ Configuration is loaded from OpenCode plugin options (`ctx.options.config`) or f
 | `limits.maxDepth` | integer | `64` | Maximum nesting depth, including nested encoded JSON. Hard ceiling 128. |
 | `limits.maxDurationMs` | integer | `5000` | Per-phase body-read and inspection deadline; hard ceiling 30000 ms. Inspection checks are cooperative, not preemptive. |
 | `failure.defaultDecision` | `REDACT` \| `BLOCK` | `BLOCK` | Decision used when inspection fails. `ALLOW` is rejected because inspection failures must not fail open. |
-| `audit.enabled` | boolean | `false` | Enable audit logging. |
-| `audit.path` | string | `undefined` | Audit log file path. |
+| `audit.enabled` | boolean | `false` | Enable required audit logging. When `true`, `audit.path` must be a non-empty string. |
+| `audit.path` | string | `undefined` | Audit log file path. A write failure blocks an HTTP request before it is forwarded. |
 
-When audit is enabled, Tool Result inspection failures caused by nested JSON
-include fixed parser stage/failure codes and a UTF-16 code-unit offset in the
-JSONL audit record. The input, snippets, parser exception text, and content
-hashes are not recorded. Audit is disabled by default; before an incident,
-configure both `audit.enabled: true` and a writable `audit.path` to retain these
-diagnostics. Enabling audit later cannot recover past events.
+When audit is enabled, Tool Result and HTTP inspection failures caused by
+nested JSON include fixed parser format/stage/failure codes and a UTF-16
+code-unit offset in the JSONL audit record. The input, snippets, parser
+exception text, and content hashes are not recorded. Audit is disabled by
+default; configure both `audit.enabled: true` and a writable `audit.path`
+before an incident to retain these diagnostics. Enabled audit write failures
+are surfaced and prevent an HTTP request from being forwarded. Enabling audit
+later cannot recover past events.
 
 ## Rules
 
