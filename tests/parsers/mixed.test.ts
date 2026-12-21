@@ -211,15 +211,20 @@ describe("Issue #16: distinguish prose from structured data", () => {
   })
 
   test("static template literals are recognized as computed source keys", () => {
-    const source = 'const config = { host: "localhost", [`password`]: "' + OPAQUE + '" } satisfies Config;'
-    const result = inspectPayload(source)
+    for (const key of ["`password`", "`pass\\\r\nword`"]) {
+      const source = 'const config = { host: "localhost", [' + key + ']: "' + OPAQUE + '" } satisfies Config;'
+      const result = inspectPayload(source)
 
-    expect(result.decision).not.toBe("ALLOW")
-    expect(String(result.value)).not.toContain(OPAQUE)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
   })
 
   test("escaped quoted source keys are decoded before sensitivity checks", () => {
-    for (const key of ["'api\\_key'", "'pass\\x77ord'", '"\\u0070assword"', '"tok\\u0065n"']) {
+    for (const key of [
+      "'api\\_key'", "'pass\\x77ord'", '"\\u0070assword"', '"tok\\u0065n"',
+      '["pass\\\r\nword"]', '["\\u{0000070}assword"]',
+    ]) {
       const source = "const config = { " + key + ': "' + OPAQUE + '" } satisfies Config;'
       const result = inspectPayload(source)
 
@@ -262,6 +267,29 @@ describe("Issue #16: distinguish prose from structured data", () => {
       expect(result.decision).toBe("BLOCK")
       expect(result.failureReason).toBe("nested_json_parse_failed")
     }
+  })
+
+  test("an unclosed returned object outside a source fence cannot skip JSON before a later fence", () => {
+    const source = 'export function example() { return { ok: true\n{"id":}\n```json\n{}\n```'
+
+    expect(inspectPayload(source).decision).toBe("BLOCK")
+  })
+
+  test("source-object deadline checks continue across even-length tokens", () => {
+    const source = "```ts\n{/**/" + "/**/".repeat(5_000) + "}\n```"
+    const originalNow = performance.now
+    let calls = 0
+    performance.now = () => {
+      calls++
+      return originalNow.call(performance)
+    }
+    try {
+      inspectPayload(source)
+    } finally {
+      performance.now = originalNow
+    }
+
+    expect(calls).toBeGreaterThan(15)
   })
 
   test("TypeScript source files with returned object literals are inspected as source", () => {

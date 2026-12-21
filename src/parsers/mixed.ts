@@ -164,8 +164,9 @@ function sourceObjectEnd(
   const state: SourceObjectState = {
     depth: 0, triple: false, escaped: false, modes: [], lineComment: false, blockComment: false,
   }
+  let steps = 0
   for (let index = start; index < boundary;) {
-    if ((index & 4095) === 0) checkDeadline(ctx)
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
     const next = sourceObjectStep(text, index, state)
     if (next === undefined) return undefined
     if (!state.depth && next > index && text[index] === "}") return next
@@ -198,9 +199,12 @@ function readQuotedSourceKey(text: string, start: number): ParsedSourceKey | und
   let escaped = false
   while (end < text.length && end - start <= 129) {
     const ch = text[end]
-    if (escaped) escaped = false
-    else if (ch === "\\") escaped = true
-    else if (triple
+    if (escaped) {
+      escaped = false
+      if (ch === "\r" && text[end + 1] === "\n") end++
+    } else if (ch === "\\") {
+      escaped = true
+    } else if (triple
       ? ch === quote && text[end + 1] === quote && text[end + 2] === quote
       : ch === quote) break
     else if (!triple && (ch === "\r" || ch === "\n")) return undefined
@@ -216,7 +220,7 @@ function readQuotedSourceKey(text: string, start: number): ParsedSourceKey | und
 
 function decodeSourceKey(raw: string): string {
   return raw.replace(
-    /\\(?:([\\'"`])|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]{1,6})\}|([nrtbfv0])|([^xuU\r\n])|(\r\n|\r|\n))/g,
+    /\\(?:([\\'"`])|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]+)\}|([nrtbfv0])|([^xuU\r\n])|(\r\n|\r|\n))/g,
     (_match, escaped: string | undefined, hex: string | undefined, unicode: string | undefined,
     upperUnicode: string | undefined, codePoint: string | undefined, control: string | undefined,
     identity: string | undefined) => {
@@ -251,9 +255,12 @@ function readStaticTemplateSourceKey(text: string, start: number): ParsedSourceK
   let escaped = false
   while (index < text.length && index - start <= 129) {
     const ch = text[index]
-    if (escaped) escaped = false
-    else if (ch === "\\") escaped = true
-    else if (ch === "$" && text[index + 1] === "{") return undefined
+    if (escaped) {
+      escaped = false
+      if (ch === "\r" && text[index + 1] === "\n") index++
+    } else if (ch === "\\") {
+      escaped = true
+    } else if (ch === "$" && text[index + 1] === "{") return undefined
     else if (ch === "\x60") {
       const raw = text.slice(start + 1, index)
       return { name: decodeSourceKey(raw), end: index + 1 }
@@ -444,9 +451,10 @@ function sourceObjectHasSensitiveKey(
     canStartKey: true, modes: [], triple: false, escaped: false, lineComment: false, blockComment: false,
   }
   let cursor = 0
+  let steps = 0
   while (cursor < candidate.length) {
     const index = cursor
-    if ((index & 4095) === 0) checkDeadline(ctx)
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
     const ch = candidate[index]
     if (state.canStartKey && (ch === "'" || ch === '"' || ch === "[" || isSourceKeyCharacter(ch))) {
       const key = sourceKeyAt(candidate, index)
@@ -483,7 +491,8 @@ function sourceObjectCandidate(
   // Otherwise let the ordinary structured candidate path fail closed.
   const end = sourceObjectEnd(text, start, ctx, boundary)
   if (end === undefined) {
-    if (boundary === undefined || sourceObjectHasSensitiveKey(text, start, ctx, boundary)) return false
+    if (boundary === undefined || !sourceFence ||
+        sourceObjectHasSensitiveKey(text, start, ctx, boundary)) return false
     return boundary
   }
   if (sourceObjectHasSensitiveKey(text, start, ctx, end)) return false
