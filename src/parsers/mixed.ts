@@ -81,8 +81,16 @@ function sourceCodeFences(text: string, ctx: InspectContext): SourceFence[] {
       checkDeadline(ctx)
       end = closing.exec(text)
     } while (end && (end[1][0] !== match[1][0] || end[1].length < match[1].length))
-    out.push({ start, end: end ? end.index : text.length })
-    opening.lastIndex = end ? closing.lastIndex : text.length
+    if (!end) {
+      throw new InspectionBlocked("nested_json_parse_failed", {
+        format: "json",
+        stage: "fence",
+        failure: "unclosed_fence",
+        offset: Math.min(match.index, text.length),
+      })
+    }
+    out.push({ start, end: end.index })
+    opening.lastIndex = closing.lastIndex
   }
   return out
 }
@@ -239,7 +247,7 @@ export function inspectMixedText(
   const bracketed = isBracketedText(text)
   accountWork(ctx, text.length)
   const fences = fencedFragments(text, ctx)
-  const sourceFences = sourceCodeFences(text, ctx)
+  const sourceFences = ctx.databaseSource ? [] : sourceCodeFences(text, ctx)
   const sourceFile = !ctx.databaseSource && sourceFileText(text)
   const parts: string[] = []
   let cursor = 0
@@ -271,6 +279,9 @@ export function inspectMixedText(
     }
     const sourceFence = sourceFences[sourceFenceIndex]
     if (sourceFence && index >= sourceFence.start && index < sourceFence.end) {
+      while (fenceIndex < fences.length && fences[fenceIndex].start < sourceFence.end) {
+        fenceIndex++
+      }
       index++
       continue
     }
@@ -280,7 +291,7 @@ export function inspectMixedText(
       fenceIndex++
       continue
     }
-    const sourceObject = sourceObjectCandidate(text, index, sourceFile)
+    const sourceObject = !ctx.databaseSource && sourceObjectCandidate(text, index, sourceFile)
     if ((text[index] === "{" || text[index] === "[") &&
         !sourceObject && jsonCandidate(text, index)) {
       const end = jsonEnd(text, index, ctx, depth)

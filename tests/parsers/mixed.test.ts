@@ -109,6 +109,51 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.value).not.toContain("synthetic-placeholder")
   })
 
+  test("structured fences after nested source examples are still inspected", () => {
+    const text = [
+      "````ts",
+      "```json",
+      '{"id":1}',
+      "```",
+      "````",
+      "```csv",
+      "id,password",
+      "1," + OPAQUE,
+      "```",
+    ].join("\n")
+
+    const result = inspectPayload(text)
+
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(String(result.value)).toContain("1," + REDACTED)
+  })
+
+  test("inline JSON after a nested source example is not rejected by a stale fence", () => {
+    const text = [
+      "````ts",
+      "```json",
+      '{"id":1}',
+      "```",
+      "````",
+      '[INFO] {"password":"' + OPAQUE + '"}',
+    ].join("\n")
+
+    const result = inspectPayload(text)
+
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("an unclosed source fence cannot hide a later inline JSON fragment", () => {
+    const text = 'before\n```ts\nconst example = 1;\n{"password":"' + OPAQUE + '"}'
+
+    const result = inspectPayload(text)
+
+    expect(result.decision).toBe("BLOCK")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
   test("code and Markdown fragments are not entire JSON documents", () => {
     const text = "[Guide] Example:\nconst n = items[0];\nfunction f() { return n; }\n" +
       "result = " + JSON.stringify({ password: OPAQUE, status: PUBLIC })
@@ -340,6 +385,33 @@ describe("Issue #16: distinguish prose from structured data", () => {
     const result = db.evaluate('[INFO] opaque text {"id":1}', { sourceId: "db" })
     expect(result.decision).toBe("BLOCK")
     expect(result.reason).toBe("DATABASE_ALLOWLIST")
+  })
+
+  test("database source fences cannot bypass the mixed-content guard", () => {
+    const db = new PolicyEngine({
+      ...defaultConfig(),
+      sensitiveSources: { db: { type: "database", allowlist: ["id"] } },
+    })
+
+    const result = db.evaluate('```ts\n{"id":1}\n```', { sourceId: "db" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("DATABASE_ALLOWLIST")
+    expect(result.inspectionFailed).toBe(true)
+  })
+
+  test("database source object syntax cannot bypass the mixed-content guard", () => {
+    const db = new PolicyEngine({
+      ...defaultConfig(),
+      sensitiveSources: { db: { type: "database", allowlist: ["id"] } },
+    })
+
+    const result = db.evaluate('const x = {password: "' + OPAQUE + '"} as T', { sourceId: "db" })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("DATABASE_ALLOWLIST")
+    expect(result.inspectionFailed).toBe(true)
+    expect(String(result.value)).not.toContain(OPAQUE)
   })
 
   test("unchanged embedded data preserve original formatting", () => {
