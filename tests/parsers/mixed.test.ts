@@ -130,13 +130,26 @@ describe("Issue #16: distinguish prose from structured data", () => {
   })
 
   test("template literal comment markers do not hide later sensitive source keys", () => {
-    for (const value of ["`https://example.com`", "`src/*`", "`src/#file`"]) {
+    for (const value of ["`https://example.com`", "`src/*`", "`src/#file`", "`#fff`", "`/* */`"]) {
       const source = "const config = { url: " + value + ', password: "' + OPAQUE + '" } satisfies Config;'
       const result = inspectPayload(source)
 
       expect(result.decision).not.toBe("ALLOW")
       expect(String(result.value)).not.toContain(OPAQUE)
     }
+  })
+
+  test("line-comment delimiters do not hide later sensitive source keys", () => {
+    const source = [
+      "const config = {",
+      "  status: true, // /*",
+      '  password: "' + OPAQUE + '", // */',
+      "} satisfies Config;",
+    ].join("\n")
+    const result = inspectPayload(source)
+
+    expect(result.decision).not.toBe("ALLOW")
+    expect(String(result.value)).not.toContain(OPAQUE)
   })
 
   test("private field access does not hide later sensitive source keys", () => {
@@ -167,6 +180,23 @@ describe("Issue #16: distinguish prose from structured data", () => {
       "  }",
       "}",
       "```",
+    ].join("\n")
+    const result = inspectPayload(source)
+
+    expect(result.decision).not.toBe("ALLOW")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("private brand checks in unfenced source files do not hide sensitive keys", () => {
+    const source = [
+      "export function create() {",
+      "  class Example {",
+      "    #field = 1",
+      "    getConfig() {",
+      '      return { has: #field in this, password: "' + OPAQUE + '" }',
+      "    }",
+      "  }",
+      "}",
     ].join("\n")
     const result = inspectPayload(source)
 
