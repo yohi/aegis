@@ -19,6 +19,19 @@ interface SourceFence {
   end: number
 }
 
+interface FenceScan {
+  fragments: Fragment[]
+  sourceFences: SourceFence[]
+}
+
+interface OpenFence {
+  start: number
+  offset: number
+  delimiter: string
+  source: boolean
+  format?: StructuredFormat
+}
+
 /** Distinguish structural evidence from arbitrary braces in prose/code.
  * Never use failed JSON.parse as permission to scan a candidate as text.
  */
@@ -38,10 +51,13 @@ function jsonCandidate(text: string, start: number): boolean {
 }
 
 /** Recognize a narrow set of unambiguous source-code object contexts. */
-function sourceObjectCandidate(text: string, start: number, sourceFile: boolean): boolean {
+function sourceObjectCandidate(text: string, start: number, sourceFile: boolean, sourceFence: boolean): boolean {
   if (text[start] !== "{") return false
   const next = skipSpace(text, start + 1)
   if (text[next] === '"' || text[next] === "}") return false
+  // Unquoted object keys are source syntax, not valid JSON. A source fence
+  // does not exempt quoted JSON objects from structured field inspection.
+  if (sourceFence) return true
   const before = text.slice(Math.max(0, start - 256), start)
   const candidate = text.slice(start, start + 1024)
   const variableAssignment = /\b(?:const|let|var)\s+[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
@@ -63,36 +79,6 @@ function sourceObjectCandidate(text: string, start: number, sourceFile: boolean)
 function sourceFileText(text: string): boolean {
   return /^(?:export\s+)?(?:async\s+)?function\s+[$A-Z_a-z][\w$]*\s*\(/m.test(text) ||
     /^(?:async\s+)?def\s+[A-Z_a-z]\w*\s*\(/m.test(text)
-}
-
-/** Mark known source-language fences as text while keeping their body scanned. */
-function sourceCodeFences(text: string, ctx: InspectContext): SourceFence[] {
-  accountWork(ctx, text.length)
-  const opening = /^ {0,3}(`{3,}|~{3,})[ \t]*(typescript|ts|javascript|js|python|py)[ \t]*\r?$/gmi
-  const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/gm
-  const out: SourceFence[] = []
-  let match: RegExpExecArray | null
-  while ((match = opening.exec(text))) {
-    checkDeadline(ctx)
-    const start = opening.lastIndex + 1
-    closing.lastIndex = start
-    let end: RegExpExecArray | null
-    do {
-      checkDeadline(ctx)
-      end = closing.exec(text)
-    } while (end && (end[1][0] !== match[1][0] || end[1].length < match[1].length))
-    if (!end) {
-      throw new InspectionBlocked("nested_json_parse_failed", {
-        format: "json",
-        stage: "fence",
-        failure: "unclosed_fence",
-        offset: Math.min(match.index, text.length),
-      })
-    }
-    out.push({ start, end: end.index })
-    opening.lastIndex = closing.lastIndex
-  }
-  return out
 }
 
 function skipSpace(text: string, from: number): number {
@@ -139,42 +125,78 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
   })
 }
 
-/** Find explicitly marked JSON/JSONL/CSV fences, even inside log text.
- * The body is strict and delimiters are preserved; no unknown-language
- * fence exempts its contents from ordinary mixed scanning.
+/** Locate all recognized fences in one pass so independent matchers cannot
+ * pair an opener across another fence's boundary.
  */
-function fencedFragments(text: string, ctx: InspectContext): Fragment[] {
-  const opening = /^ {0,3}(\x60{3,}|~{3,})[ \t]*(jsonl|json|csv)[ \t]*\r?$/gmi
-  const closing = /^ {0,3}(\x60{3,}|~{3,})[ \t]*\r?$/gm
-  const out: Fragment[] = []
+function scanFences(text: string, ctx: InspectContext): FenceScan {
+  const token = /^ {0,3}(\x60{3,}|~{3,})(?:[ \t]*(typescript|ts|javascript|js|python|py|jsonl|json|csv))?[ \t]*\r?$/gmi
+  const stack: OpenFence[] = []
+  const fragments: Fragment[] = []
+  const sourceFences: SourceFence[] = []
   let match: RegExpExecArray | null
-  while ((match = opening.exec(text))) {
+
+  while ((match = token.exec(text))) {
     checkDeadline(ctx)
-    const start = opening.lastIndex + 1
-    const format = match[2].toLowerCase() as StructuredFormat
-    closing.lastIndex = start
-    let end: RegExpExecArray | null
-    do {
-      checkDeadline(ctx)
-      end = closing.exec(text)
-    } while (end && (end[1][0] !== match[1][0] || end[1].length < match[1].length))
-    if (!end) {
-      if (format === "json" || format === "jsonl") {
-        throw new InspectionBlocked(format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
-          format,
-          stage: "fence",
-          failure: "unclosed_fence",
-          offset: Math.min(match.index, text.length),
-        })
-      }
-      throw new InspectionBlocked("invalid_table_quoting")
+    const delimiter = match[1]
+    const language = match[2]?.toLowerCase()
+    const source = Boolean(language && ["typescript", "ts", "javascript", "js", "python", "py"].includes(language))
+    const format = language && ["jsonl", "json", "csv"].includes(language)
+      ? language as StructuredFormat
+      : undefined
+    const start = token.lastIndex + 1
+
+    if (source || format) {
+      stack.push({ start, offset: match.index, delimiter, source, format })
+      continue
     }
-    accountWork(ctx, 64)
-    // End before the fence, retaining the body newline as part of the value.
-    out.push({ start, end: end.index, format })
-    opening.lastIndex = closing.lastIndex
+
+    let closing = stack.length - 1
+    while (closing >= 0 &&
+        (stack[closing].delimiter[0] !== delimiter[0] || delimiter.length < stack[closing].delimiter.length)) {
+      closing--
+    }
+    if (closing < 0) continue
+
+    // A parent closer also ends nested source text. An incomplete structured
+    // opener inside source code is text, not a fence that can consume later
+    // content outside that source fence.
+    for (let i = stack.length - 1; i > closing; i--) {
+      const nested = stack[i]
+      if (nested.source) sourceFences.push({ start: nested.start, end: match.index })
+    }
+    const closed = stack[closing]
+    stack.length = closing
+    if (closed.source) {
+      sourceFences.push({ start: closed.start, end: match.index })
+    } else if (closed.format) {
+      accountWork(ctx, 64)
+      fragments.push({ start: closed.start, end: match.index, format: closed.format })
+    }
   }
-  return out
+
+  for (const open of stack) {
+    if (open.source) {
+      throw new InspectionBlocked("nested_json_parse_failed", {
+        format: "json",
+        stage: "fence",
+        failure: "unclosed_fence",
+        offset: Math.min(open.offset, text.length),
+      })
+    }
+    if (open.format === "json" || open.format === "jsonl") {
+      throw new InspectionBlocked(open.format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
+        format: open.format,
+        stage: "fence",
+        failure: "unclosed_fence",
+        offset: Math.min(open.offset, text.length),
+      })
+    }
+    if (open.format === "csv") throw new InspectionBlocked("invalid_table_quoting")
+  }
+
+  fragments.sort((a, b) => a.start - b.start)
+  sourceFences.sort((a, b) => a.start - b.start)
+  return { fragments, sourceFences }
 }
 
 /** A formerly rejected bracketed payload may contain loose field/column
@@ -246,8 +268,10 @@ export function inspectMixedText(
   if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
   const bracketed = isBracketedText(text)
   accountWork(ctx, text.length)
-  const fences = fencedFragments(text, ctx)
-  const sourceFences = ctx.databaseSource ? [] : sourceCodeFences(text, ctx)
+  const scanned = scanFences(text, ctx)
+  const fences = scanned.fragments.filter((fragment) =>
+    !scanned.fragments.some((outer) => outer.start < fragment.start && outer.end >= fragment.end))
+  const sourceFences = ctx.databaseSource ? [] : scanned.sourceFences
   const sourceFile = !ctx.databaseSource && sourceFileText(text)
   const parts: string[] = []
   let cursor = 0
@@ -278,20 +302,15 @@ export function inspectMixedText(
       sourceFenceIndex++
     }
     const sourceFence = sourceFences[sourceFenceIndex]
-    if (sourceFence && index >= sourceFence.start && index < sourceFence.end) {
-      while (fenceIndex < fences.length && fences[fenceIndex].start < sourceFence.end) {
-        fenceIndex++
-      }
-      index++
-      continue
-    }
     if (fence && index === fence.start) {
       appendFragment(fence.start, fence.end, fence.format)
       index = fence.end
       fenceIndex++
       continue
     }
-    const sourceObject = !ctx.databaseSource && sourceObjectCandidate(text, index, sourceFile)
+    const insideSourceFence = sourceFence && index >= sourceFence.start && index < sourceFence.end
+    const sourceObject = !ctx.databaseSource &&
+      sourceObjectCandidate(text, index, sourceFile, Boolean(insideSourceFence))
     if ((text[index] === "{" || text[index] === "[") &&
         !sourceObject && jsonCandidate(text, index)) {
       const end = jsonEnd(text, index, ctx, depth)

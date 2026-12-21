@@ -109,6 +109,77 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(result.value).not.toContain("synthetic-placeholder")
   })
 
+  test("JSON objects inside source fences retain structured field inspection", () => {
+    const source = '```ts\n{"password":"' + OPAQUE + '"}\n```'
+
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(String(result.value)).toContain(REDACTED)
+  })
+
+  test("explicit JSON, JSONL, and CSV fences inside source fences remain inspected", () => {
+    const source = [
+      "````ts",
+      "~~~json",
+      '{"password":"' + OPAQUE + '"}',
+      "~~~",
+      "~~~jsonl",
+      '{"password":"' + OPAQUE + '"}',
+      "~~~",
+      "~~~csv",
+      "id,password",
+      "1," + OPAQUE,
+      "~~~",
+      "````",
+    ].join("\n")
+
+    const result = inspectPayload(source)
+
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(String(result.value).split(REDACTED).length - 1).toBe(3)
+  })
+
+  test("a structured fence crossing a source fence cannot hide the outside payload", () => {
+    const text = [
+      "```ts",
+      "~~~csv",
+      "example",
+      "```",
+      "~~~csv",
+      "id,password",
+      "1," + OPAQUE,
+      "~~~",
+    ].join("\n")
+
+    const result = inspectPayload(text)
+
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(String(result.value)).toContain("1," + REDACTED)
+  })
+
+  test("a source fence inside CSV cannot stale-skip later structured JSON", () => {
+    const text = [
+      "~~~~csv",
+      "id",
+      "1",
+      "```ts",
+      "~~~~",
+      "```json",
+      '{"password":"' + OPAQUE + '"}',
+      "```",
+    ].join("\n")
+
+    const result = inspectPayload(text)
+
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+    expect(String(result.value)).toContain(REDACTED)
+  })
+
   test("structured fences after nested source examples are still inspected", () => {
     const text = [
       "````ts",
