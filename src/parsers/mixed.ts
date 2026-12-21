@@ -280,15 +280,19 @@ function sourceLineEnd(text: string, start: number): number {
   return index
 }
 
+function skipSourceLineComment(text: string, start: number, markerLength: number): number {
+  const end = sourceLineEnd(text, start + markerLength)
+  return end === text.length ? text.length : end + 1
+}
+
 function skipSourceComment(text: string, index: number): number | undefined {
   if (text[index] === "/" && text[index + 1] === "*") {
     const end = text.indexOf("*/", index + 2)
     return end < 0 ? text.length : end + 2
   }
-  const lineCommentLength = text[index] === "/" && text[index + 1] === "/" ? 2 : text[index] === "#" ? 1 : 0
-  if (!lineCommentLength) return undefined
-  const end = sourceLineEnd(text, index + lineCommentLength)
-  return end === text.length ? text.length : end + 1
+  if (text[index] === "/" && text[index + 1] === "/") return skipSourceLineComment(text, index, 2)
+  if (text[index] === "#") return skipSourceLineComment(text, index, 1)
+  return undefined
 }
 
 function skipSourceComments(text: string, start: number): number {
