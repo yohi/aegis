@@ -14,6 +14,11 @@ interface Fragment {
   format: StructuredFormat
 }
 
+interface SourceFence {
+  start: number
+  end: number
+}
+
 /** Distinguish structural evidence from arbitrary braces in prose/code.
  * Never use failed JSON.parse as permission to scan a candidate as text.
  */
@@ -30,6 +35,54 @@ function jsonCandidate(text: string, start: number): boolean {
   // Numeric indexes and literal arrays are valid JSON fragments. Numbered
   // log prefixes/timestamps are prose unless a JSON delimiter follows.
   return /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*[,\]]/.test(text.slice(next, next + 256))
+}
+
+/** Recognize a narrow set of unambiguous source-code object contexts. */
+function sourceObjectCandidate(text: string, start: number, sourceFile: boolean): boolean {
+  if (text[start] !== "{") return false
+  const next = skipSpace(text, start + 1)
+  if (text[next] === '"' || text[next] === "}") return false
+  const before = text.slice(Math.max(0, start - 256), start)
+  const candidate = text.slice(start, start + 1024)
+  const variableAssignment = /\b(?:const|let|var)\s+[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
+  if (variableAssignment &&
+      /^\{\s*[$A-Z_a-z][\w$]*\s*:/.test(candidate) &&
+      /^\{[^{}]*\}\s*(?:satisfies|as)\s+[$A-Z_a-z][\w$]*(?:\s*;)?/.test(candidate)) {
+    return true
+  }
+  const pythonAssignment = /(?:^|[\r\n;])\s*[$A-Z_a-z][\w$]*\s*=\s*$/.test(before)
+  if (pythonAssignment && /^\{\s*'[^'\r\n]+'\s*:\s*(?:True|False|None)\b/.test(candidate)) {
+    return true
+  }
+  return sourceFile
+}
+
+/** Detect source-file syntax without treating every brace-bearing result as code. */
+function sourceFileText(text: string): boolean {
+  return /^(?:export\s+)?(?:async\s+)?function\s+[$A-Z_a-z][\w$]*\s*\(/m.test(text) ||
+    /^(?:async\s+)?def\s+[A-Z_a-z]\w*\s*\(/m.test(text)
+}
+
+/** Mark known source-language fences as text while keeping their body scanned. */
+function sourceCodeFences(text: string, ctx: InspectContext): SourceFence[] {
+  accountWork(ctx, text.length)
+  const opening = /^ {0,3}(`{3,}|~{3,})[ \t]*(typescript|ts|javascript|js|python|py)[ \t]*\r?$/gmi
+  const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/gm
+  const out: SourceFence[] = []
+  let match: RegExpExecArray | null
+  while ((match = opening.exec(text))) {
+    checkDeadline(ctx)
+    const start = opening.lastIndex + 1
+    closing.lastIndex = start
+    let end: RegExpExecArray | null
+    do {
+      checkDeadline(ctx)
+      end = closing.exec(text)
+    } while (end && (end[1][0] !== match[1][0] || end[1].length < match[1].length))
+    out.push({ start, end: end ? end.index : text.length })
+    opening.lastIndex = end ? closing.lastIndex : text.length
+  }
+  return out
 }
 
 function skipSpace(text: string, from: number): number {
@@ -184,9 +237,12 @@ export function inspectMixedText(
   const bracketed = isBracketedText(text)
   accountWork(ctx, text.length)
   const fences = fencedFragments(text, ctx)
+  const sourceFences = sourceCodeFences(text, ctx)
+  const sourceFile = !ctx.databaseSource && sourceFileText(text)
   const parts: string[] = []
   let cursor = 0
   let fenceIndex = 0
+  let sourceFenceIndex = 0
   const appendPlain = (end: number) => {
     const plain = text.slice(cursor, end)
     if (bracketed) rejectLooseFields(plain, ctx)
@@ -208,13 +264,23 @@ export function inspectMixedText(
   for (let index = 0; index < text.length;) {
     if ((index & 4095) === 0) checkDeadline(ctx)
     const fence = fences[fenceIndex]
+    while (sourceFenceIndex < sourceFences.length && index >= sourceFences[sourceFenceIndex].end) {
+      sourceFenceIndex++
+    }
+    const sourceFence = sourceFences[sourceFenceIndex]
+    if (sourceFence && index >= sourceFence.start && index < sourceFence.end) {
+      index++
+      continue
+    }
     if (fence && index === fence.start) {
       appendFragment(fence.start, fence.end, fence.format)
       index = fence.end
       fenceIndex++
       continue
     }
-    if ((text[index] === "{" || text[index] === "[") && jsonCandidate(text, index)) {
+    const sourceObject = sourceObjectCandidate(text, index, sourceFile)
+    if ((text[index] === "{" || text[index] === "[") &&
+        !sourceObject && jsonCandidate(text, index)) {
       const end = jsonEnd(text, index, ctx, depth)
       if (fence && end > fence.start) {
         throw new InspectionBlocked("nested_json_parse_failed", {

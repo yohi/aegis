@@ -51,6 +51,51 @@ describe("Issue #16: distinguish prose from structured data", () => {
     expect(engine.evaluate(String(result.value), { format: "json" }).decision).toBe("REDACT")
   })
 
+  test("Python dictionary syntax is inspected as source text", () => {
+    const source = "row = {'status': True, 'count': 2}"
+    const result = inspectPayload(source)
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
+  test("TypeScript object literals with trailing TypeScript syntax are inspected as source", () => {
+    const source = 'const user = { name: "Ada", active: true } satisfies User;'
+    const result = inspectPayload(source)
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
+  test("TypeScript source files with returned object literals are inspected as source", () => {
+    const source = [
+      "export function state() {",
+      '  return { mode: "safe", active: true }',
+      "}",
+    ].join("\n")
+    const result = inspectPayload(source)
+    expect(result.decision).toBe("ALLOW")
+    expect(result.value).toBe(source)
+  })
+
+  test("source-code classification retains ordinary secret scanning", () => {
+    const source = [
+      "export function settings() {",
+      '  const password = "synthetic-placeholder";',
+      "}",
+    ].join("\n")
+    const result = inspectPayload(source)
+    expect(result.decision).toBe("REDACT")
+    expect(result.value).toContain(REDACTED)
+    expect(result.value).not.toContain("synthetic-placeholder")
+  })
+
+  test("TypeScript fenced examples remain content-scanned", () => {
+    const source = '```ts\nconst settings = { name: "Ada" } satisfies Config;\nconst password = "synthetic-placeholder";\n```'
+    const result = inspectPayload(source)
+    expect(result.decision).toBe("REDACT")
+    expect(result.value).toContain(REDACTED)
+    expect(result.value).not.toContain("synthetic-placeholder")
+  })
+
   test("code and Markdown fragments are not entire JSON documents", () => {
     const text = "[Guide] Example:\nconst n = items[0];\nfunction f() { return n; }\n" +
       "result = " + JSON.stringify({ password: OPAQUE, status: PUBLIC })
