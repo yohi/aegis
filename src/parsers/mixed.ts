@@ -206,36 +206,45 @@ function isSourceKeyDelimiter(ch: string): boolean {
   return /[\s{;,]/.test(ch)
 }
 
+function advanceLineCommentContext(ch: string, index: number, state: SourceKeyContext): number {
+  if (ch === "\n" || ch === "\r") {
+    state.lineComment = false
+    state.canStartKey = true
+  }
+  return index + 1
+}
+
+function advanceBlockCommentContext(text: string, index: number, state: SourceKeyContext): number {
+  if (text[index] === "*" && text[index + 1] === "/") {
+    state.blockComment = false
+    state.canStartKey = true
+    return index + 2
+  }
+  return index + 1
+}
+
+function advanceQuotedKeyContext(text: string, index: number, state: SourceKeyContext): number {
+  const ch = text[index]
+  if (state.escaped) {
+    state.escaped = false
+  } else if (ch === "\\") {
+    state.escaped = true
+  } else if (state.triple
+    ? ch === state.quote && text[index + 1] === state.quote && text[index + 2] === state.quote
+    : ch === state.quote) {
+    index += state.triple ? 2 : 0
+    state.quote = undefined
+    state.triple = false
+  }
+  state.canStartKey = isSourceKeyDelimiter(ch)
+  return index + 1
+}
+
 function advanceSourceKeyContext(text: string, index: number, state: SourceKeyContext): number {
   const ch = text[index]
-  if (state.lineComment) {
-    if (ch === "\n" || ch === "\r") {
-      state.lineComment = false
-      state.canStartKey = true
-    }
-    return index + 1
-  }
-  if (state.blockComment) {
-    if (ch === "*" && text[index + 1] === "/") {
-      state.blockComment = false
-      state.canStartKey = true
-      return index + 2
-    }
-    return index + 1
-  }
-  if (state.quote) {
-    if (state.escaped) state.escaped = false
-    else if (ch === "\\") state.escaped = true
-    else if (state.triple
-      ? ch === state.quote && text[index + 1] === state.quote && text[index + 2] === state.quote
-      : ch === state.quote) {
-      index += state.triple ? 2 : 0
-      state.quote = undefined
-      state.triple = false
-    }
-    state.canStartKey = isSourceKeyDelimiter(ch)
-    return index + 1
-  }
+  if (state.lineComment) return advanceLineCommentContext(ch, index, state)
+  if (state.blockComment) return advanceBlockCommentContext(text, index, state)
+  if (state.quote) return advanceQuotedKeyContext(text, index, state)
   if (ch === "'" || ch === '"') {
     state.quote = ch
     state.triple = text[index + 1] === ch && text[index + 2] === ch
@@ -271,33 +280,24 @@ function sourceLineEnd(text: string, start: number): number {
   return index
 }
 
+function skipSourceComment(text: string, index: number): number | undefined {
+  if (text[index] === "/" && text[index + 1] === "*") {
+    const end = text.indexOf("*/", index + 2)
+    return end < 0 ? text.length : end + 2
+  }
+  const lineCommentLength = text[index] === "/" && text[index + 1] === "/" ? 2 : text[index] === "#" ? 1 : 0
+  if (!lineCommentLength) return undefined
+  const end = sourceLineEnd(text, index + lineCommentLength)
+  return end === text.length ? text.length : end + 1
+}
+
 function skipSourceComments(text: string, start: number): number {
   let index = start
   while (index < text.length) {
-    const next = skipSourceSpace(text, index)
-    if (next !== index) {
-      index = next
-      continue
-    }
-    if (text[index] === "/" && text[index + 1] === "*") {
-      const end = text.indexOf("*/", index + 2)
-      if (end < 0) return text.length
-      index = end + 2
-      continue
-    }
-    if (text[index] === "/" && text[index + 1] === "/") {
-      const end = sourceLineEnd(text, index + 2)
-      if (end === text.length) return text.length
-      index = end + 1
-      continue
-    }
-    if (text[index] === "#") {
-      const end = sourceLineEnd(text, index + 1)
-      if (end === text.length) return text.length
-      index = end + 1
-      continue
-    }
-    return index
+    index = skipSourceSpace(text, index)
+    const afterComment = skipSourceComment(text, index)
+    if (afterComment === undefined) return index
+    index = afterComment
   }
   return index
 }
@@ -324,7 +324,9 @@ function sourceObjectHasSensitiveKey(text: string, start: number, ctx: InspectCo
   const state: SourceKeyContext = {
     canStartKey: true, triple: false, escaped: false, lineComment: false, blockComment: false,
   }
-  for (let index = 0; index < candidate.length; index++) {
+  let cursor = 0
+  while (cursor < candidate.length) {
+    const index = cursor
     if ((index & 4095) === 0) checkDeadline(ctx)
     const ch = candidate[index]
     if (state.canStartKey && (ch === "'" || ch === '"' || ch === "[" || isSourceKeyCharacter(ch))) {
@@ -334,7 +336,7 @@ function sourceObjectHasSensitiveKey(text: string, start: number, ctx: InspectCo
         if (candidate[colon] === ":" && isSensitiveName(key.name, ctx)) return true
       }
     }
-    index = advanceSourceKeyContext(candidate, index, state) - 1
+    cursor = advanceSourceKeyContext(candidate, index, state)
   }
   return false
 }
