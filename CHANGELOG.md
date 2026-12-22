@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.0](https://github.com/yohi/aegis/compare/v0.4.2...v0.5.0) (2026-12-22)
+
+
+### Features
+
+* HTTP監査を必須化して解析診断を記録 ([0f1d10b](https://github.com/yohi/aegis/commit/0f1d10b83eb08a24d750a364ff07f02a75df17da))
+* HTTP監査を必須化して解析診断を記録 ([92e300c](https://github.com/yohi/aegis/commit/92e300c20a146953f73f50db582206500e717568))
+
+
+### Bug Fixes
+
+* HTTP監査失敗時のGuardイベントを保持 ([6681d39](https://github.com/yohi/aegis/commit/6681d398871e4b181b50b2b706f013cf3a02d851))
+* HTTP監査失敗時の診断を保持 ([52d87eb](https://github.com/yohi/aegis/commit/52d87eb5ba6c8a28e50ddb0db73423a2bf30bf82))
+* 必須HTTP監査の失敗時に転送を停止 ([43eedf6](https://github.com/yohi/aegis/commit/43eedf69af42c2e8ff34648d631ad2575c5312ca))
+* 監査追記後の権限エラーを防止 ([39f6ac8](https://github.com/yohi/aegis/commit/39f6ac8eb1f40fb97966a8cfd2b912221f33a580))
+
 ## [0.4.2](https://github.com/yohi/aegis/compare/v0.4.1...v0.4.2) (2026-12-21)
 
 
