@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/yohi/aegis/compare/v0.5.0...v0.6.0) (2026-12-22)
+
+
+### Features
+
+* 監査用の対象パス抽出を追加 ([505b138](https://github.com/yohi/aegis/commit/505b13801ccd44e1acc24707f620c9772e2e87c6))
+* 遮断されたHTTPリクエストの監査記録にEvent IDを追加 ([0769302](https://github.com/yohi/aegis/commit/07693025369793a11cf3c06f1726db9db3663acc))
+* 遮断されたツール結果の監査記録を追跡可能にする ([528b575](https://github.com/yohi/aegis/commit/528b5757732085a3e7708175a6ef3059ae380bf5))
+* 遮断の再現スクリプトを追加 ([d9bd9cd](https://github.com/yohi/aegis/commit/d9bd9cd39bd981ed4eded12f5e02f2cb1d927a90))
+* 遮断の監査記録を Event ID で追跡し、誤検知を再現できるようにする ([acc37b9](https://github.com/yohi/aegis/commit/acc37b9e0f7bbe4a74fd83593455038a88d19018))
+
+
+### Bug Fixes
+
+* **audit:** harden traceability and read reproduction ([6911cd6](https://github.com/yohi/aegis/commit/6911cd6db49393e83c291dfcd9e206ce9355e747))
+* **audit:** 置換される対象パスは監査記録から省略する ([a720958](https://github.com/yohi/aegis/commit/a7209581101659d4be1fb9405fe9a1f1eaf1e400))
+* 再現スクリプトでAEGIS_CONFIG_PATHを反映 ([a42216b](https://github.com/yohi/aegis/commit/a42216b5e37b8166032d146733bcaa447ddb4ee5))
+
 ## [0.5.0](https://github.com/yohi/aegis/compare/v0.4.2...v0.5.0) (2026-12-22)
 
 
