@@ -5,6 +5,7 @@ import { recordEvidence } from "../utils/evidence"
 import type { Format } from "../parsers/format"
 import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason, type ParserDiagnostic } from "../types"
 import { createGuardEvent, type GuardEventSink } from "../guard-event"
+import { auditTrace } from "../audit/trace"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
 
@@ -120,27 +121,6 @@ export function createHttpGuard(
             ? "AUDIT_WRITE_FAILED"
             : undefined)
         : applicationStatus === "failed" ? "BLOCK_APPLY_FAILED" as const : "FINAL_STATE_UNVERIFIED" as const
-      try {
-        audit.record({
-          boundary: "http",
-          ...(decision ? { decision } : {}),
-          inspectionStatus: observation.status,
-          evaluation: observation.evaluation,
-          ...(protectedRequest ? { action: "block" } : {}),
-          failure: reason,
-          count: findings,
-          observedBytes,
-          limitBytes,
-          ...(parserDiagnostic ? {
-            parserFormat: parserDiagnostic.format,
-            parserStage: parserDiagnostic.stage,
-            parserFailure: parserDiagnostic.failure,
-            parserOffset: parserDiagnostic.offset,
-          } : {}),
-        })
-      } catch {
-        // Diagnostics cannot undo the short-circuit.
-      }
       let guardEvent: ReturnType<typeof createGuardEvent>
       try {
         guardEvent = createGuardEvent({
@@ -163,6 +143,28 @@ export function createHttpGuard(
       } catch {
         // Event construction is independent of the HTTP protection action.
         guardEvent = undefined
+      }
+      try {
+        audit.record({
+          ...auditTrace(guardEvent),
+          boundary: "http",
+          ...(decision ? { decision } : {}),
+          inspectionStatus: observation.status,
+          evaluation: observation.evaluation,
+          ...(protectedRequest ? { action: "block" } : {}),
+          failure: reason,
+          count: findings,
+          observedBytes,
+          limitBytes,
+          ...(parserDiagnostic ? {
+            parserFormat: parserDiagnostic.format,
+            parserStage: parserDiagnostic.stage,
+            parserFailure: parserDiagnostic.failure,
+            parserOffset: parserDiagnostic.offset,
+          } : {}),
+        })
+      } catch {
+        // Diagnostics cannot undo the short-circuit.
       }
       if (guardEvent) {
         try {
