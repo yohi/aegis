@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { createToolGuard } from "../../src/hooks/tool"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
+import { createAudit } from "../../src/audit/audit"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 const BROKEN = 'note {"k": tru}'
 const SESSION = "ses_abcdefgh12345678"
@@ -39,6 +43,7 @@ describe("tool audit traceability", () => {
     expect(hits[0]).toMatchObject({
       action: "block",
       failure: "NESTED_JSON_PARSE_FAILED",
+      reason: "NESTED_JSON_PARSE_FAILED",
       tool: "read",
       sessionID: SESSION,
       parserOffset: 5,
@@ -90,6 +95,36 @@ describe("tool audit traceability", () => {
     expect(records.length).toBeGreaterThan(0)
     expect(JSON.stringify(records)).not.toContain(TOKEN)
     expect(records.every((record) => record.targetPath === undefined)).toBe(true)
+  })
+
+  test("an actual JSONL record omits a target with an untrusted structured name", () => {
+    const root = mkdtempSync(join(tmpdir(), "aegis-trace-"))
+    const path = join(root, "audit.jsonl")
+    // A synthetic configured marker, not a real credential.
+    const marker = "ZX9-7731-INTERNAL"
+    const engine = new PolicyEngine({
+      ...defaultConfig(),
+      customPatterns: { internal: { pattern: "ZX9-[0-9]+-INTERNAL", category: "internal" } },
+    })
+    try {
+      const guard = createToolGuard(engine, createAudit({ enabled: true, path }))
+      // The first duplicate member is discarded by the raw JSON parser;
+      // the audit must never persist a name that cannot be inspected literally.
+      guard(completed({ input: { path: '{"k":"' + marker + '","k":"safe"}', offset: 2 } }) as any)
+      guard(completed({ input: { path: "/repo/" + marker } }) as any)
+      guard(completed({ input: { path: "/repo/notes.md", offset: 2, limit: 5 } }) as any)
+      const lines = readFileSync(path, "utf8").trim().split("\n")
+      const records = lines.map((line) => JSON.parse(line))
+      expect(records).toHaveLength(3)
+      expect(records[0].eventID).toBeDefined()
+      expect(records[0].targetPath).toBeUndefined()
+      expect(records[0].targetOffset).toBeUndefined()
+      expect(records[1].targetPath).toBeUndefined()
+      expect(lines.join("\n")).not.toContain(marker)
+      expect(records[2]).toMatchObject({ targetPath: "/repo/notes.md", targetOffset: 2, targetLimit: 5 })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   test("the target never reaches the guard event", () => {

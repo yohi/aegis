@@ -254,7 +254,13 @@ describe("tool result guard", () => {
       action: "block",
       applicationReason: "DIAGNOSTIC_APPLY_FAILED",
     })
-    expect(auditEntries[0]).toMatchObject({ action: "block", failure: "DIAGNOSTIC_APPLY_FAILED" })
+    expect(auditEntries[0]).toMatchObject({
+      action: "block",
+      failure: "DIAGNOSTIC_APPLY_FAILED",
+      reason: "POLICY_BLOCK",
+      applicationReason: "DIAGNOSTIC_APPLY_FAILED",
+      eventID: events[0].eventID,
+    })
     expect((event.result?.content as Array<{ text: string }>)[0]?.text).toBe("[AEGIS BLOCKED: sensitive data removed]")
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_DIAGNOSTIC_CANARY")
   })
@@ -383,6 +389,7 @@ describe("tool result guard", () => {
     expect(auditEntries[0]).toMatchObject({
       decision: "ALLOW",
       failure: "FINAL_STATE_UNVERIFIED",
+      applicationReason: "FINAL_STATE_UNVERIFIED",
     })
   })
 

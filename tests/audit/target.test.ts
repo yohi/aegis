@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { auditTarget } from "../../src/audit/target"
+import { auditTarget, pathCheck } from "../../src/audit/target"
+import { PolicyEngine } from "../../src/policies/engine"
+import { defaultConfig } from "../../src/config/schema"
 
 const safe = () => true
 
@@ -46,5 +48,21 @@ describe("auditTarget", () => {
   test("does not throw on a throwing accessor", () => {
     const args = { get path(): string { throw new Error("SENTINEL") } }
     expect(auditTarget("read", args, safe)).toEqual({})
+  })
+})
+
+describe("pathCheck", () => {
+  test("does not certify uninspected paths", () => {
+    const engine = new PolicyEngine({ ...defaultConfig(), enabled: false })
+    expect(auditTarget("read", { path: "/repo/file", offset: 1 }, pathCheck(engine))).toEqual({})
+    expect(auditTarget("read", { path: "   " }, pathCheck(new PolicyEngine(defaultConfig())))).toEqual({})
+  })
+
+  test("accepts an inspected literal path but omits structured or control-bearing names", () => {
+    const check = pathCheck(new PolicyEngine(defaultConfig()))
+    expect(check("/repo/日本語 file.md")).toBe(true)
+    for (const path of ['{"k":"safe"}', "/repo/file\nname", "/repo/[name].md", "/repo/~name"]) {
+      expect(check(path)).toBe(false)
+    }
   })
 })

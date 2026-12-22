@@ -13,8 +13,16 @@ const isRange = (value: unknown): value is number => Number.isSafeInteger(value)
 
 /** A path may be recorded only when the policy engine inspects it without any finding. */
 export const pathCheck = (engine: Pick<PolicyEngine, "evaluate">) => (path: string): boolean => {
-  const result = engine.evaluate(path, {})
-  return !result.inspectionFailed && result.findings.length === 0
+  // Do not interpret a file name as structured data, or normalize away
+  // parts of the original string. Mixed/structured syntax and control
+  // characters are conservatively omitted from audit-only diagnostics.
+  if (/[\x00-\x1f\x7f\u2028\u2029]/.test(path) ||
+      [..."[]{}~`"].some((marker) => path.includes(marker))) return false
+  const result = engine.evaluate(path, { format: "text" })
+  return result.inspectionObservation?.status === "complete" &&
+    result.inspectionObservation.evaluation === "performed" &&
+    result.decision === "ALLOW" && result.inspectionFailed === false &&
+    result.findings.length === 0 && result.value === path
 }
 
 /**

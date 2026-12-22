@@ -37,29 +37,32 @@ describe("audit records when the guard event cannot be created", () => {
     expect(blocks[0]!.eventID).toBe(noticeID as string)
   })
 
-  test("http: the block is still recorded, under the notice id if one is shown", async () => {
-    eventCreationFails()
-    const records: Record<string, any>[] = []
-    const guard = createHttpGuard(new PolicyEngine(defaultConfig()), {
-      record: (entry: any) => void records.push(entry),
-    } as any)
-    const event: Record<string, any> = {
-      sessionID: "ses_abcdefgh12345678",
-      request: new Request("http://localhost/v1/messages", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messages: [{ role: "user", content: BROKEN }] }),
-      }),
-    }
-    const surfaces: string[] = []
-    await guard(event as any).catch((error: unknown) => surfaces.push(String(error)))
-    for (const message of [event.request, event.response]) {
-      if (message && !message.bodyUsed) surfaces.push(await message.clone().text())
-    }
-    expect(spy).toHaveBeenCalled()
-    const hits = records.filter((record) => record.failure === "NESTED_JSON_PARSE_FAILED")
-    expect(hits).toHaveLength(1)
-    const noticeID = NOTICE.exec(surfaces.join("\n"))?.[1]
-    expect(hits[0]!.eventID).toBe(noticeID as string)
-  })
+  for (const mode of ["undefined", "throw"] as const) {
+    test(`http: the verified response ID remains traceable when event creation returns ${mode}`, async () => {
+      if (mode === "undefined") eventCreationFails()
+      else spy = spyOn(guardEvents, "createGuardEvent").mockImplementation(() => {
+        throw new Error("synthetic event failure")
+      })
+      const records: Record<string, any>[] = []
+      const guard = createHttpGuard(new PolicyEngine(defaultConfig()), {
+        record: (entry: any) => void records.push(entry),
+      } as any)
+      const event: Record<string, any> = {
+        sessionID: "ses_abcdefgh12345678",
+        request: new Request("http://localhost/v1/messages", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ messages: [{ role: "user", content: BROKEN }] }),
+        }),
+      }
+      await guard(event as any)
+      expect(spy).toHaveBeenCalled()
+      expect(event.response.status).toBe(400)
+      const noticeID = (await event.response.clone().json()).error.event_id
+      expect(typeof noticeID).toBe("string")
+      const hits = records.filter((record) => record.eventID === noticeID)
+      expect(hits).toHaveLength(1)
+      expect(hits[0]).toMatchObject({ action: "block", failure: "NESTED_JSON_PARSE_FAILED", reason: "NESTED_JSON_PARSE_FAILED" })
+    })
+  }
 })

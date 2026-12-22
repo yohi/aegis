@@ -1,5 +1,5 @@
 import { appendFileSync, chmodSync, existsSync, statSync, renameSync } from "node:fs"
-import type { Boundary, Decision, InspectionObservation, ParserDiagnostic } from "../types"
+import type { ApplicationFailureReason, Boundary, Decision, InspectionObservation, InspectionReason, ParserDiagnostic } from "../types"
 
 export interface AuditEntry {
   readonly timestamp: string
@@ -13,6 +13,9 @@ export interface AuditEntry {
   readonly category?: string
   readonly count?: number
   readonly failure?: string
+  /** Fixed inspection reason and distinct application outcome; failure is legacy. */
+  readonly reason?: InspectionReason
+  readonly applicationReason?: ApplicationFailureReason
   readonly observedBytes?: number
   readonly limitBytes?: number
   readonly message?: string

@@ -147,12 +147,17 @@ export function createHttpGuard(
       try {
         audit.record({
           ...auditTrace(guardEvent),
+          // The applied response already carries this ID even when event
+          // construction failed. Keep that correlation independently.
+          ...(responseStatus === "applied" ? { eventID } : {}),
           boundary: "http",
           ...(decision ? { decision } : {}),
           inspectionStatus: observation.status,
           evaluation: observation.evaluation,
           ...(protectedRequest ? { action: "block" } : {}),
           failure: reason,
+          reason,
+          ...(applicationReason ? { applicationReason } : {}),
           count: findings,
           observedBytes,
           limitBytes,

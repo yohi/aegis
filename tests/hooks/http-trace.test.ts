@@ -21,16 +21,9 @@ async function run(body: string) {
       body,
     }),
   }
-  const surfaces: string[] = []
-  try {
-    await guard(hookEvent as any)
-  } catch (error) {
-    surfaces.push(String(error))
-  }
-  for (const message of [hookEvent.request, hookEvent.response]) {
-    if (message && !message.bodyUsed) surfaces.push(await message.clone().text())
-  }
-  const noticeID = /Event: ([0-9a-f-]{36})/.exec(surfaces.join("\n"))?.[1]
+  await guard(hookEvent as any)
+  expect(hookEvent.response.status).toBe(400)
+  const noticeID = (await hookEvent.response.clone().json()).error.event_id
   return { records, events, noticeID }
 }
 
@@ -45,10 +38,11 @@ describe("http audit traceability", () => {
       const { records, events, noticeID } = await run(body)
       const eventID = events.find((event) => event.action === "block")?.eventID
       expect(eventID).toBeDefined()
-      if (noticeID) expect(noticeID).toBe(eventID)
+      expect(noticeID).toBeDefined()
+      expect(noticeID).toBe(eventID)
       const hits = records.filter((record) => record.eventID === eventID)
       expect(hits).toHaveLength(1)
-      expect(hits[0]).toMatchObject({ boundary: "http", failure: reason, sessionID: "ses_abcdefgh12345678" })
+      expect(hits[0]).toMatchObject({ boundary: "http", failure: reason, reason, sessionID: "ses_abcdefgh12345678" })
       expect(hits[0].targetPath).toBeUndefined()
       expect(JSON.stringify(records)).not.toContain("broken")
     })
@@ -65,16 +59,19 @@ describe("http audit ordering", () => {
         throw new Error("sink down")
       }) as any,
     )
-    await guard({
+    const hookEvent: Record<string, any> = {
       sessionID: "ses_abcdefgh12345678",
       request: new Request("http://localhost/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: nested,
       }),
-    } as any).catch(() => {})
+    }
+    await guard(hookEvent as any)
+    const noticeID = (await hookEvent.response.clone().json()).error.event_id
+    expect(noticeID).toBeDefined()
     const hits = records.filter((record) => record.failure === "NESTED_JSON_PARSE_FAILED")
     expect(hits).toHaveLength(1)
-    expect(hits[0].eventID).toBeDefined()
+    expect(hits[0].eventID).toBe(noticeID)
   })
 })
