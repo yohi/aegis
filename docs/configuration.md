@@ -34,6 +34,63 @@ before an incident to retain these diagnostics. Enabled audit write failures
 are surfaced and prevent an HTTP request from being forwarded. Enabling audit
 later cannot recover past events.
 
+### Tracing a block
+
+A verified block's audit record carries the Event ID when available. In HTTP,
+the applied response's `error.event_id` is retained even if constructing
+the GuardEvent fails. Tool records also name the validated tool and session
+ID when available. The restricted-mode startup record has no Event ID.
+An unavailable audit sink can still prevent a record from being retained.
+
+The fixed inspection `reason` and distinct `applicationReason` (when present)
+are recorded for the block or an application failure. The legacy `failure`
+field remains compatible: for Tool Results it prefers an application failure
+if present; for HTTP blocks it holds the inspection reason. Use `reason` to
+correlate the inspection cause and `applicationReason` for an application
+failure instead of treating `failure` alone as both.
+
+Target fields appear only in blocked Tool records for `read` and `grep`; HTTP
+audit records never contain them, and the omission rules below do not apply to
+HTTP. For `read` and `grep`, the audit may record the **requested** `targetPath` and,
+for `read`, the supplied numeric `targetOffset` and `targetLimit`. These do
+not identify a resolved file or actual returned range. Relative paths require
+the original working directory; an omitted grep path may use a host default.
+File paths are written to the private audit log only if the literal string
+can be completely inspected with no finding, failure or transformation.
+Structured syntax, control characters, excessive length, skipped/unavailable
+inspection or a finding omit the entire target (including the range). The
+target is also omitted when the audit writer's own redaction would replace the
+path, so `[redacted]` is never recorded as a `targetPath`.
+This is conservative and is not proof that a path contains no possible secret.
+File content, command arguments and grep patterns are not collected as
+trace fields; the path and range are never added to GuardEvent,
+notifications or RPC.
+
+To diagnose a blocked file read, run from a checkout of the matching Aegis
+version:
+
+```sh
+bun scripts/reproduce-block.ts <file> [--config <plugin-options.json>]
+```
+
+It inspects the current file as one `read` Tool Result string, using the same
+source-specific rules and structured-value work budget as the Tool hook.
+It prints fixed decision/reason codes, parser stage and offset only (and
+`inspection=not_inspected` for skipped evaluation). A skipped result is not
+evidence of successful inspection or reproduction. Without `--config` it
+reads `AEGIS_CONFIG_PATH` when configured, otherwise default rules. The script
+cannot see the actual plugin options; pass the original valid options with
+`--config` if used. Explicit options take precedence; a selected invalid or
+unreadable configuration yields a fixed error rather than a claimed replay.
+
+This is a single-string diagnosis, not restoration of the original Host
+event or a release/runtime acceptance test. An unchanged whole file and
+matching configuration can help reproduce a parser error, but ranges, line
+numbers, truncated or reformatted result strings, other surfaces (including
+metadata or errors), changed files, and the original execution context can
+produce different decisions or offsets. Directory/grep, shell and API
+output cannot be replayed by this script.
+
 ## Rules
 
 - `fieldRules`: map of field name to decision (`REDACT` / `BLOCK` / `ALLOW`).

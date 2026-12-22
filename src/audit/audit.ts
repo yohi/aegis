@@ -1,5 +1,5 @@
 import { appendFileSync, chmodSync, existsSync, statSync, renameSync } from "node:fs"
-import type { Boundary, Decision, InspectionObservation, ParserDiagnostic } from "../types"
+import type { ApplicationFailureReason, Boundary, Decision, InspectionObservation, InspectionReason, ParserDiagnostic } from "../types"
 
 export interface AuditEntry {
   readonly timestamp: string
@@ -13,6 +13,9 @@ export interface AuditEntry {
   readonly category?: string
   readonly count?: number
   readonly failure?: string
+  /** Fixed inspection reason and distinct application outcome; failure is legacy. */
+  readonly reason?: InspectionReason
+  readonly applicationReason?: ApplicationFailureReason
   readonly observedBytes?: number
   readonly limitBytes?: number
   readonly message?: string
@@ -20,6 +23,13 @@ export interface AuditEntry {
   readonly parserStage?: ParserDiagnostic["stage"]
   readonly parserFailure?: ParserDiagnostic["failure"]
   readonly parserOffset?: number
+  readonly eventID?: string
+  readonly tool?: string
+  readonly sessionID?: string
+  /** File tool targets. Audit-only: never copied into guard events or notices. */
+  readonly targetPath?: string
+  readonly targetOffset?: number
+  readonly targetLimit?: number
 }
 
 export interface Audit {
@@ -41,6 +51,7 @@ export interface AuditConfig {
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const SAFE_MESSAGE = "[redacted]"
+const TARGET_FIELDS = ["targetPath", "targetOffset", "targetLimit"] as const
 const PARSER_FIELDS = ["parserFormat", "parserStage", "parserFailure", "parserOffset"] as const
 const PARSER_FORMATS = new Set(["json", "jsonl"])
 const PARSER_STAGES = new Set(["candidate_balance", "strict_parse", "fence"])
@@ -67,8 +78,11 @@ export function createAudit(config: AuditConfig, fileSystem: AuditFileSystem = n
       }
       const safe: Record<string, unknown> = {}
       const parserDiagnosticValid = validParserDiagnostic(entry)
+      // A replaced path names no real file, so drop the target and its range together.
+      const omitTarget = typeof entry.targetPath === "string" && sanitizeString(entry.targetPath) !== entry.targetPath
       for (const [key, value] of Object.entries(entry)) {
         if ((PARSER_FIELDS as readonly string[]).includes(key)) continue
+        if (omitTarget && (TARGET_FIELDS as readonly string[]).includes(key)) continue
         safe[key] = typeof value === "string" ? sanitizeString(value) : value
       }
       if (parserDiagnosticValid) {

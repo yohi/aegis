@@ -21,7 +21,7 @@ export interface AuditConfigurationSelection {
   readonly input?: unknown
 }
 
-function readExternalConfig(): ExternalConfigResult {
+export function readExternalConfig(): ExternalConfigResult {
   const env = process.env.AEGIS_CONFIG_PATH
   if (!env) return { kind: "unset" }
   try {

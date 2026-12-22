@@ -1,5 +1,7 @@
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
+import { pathCheck } from "../audit/target"
+import { auditTrace } from "../audit/trace"
 import { recordEvidence } from "../utils/evidence"
 import { Decision } from "../types"
 import type { ApplicationFailureReason, ApplicationStatus } from "../types"
@@ -281,11 +283,16 @@ export function createToolGuard(
       }
       try {
         audit.record({
+          ...auditTrace(guardEvent, event, pathCheck(engine)),
           boundary,
           sourceId,
           decision: Decision.BLOCK,
           ...(finalApplication.action ? { action: finalApplication.action } : {}),
-          ...(finalApplication.reason ? { failure: finalApplication.reason } : {}),
+          reason: "INTERNAL_ERROR",
+          ...(finalApplication.reason ? {
+            failure: finalApplication.reason,
+            applicationReason: finalApplication.reason,
+          } : {}),
           category: "internal",
           ruleId: "guard-internal-error",
           count: 1,
@@ -508,10 +515,16 @@ function recordToolOutcome(
   }
   try {
     audit.record({
+      ...auditTrace(finalGuardEvent, event, pathCheck(engine)),
       boundary: "tool",
       decision: aggregate.decision,
       ...(finalApplication.action ? { action: finalApplication.action } : {}),
-      ...(finalApplication.reason ? { failure: finalApplication.reason } : {}),
+      ...((aggregate.decision === Decision.BLOCK || finalApplication.action === "block" || finalApplication.reason) &&
+        aggregate.reason ? { reason: aggregate.reason } : {}),
+      ...(finalApplication.reason ? {
+        failure: finalApplication.reason,
+        applicationReason: finalApplication.reason,
+      } : {}),
       ...(aggregate.parserDiagnostic ? {
         parserFormat: aggregate.parserDiagnostic.format,
         parserStage: aggregate.parserDiagnostic.stage,

@@ -137,4 +137,35 @@ describe("privacy-preserving audit", () => {
 
     expect(appended).toHaveLength(1)
   })
+
+  test("omits the whole target instead of recording a replaced path", () => {
+    const appended: string[] = []
+    const audit = createAudit({ enabled: true, path: "/synthetic/target.jsonl" }, {
+      existsSync: () => false,
+      chmodSync: () => {},
+      statSync: () => ({ size: 0 }),
+      renameSync: () => {},
+      appendFileSync: (_path, data) => appended.push(data),
+    })
+    const paths = [
+      "/r/AEGIS_FAKE_x",
+      "/r/xAEGIS_FAKE_KEY_123456",
+      "/r/AEGIS_FAKE_/a.md",
+      "/r/a@example.com_bak",
+      "/r/a@example.co2",
+    ]
+
+    for (const targetPath of paths) {
+      audit.record({ boundary: "tool", tool: "read", targetPath, targetOffset: 2, targetLimit: 5 })
+    }
+
+    expect(appended).toHaveLength(paths.length)
+    for (const line of appended) {
+      const entry = JSON.parse(line)
+      expect(entry).toMatchObject({ boundary: "tool", tool: "read" })
+      expect(entry).not.toHaveProperty("targetPath")
+      expect(entry).not.toHaveProperty("targetOffset")
+      expect(entry).not.toHaveProperty("targetLimit")
+    }
+  })
 })

@@ -455,6 +455,8 @@ describe("http egress guard", () => {
     expect(event.response?.status).toBe(400)
     expect(auditEntries[0]).toMatchObject({
       failure: "AUDIT_WRITE_FAILED",
+      reason: "AUDIT_WRITE_FAILED",
+      applicationReason: "AUDIT_WRITE_FAILED",
       parserFormat: "json",
       parserStage: expect.any(String),
       parserFailure: expect.any(String),
