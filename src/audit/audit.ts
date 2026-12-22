@@ -20,6 +20,13 @@ export interface AuditEntry {
   readonly parserStage?: ParserDiagnostic["stage"]
   readonly parserFailure?: ParserDiagnostic["failure"]
   readonly parserOffset?: number
+  readonly eventID?: string
+  readonly tool?: string
+  readonly sessionID?: string
+  /** File tool targets. Audit-only: never copied into guard events or notices. */
+  readonly targetPath?: string
+  readonly targetOffset?: number
+  readonly targetLimit?: number
 }
 
 export interface Audit {

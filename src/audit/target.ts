@@ -1,3 +1,5 @@
+import type { PolicyEngine } from "../policies/engine"
+
 /** Audit-only description of what a blocked file tool was looking at. */
 export interface AuditTarget {
   readonly targetPath?: string
@@ -8,6 +10,12 @@ export interface AuditTarget {
 const MAX_PATH_LENGTH = 4096
 
 const isRange = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+
+/** A path may be recorded only when the policy engine inspects it without any finding. */
+export const pathCheck = (engine: Pick<PolicyEngine, "evaluate">) => (path: string): boolean => {
+  const result = engine.evaluate(path, {})
+  return !result.inspectionFailed && result.findings.length === 0
+}
 
 /**
  * Return the target of `read` and `grep` calls. Commands, search patterns and

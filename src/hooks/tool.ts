@@ -1,5 +1,7 @@
 import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
+import { pathCheck } from "../audit/target"
+import { auditTrace } from "../audit/trace"
 import { recordEvidence } from "../utils/evidence"
 import { Decision } from "../types"
 import type { ApplicationFailureReason, ApplicationStatus } from "../types"
@@ -281,6 +283,7 @@ export function createToolGuard(
       }
       try {
         audit.record({
+          ...auditTrace(guardEvent, event, pathCheck(engine)),
           boundary,
           sourceId,
           decision: Decision.BLOCK,
@@ -508,6 +511,7 @@ function recordToolOutcome(
   }
   try {
     audit.record({
+      ...auditTrace(finalGuardEvent, event, pathCheck(engine)),
       boundary: "tool",
       decision: aggregate.decision,
       ...(finalApplication.action ? { action: finalApplication.action } : {}),
