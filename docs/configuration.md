@@ -54,8 +54,9 @@ bun scripts/reproduce-block.ts <file> [--config <plugin-options.json>]
 ```
 
 It prints only the decision, reason code, parser stage and offset. Without
-`--config` the default rules apply, so pass your plugin options when you use
-custom rules. Reproduction needs an unchanged file and the whole-file read;
+`--config` it reads `AEGIS_CONFIG_PATH`, and otherwise applies the default
+rules. The script cannot see plugin options, so pass them with `--config` if
+you use them. Reproduction needs an unchanged file and the whole-file read;
 ranged reads and reformatted results can report another offset. Shell and API
 output cannot be replayed, and a `grep` record identifies only the searched
 path.

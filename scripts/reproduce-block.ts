@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs"
 import { defaultConfig, loadConfig } from "../src/config/schema"
 import { PolicyEngine } from "../src/policies/engine"
+import { readExternalConfig, resolveAuditConfiguration } from "../src/server"
 
 const USAGE = "usage: bun scripts/reproduce-block.ts <file> [--config <json>]"
 
@@ -13,13 +14,18 @@ function fail(message: string): never {
 const [file, flag, configPath, ...rest] = process.argv.slice(2)
 if (!file || rest.length || (flag !== undefined && (flag !== "--config" || !configPath))) fail(USAGE)
 
+// Same source order as the plugin: options (--config), then AEGIS_CONFIG_PATH.
 let config = defaultConfig()
-if (configPath) {
-  try {
+try {
+  if (configPath) {
     config = loadConfig(JSON.parse(readFileSync(configPath, "utf8"))).config
-  } catch {
-    fail("cannot load config")
+  } else if (process.env.AEGIS_CONFIG_PATH) {
+    const external = readExternalConfig()
+    if (external.kind !== "loaded") fail("cannot load config")
+    config = loadConfig(resolveAuditConfiguration(undefined, external).input).config
   }
+} catch {
+  fail("cannot load config")
 }
 
 let content: string

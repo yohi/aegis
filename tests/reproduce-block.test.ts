@@ -14,7 +14,13 @@ function fixture(name: string, content: string): string {
 }
 
 function run(...args: string[]) {
-  const result = Bun.spawnSync([process.execPath, script, ...args])
+  return runWith("", ...args)
+}
+
+// An explicit value keeps the developer's own AEGIS_CONFIG_PATH out of the tests.
+function runWith(externalConfig: string, ...args: string[]) {
+  const env = { ...process.env, AEGIS_CONFIG_PATH: externalConfig }
+  const result = Bun.spawnSync([process.execPath, script, ...args], { env })
   return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }
 }
 
@@ -53,6 +59,24 @@ describe("reproduce-block", () => {
       expect(result.stdout).toBe("")
       expect(result.code).toBe(1)
     }
+  })
+
+  test("honors AEGIS_CONFIG_PATH like the plugin does", () => {
+    const external = fixture("external.json", JSON.stringify({ enabled: false }))
+    expect(runWith(external, broken).stdout).toBe("decision=ALLOW\n")
+  })
+
+  test("lets --config take precedence over AEGIS_CONFIG_PATH", () => {
+    const external = fixture("external.json", JSON.stringify({ enabled: false }))
+    const options = fixture("options.json", "{}")
+    expect(runWith(external, broken, "--config", options).stdout).toContain("decision=BLOCK")
+  })
+
+  test("reports an unusable AEGIS_CONFIG_PATH instead of using default rules", () => {
+    const result = runWith(join(dir, "SENTINEL-absent.json"), broken)
+    expect(result.stderr).toBe("cannot load config\n")
+    expect(result.stdout).toBe("")
+    expect(result.code).toBe(1)
   })
 
   test("prints usage without arguments", () => {
