@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import type { Plugin as OpenCodePlugin } from "@opencode/plugin"
-import { loadConfig, defaultConfig } from "./config/schema"
+import { loadConfig, validateConfig } from "./config/schema"
 import { recordEvidence } from "./utils/evidence"
 import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
@@ -8,14 +8,78 @@ import { createToolGuard } from "./hooks/tool"
 import { createHttpGuard } from "./hooks/http"
 import { createGuardHistory } from "./guard-history"
 
-function readExternalConfig(): unknown {
+export type ExternalConfigResult =
+  | { readonly kind: "unset" }
+  | { readonly kind: "loaded"; readonly value: unknown }
+  | { readonly kind: "unreadable" }
+
+export type AuditConfigurationState = "unspecified" | "disabled" | "required" | "invalid"
+
+export interface AuditConfigurationSelection {
+  readonly state: AuditConfigurationState
+  readonly source: "options" | "external" | "none"
+  readonly input?: unknown
+}
+
+function readExternalConfig(): ExternalConfigResult {
   const env = process.env.AEGIS_CONFIG_PATH
-  if (!env) return undefined
+  if (!env) return { kind: "unset" }
   try {
-    return JSON.parse(readFileSync(env, "utf8"))
+    return { kind: "loaded", value: JSON.parse(readFileSync(env, "utf8")) }
   } catch {
-    return undefined
+    return { kind: "unreadable" }
   }
+}
+
+export function resolveAuditConfiguration(
+  optionsConfig: unknown,
+  externalConfig: ExternalConfigResult,
+): AuditConfigurationSelection {
+  let source: AuditConfigurationSelection["source"]
+  let input: unknown
+  if (optionsConfig !== undefined && optionsConfig !== null) {
+    source = "options"
+    input = optionsConfig
+  } else if (externalConfig.kind === "loaded") {
+    source = "external"
+    input = externalConfig.value
+  } else if (externalConfig.kind === "unreadable") {
+    return { state: "invalid", source: "external" }
+  } else {
+    source = "none"
+  }
+
+  if (source === "none") return { state: "unspecified", source }
+
+  let parsed = input
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed)
+    } catch {
+      return { state: "invalid", source, input }
+    }
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { state: "invalid", source, input }
+  }
+  try {
+    if (!validateConfig(parsed).valid) return { state: "invalid", source, input }
+  } catch {
+    return { state: "invalid", source, input }
+  }
+
+  const audit = (parsed as Record<string, unknown>).audit
+  if (audit === undefined) return { state: "unspecified", source, input }
+  if (typeof audit !== "object" || audit === null || Array.isArray(audit)) {
+    return { state: "invalid", source, input }
+  }
+  const enabled = (audit as Record<string, unknown>).enabled
+  if (enabled === undefined) return { state: "unspecified", source, input }
+  return enabled === true
+    ? { state: "required", source, input }
+    : enabled === false
+      ? { state: "disabled", source, input }
+      : { state: "invalid", source, input }
 }
 
 const AegisPlugin: OpenCodePlugin.Plugin = {
@@ -23,11 +87,14 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
   async setup(ctx: OpenCodePlugin.Context) {
     const optionsConfig = ctx.options?.config
     const externalConfig = readExternalConfig()
-    const rawConfig = optionsConfig ?? externalConfig ?? {}
+    const auditConfiguration = resolveAuditConfiguration(optionsConfig, externalConfig)
+    const rawConfig = auditConfiguration.input ?? {}
 
-    const { config, restricted, errors } = loadConfig(rawConfig)
+    const { config, restricted } = loadConfig(rawConfig)
 
-    const audit = createAudit(config.audit)
+    const audit = auditConfiguration.state === "invalid"
+        ? { record: () => { throw new Error("Audit unavailable because configuration is invalid") } }
+        : createAudit(config.audit)
 
     if (restricted) {
       try {
@@ -35,14 +102,27 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
       } catch {
         // Warning delivery is best-effort; Restricted Mode enforcement is not.
       }
-      audit.record({
-        boundary: "tool",
-        decision: "BLOCK",
-        category: "config",
-        ruleId: "config-validation",
-        failure: "restricted_mode",
-        message: "Invalid configuration; running in restricted mode with default strict policy",
-      })
+      try {
+        audit.record({
+          boundary: "tool",
+          decision: "BLOCK",
+          category: "config",
+          ruleId: "config-validation",
+          failure: "restricted_mode",
+          message: "Invalid configuration; running in restricted mode with default strict policy",
+        })
+      } catch {
+        // Hook registration and strict policy enforcement must continue; HTTP
+        // requests will fail closed if required audit storage is unavailable.
+      }
+    }
+
+    if (auditConfiguration.state === "invalid") {
+      try {
+        console.error("Aegis audit configuration is unavailable; HTTP requests will be blocked.")
+      } catch {
+        // The HTTP hook remains fail-closed if diagnostic delivery fails.
+      }
     }
 
     const engine = new PolicyEngine(config)

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
+import { createAudit } from "../../src/audit/audit"
 import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 
 function fakeAudit() {
@@ -207,6 +208,74 @@ describe("http egress guard", () => {
     ])
   })
 
+  test("records empty and bodyless HTTP requests as not inspected before allowing them", async () => {
+    const auditEntries: Record<string, unknown>[] = []
+    const audit = { record: (entry: Record<string, unknown>) => auditEntries.push(entry) }
+    const bodyless = makeRequest("")
+    Object.defineProperty(bodyless.request, "body", { value: null })
+    const empty = makeRequest("")
+
+    await createHttpGuard(engine, audit)(bodyless)
+    await createHttpGuard(engine, audit)(empty)
+
+    expect(auditEntries).toHaveLength(2)
+    expect(auditEntries).toEqual([
+      expect.objectContaining({
+        boundary: "http",
+        inspectionStatus: "not_inspected",
+        evaluation: "not_performed",
+      }),
+      expect.objectContaining({
+        boundary: "http",
+        inspectionStatus: "not_inspected",
+        evaluation: "not_performed",
+      }),
+    ])
+    expect(auditEntries.every((entry) => !("decision" in entry) && !("action" in entry))).toBe(true)
+  })
+
+  test("blocks empty and bodyless HTTP requests when their required audit cannot be recorded", async () => {
+    const bodyless = makeRequest("")
+    Object.defineProperty(bodyless.request, "body", { value: null })
+    const empty = makeRequest("")
+    const audit = { record: () => { throw new Error("synthetic audit failure") } }
+
+    await createHttpGuard(engine, audit)(bodyless)
+    await createHttpGuard(engine, audit)(empty)
+
+    for (const event of [bodyless, empty]) {
+      expect(event.response?.status).toBe(400)
+      expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    }
+  })
+
+  test("blocks on audit initialization failure and permits a later request only after initialization succeeds", async () => {
+    let permissionsReady = false
+    const appended: string[] = []
+    const audit = createAudit({ enabled: true, path: "/synthetic/http-audit.jsonl" }, {
+      existsSync: () => true,
+      chmodSync: () => {
+        if (!permissionsReady) throw new Error("synthetic permission failure")
+      },
+      statSync: () => ({ size: 0 }),
+      renameSync: () => {},
+      appendFileSync: (_path, data) => appended.push(data),
+    })
+    const guard = createHttpGuard(engine, audit)
+    const first = makeRequest('{"status":"ok"}')
+
+    await guard(first)
+
+    expect(first.response?.status).toBe(400)
+    expect(appended).toHaveLength(0)
+    permissionsReady = true
+    const second = makeRequest('{"status":"ok"}')
+    await guard(second)
+
+    expect(second.response).toBeUndefined()
+    expect(appended).toHaveLength(1)
+  })
+
   test("HTTP body-read failure omits a policy decision that inspection never produced", async () => {
     const limitedEngine = new PolicyEngine({
       ...config,
@@ -228,13 +297,14 @@ describe("http egress guard", () => {
 
   test("HTTP evaluation exception keeps unavailable inspection evidence unknown", async () => {
     const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
     const observations: unknown[] = []
     const throwingEngine = {
       limits: engine.limits,
       evaluate: () => { throw new Error("synthetic engine failure") },
     }
     const event = makeRequest('{"status":"ok"}')
-    await createHttpGuard(throwingEngine as any, fakeAudit(), (guardEvent) => events.push(guardEvent),
+    await createHttpGuard(throwingEngine as any, { record: (entry) => auditEntries.push(entry) }, (guardEvent) => events.push(guardEvent),
       (observation) => observations.push(observation))(event)
     expect(observations).toEqual([
       { boundary: "http", status: "unknown", evaluation: "unknown" },
@@ -244,6 +314,8 @@ describe("http egress guard", () => {
       applicationStatus: "applied",
     })
     expect(events[0]?.decision).toBeUndefined()
+    expect(auditEntries[0]).toMatchObject({ inspectionStatus: "unknown", evaluation: "unknown" })
+    expect(auditEntries[0]?.decision).toBeUndefined()
   })
 
   test("reports BLOCK action when applying a REDACTed HTTP body fails", async () => {
@@ -296,16 +368,99 @@ describe("http egress guard", () => {
     expect(events[0]).toMatchObject({ decision: "ALLOW", action: "block" })
   })
 
-  test("keeps HTTP REDACT action and the sanitized body when Audit fails", async () => {
+  test("blocks HTTP when Audit fails after sanitizing a REDACT request", async () => {
     const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    let calls = 0
     const event = makeRequest('{"password":"AEGIS_FAKE_HTTP_AUDIT_CANARY"}')
-    const audit = { record: () => { throw new Error("synthetic audit failure") } }
+    const audit = {
+      record: (entry: Record<string, unknown>) => {
+        calls += 1
+        if (calls === 1) throw new Error("synthetic audit failure")
+        auditEntries.push(entry)
+      },
+    }
 
     await createHttpGuard(engine, audit, (guardEvent) => events.push(guardEvent))(event)
 
-    expect(event.response).toBeUndefined()
-    expect(await event.request.clone().text()).not.toContain("AEGIS_FAKE_HTTP_AUDIT_CANARY")
-    expect(events[0]).toMatchObject({ decision: "REDACT", action: "redact" })
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    expect(auditEntries[0]).toMatchObject({ decision: "REDACT", count: 1 })
+    expect(events[0]).toMatchObject({
+      decision: "REDACT",
+      action: "block",
+      reason: "AUDIT_WRITE_FAILED",
+      findings: 1,
+      applicationStatus: "fallback_applied",
+      applicationReason: "AUDIT_WRITE_FAILED",
+    })
+  })
+
+  test("preserves a guard event when Audit fails after an ALLOW decision", async () => {
+    const events: any[] = []
+    let calls = 0
+    const audit = {
+      record: () => {
+        calls += 1
+        if (calls === 1) throw new Error("synthetic audit failure")
+      },
+    }
+    const event = makeRequest('{"status":"ok"}')
+
+    await createHttpGuard(engine, audit, (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      decision: "ALLOW",
+      action: "block",
+      reason: "AUDIT_WRITE_FAILED",
+      applicationStatus: "fallback_applied",
+      applicationReason: "AUDIT_WRITE_FAILED",
+    })
+  })
+
+  test("preserves parser diagnostics when Audit fails after REDACT", async () => {
+    const events: any[] = []
+    const auditEntries: Record<string, unknown>[] = []
+    let calls = 0
+    const event = makeRequest('{"password":"synthetic"}')
+    const redactEngine = {
+      limits: config.limits,
+      evaluate: () => ({
+        decision: "REDACT",
+        value: '{"password":"[REDACTED]"}',
+        findings: [{ category: "credential", ruleId: "test-rule" }],
+        inspectionFailed: false,
+        inspectionObservation: { status: "complete", evaluation: "performed" },
+        parserDiagnostic: {
+          format: "json",
+          stage: "strict_parse",
+          failure: "duplicate_keys",
+          offset: 11,
+        },
+      }),
+    } as unknown as PolicyEngine
+    const audit = {
+      record: (entry: Record<string, unknown>) => {
+        calls += 1
+        if (calls === 1) throw new Error("synthetic audit failure")
+        auditEntries.push(entry)
+      },
+    }
+
+    await createHttpGuard(redactEngine, audit, (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(auditEntries[0]).toMatchObject({
+      failure: "AUDIT_WRITE_FAILED",
+      parserFormat: "json",
+      parserStage: expect.any(String),
+      parserFailure: expect.any(String),
+      parserOffset: expect.any(Number),
+    })
+    expect(events[0]).toMatchObject({ decision: "REDACT", reason: "AUDIT_WRITE_FAILED" })
   })
 
   test("keeps HTTP REDACT when the notification sink throws", async () => {
@@ -366,6 +521,40 @@ describe("http egress guard", () => {
       expect(await event.response?.clone().text()).not.toContain(secret)
       expect(JSON.stringify(audit.entries())).not.toContain(secret)
     }
+  })
+
+  test("audits fixed diagnostics for nested JSON parse failures without payload text", async () => {
+    const audit = fakeAudit()
+    const marker = "AEGIS_FAKE_HTTP_AUDIT_DIAGNOSTIC_CANARY"
+    const event = makeRequest(JSON.stringify({ content: `prefix {"a":"${marker}"` }))
+
+    await createHttpGuard(engine, audit)(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(audit.entries()[0]).toMatchObject({
+      boundary: "http",
+      failure: "NESTED_JSON_PARSE_FAILED",
+      parserFormat: "json",
+      parserStage: "candidate_balance",
+      parserFailure: "unclosed_container",
+    })
+    expect(audit.entries()[0]?.parserOffset).toBeGreaterThanOrEqual(0)
+    expect(JSON.stringify(audit.entries())).not.toContain(marker)
+  })
+
+  test("blocks an HTTP request when its required audit write fails", async () => {
+    const marker = "AEGIS_FAKE_HTTP_AUDIT_WRITE_CANARY"
+    const event = makeRequest(JSON.stringify({ prompt: marker }))
+    const audit = { record: () => { throw new Error(`private write detail ${marker}`) } }
+
+    await createHttpGuard(engine, audit)(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    const response = await event.response!.json() as { error: { code: string; message: string } }
+    expect(response.error.code).toBe("AUDIT_WRITE_FAILED")
+    expect(response.error.message).not.toContain(marker)
+    expect(response.error.message).not.toContain("private write detail")
   })
 
   test("blocks oversized body and does not send original", async () => {

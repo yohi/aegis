@@ -1,9 +1,42 @@
 import { describe, expect, test } from "bun:test"
-import AegisPlugin from "../src/server"
+import AegisPlugin, { resolveAuditConfiguration } from "../src/server"
 import { defaultConfig } from "../src/config/schema"
 import { PolicyEngine } from "../src/policies/engine"
 
 describe("native plugin entrypoint", () => {
+  test("distinguishes unspecified, disabled, required, and invalid audit configuration", () => {
+    const externalUnset = { kind: "unset" } as const
+
+    expect(resolveAuditConfiguration(undefined, externalUnset).state).toBe("unspecified")
+    expect(resolveAuditConfiguration({ audit: { enabled: false } }, externalUnset).state).toBe("disabled")
+    expect(resolveAuditConfiguration({ audit: { enabled: true, path: "/synthetic/audit.jsonl" } }, externalUnset).state).toBe("required")
+    expect(resolveAuditConfiguration({ audit: { enabled: true } }, externalUnset).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "unreadable" }).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "loaded", value: { audit: { enabled: true } } }).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "loaded", value: "{ invalid json" }).state).toBe("invalid")
+    expect(resolveAuditConfiguration(undefined, { kind: "loaded", value: "null" }).state).toBe("invalid")
+  })
+
+  test("does not let an ignored external source override valid plugin options", () => {
+    const selection = resolveAuditConfiguration(
+      { audit: { enabled: false } },
+      { kind: "loaded", value: { audit: { enabled: true, path: "/synthetic/lower.jsonl" } } },
+    )
+    const invalidLowerSource = resolveAuditConfiguration(
+      { audit: { enabled: false } },
+      { kind: "loaded", value: { audit: { enabled: true } } },
+    )
+    const unreadableLowerSource = resolveAuditConfiguration(
+      { audit: { enabled: false } },
+      { kind: "unreadable" },
+    )
+
+    expect(selection.state).toBe("disabled")
+    expect(selection.source).toBe("options")
+    expect(invalidLowerSource.state).toBe("disabled")
+    expect(unreadableLowerSource.state).toBe("disabled")
+  })
+
   test("registers enforcement hooks without exposing unscoped event RPC", async () => {
     const toolHooks = new Map<string, (event: unknown) => void>()
     const sessionHooks = new Map<string, (event: unknown) => void>()
@@ -23,6 +56,42 @@ describe("native plugin entrypoint", () => {
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
     expect(rpcRegistrations).toBe(0)
+  })
+
+  test("blocks HTTP when audit was requested but its configuration is invalid", async () => {
+    const sessionHooks = new Map<string, (event: any) => void | Promise<void>>()
+    const originalError = console.error
+    const diagnostics: string[] = []
+    console.error = (...values: unknown[]) => diagnostics.push(values.join(" "))
+    try {
+      await AegisPlugin.setup({
+        options: { config: { audit: { enabled: true } } },
+        tool: { hook: async () => {} },
+        session: {
+          hook: async (name: string, callback: (event: any) => void | Promise<void>) =>
+            sessionHooks.set(name, callback),
+        },
+        rpc: { register: async () => ({ events: { emit: async () => {} } }) },
+      } as any)
+      const event: any = {
+        request: new Request("http://127.0.0.1/v1/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: '{"prompt":"synthetic"}',
+        }),
+      }
+
+      await sessionHooks.get("http.request")?.(event)
+
+      expect(event.response?.status).toBe(400)
+      const response = await event.response!.json() as { error: { code: string } }
+      expect(response.error.code).toBe("AUDIT_WRITE_FAILED")
+      expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+      expect(diagnostics).toContain("Aegis audit configuration is unavailable; HTTP requests will be blocked.")
+      expect(diagnostics.join(" ")).not.toContain("/synthetic")
+    } finally {
+      console.error = originalError
+    }
   })
 
   test("withholds event-specific stderr and unscoped RPC publication", async () => {

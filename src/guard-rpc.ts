@@ -29,7 +29,7 @@ export const GuardRpc = {
           action: { enum: ["allow", "redact", "block"] },
           reason: {
             enum: [
-              "HTTP_BODY_SIZE_LIMIT", "HTTP_OUTPUT_SIZE_LIMIT", "HTTP_BODY_READ_TIMEOUT", "INVALID_UTF8",
+              "HTTP_BODY_SIZE_LIMIT", "HTTP_OUTPUT_SIZE_LIMIT", "HTTP_BODY_READ_TIMEOUT", "INVALID_UTF8", "AUDIT_WRITE_FAILED",
               "INPUT_SIZE_LIMIT", "WORK_BUDGET_LIMIT", "DEPTH_LIMIT", "DEADLINE",
               "HTTP_JSON_PARSE_FAILED", "HTTP_JSONL_PARSE_FAILED", "NESTED_JSON_PARSE_FAILED",
               "NESTED_JSONL_PARSE_FAILED", "AMBIGUOUS_STRUCTURED_TEXT", "TABLE_PARSE_FAILED",
@@ -39,7 +39,7 @@ export const GuardRpc = {
           applicationReason: {
             enum: [
               "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED",
-              "OUTPUT_SIZE_LIMIT", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
+              "OUTPUT_SIZE_LIMIT", "AUDIT_WRITE_FAILED", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
             ],
           },
           category: { enum: ["credential", "policy", "allowlist", "inspection-failure", "other"] },
@@ -105,7 +105,7 @@ export const GuardRpc = {
               properties: {
                 action: { const: "block" },
                 applicationReason: {
-                  enum: ["REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED"],
+                  enum: ["REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED", "AUDIT_WRITE_FAILED"],
                 },
               },
             },

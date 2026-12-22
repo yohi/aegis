@@ -59,6 +59,7 @@ export type ApplicationFailureReason =
   | "BLOCK_APPLY_FAILED"
   | "REQUEST_APPLY_FAILED"
   | "OUTPUT_SIZE_LIMIT"
+  | "AUDIT_WRITE_FAILED"
   | "DIAGNOSTIC_APPLY_FAILED"
   | "FINAL_STATE_UNVERIFIED"
 
@@ -99,6 +100,7 @@ export type InspectionAccountingSink = (input: InspectionAccountingInput) => voi
 /** Fixed diagnostic vocabulary; never expose arbitrary parser/field strings. */
 export type InspectionReason =
   | "HTTP_BODY_SIZE_LIMIT" | "HTTP_OUTPUT_SIZE_LIMIT" | "HTTP_BODY_READ_TIMEOUT" | "INVALID_UTF8"
+  | "AUDIT_WRITE_FAILED"
   | "INPUT_SIZE_LIMIT" | "WORK_BUDGET_LIMIT" | "DEPTH_LIMIT" | "DEADLINE"
   | "HTTP_JSON_PARSE_FAILED" | "HTTP_JSONL_PARSE_FAILED"
   | "NESTED_JSON_PARSE_FAILED" | "NESTED_JSONL_PARSE_FAILED"

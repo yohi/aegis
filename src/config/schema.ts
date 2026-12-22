@@ -422,6 +422,9 @@ export function validateConfig(input: unknown): ValidationResult {
   } else if (parsed.audit !== undefined) {
     errors.push("audit must be an object")
   }
+  if (audit.enabled && !audit.path?.trim()) {
+    errors.push("audit.path is required when audit.enabled is true")
+  }
 
   const sensitiveSources = validateSensitiveSources(parsed.sensitiveSources, errors)
   const fieldRules = validateDecisionRecord(parsed.fieldRules, "fieldRules", errors)

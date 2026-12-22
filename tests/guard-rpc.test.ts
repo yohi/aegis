@@ -32,6 +32,17 @@ test("RPC schema encodes failed and unknown application states without success a
   expect(conditions).toContain('"not":{"required":["action"]}')
 })
 
+test("RPC schema allows the audit-failure reason in the top-level enum and fallback constraints", () => {
+  const schema = GuardRpc.events.guard.schema as {
+    properties: Record<string, { enum?: readonly string[] }>
+    allOf?: readonly Record<string, any>[]
+  }
+  const conditions = JSON.stringify(schema.allOf)
+  expect(schema.properties.applicationReason.enum).toContain("AUDIT_WRITE_FAILED")
+  expect(conditions).toContain('"AUDIT_WRITE_FAILED"')
+  expect(conditions).toContain('"fallback_applied"')
+})
+
 test("RPC exposes no query or mutation methods without native caller authorization", () => {
   expect(Object.keys(GuardRpc.methods)).toEqual([])
 })

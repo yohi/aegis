@@ -52,7 +52,7 @@ const INSPECTION_STATUSES = new Set<InspectionStatus>(["complete", "failed", "no
 const APPLICATION_STATUSES = new Set<ApplicationStatus>(["applied", "fallback_applied", "host_stopped", "failed", "unknown"])
 const APPLICATION_REASONS = new Set<ApplicationFailureReason>([
   "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED",
-  "OUTPUT_SIZE_LIMIT", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
+  "OUTPUT_SIZE_LIMIT", "AUDIT_WRITE_FAILED", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
 ])
 const RULE_CODES = new Set<SafeRuleCode>([
   "BUILTIN_FIELD_RULE", "BUILTIN_CONTENT_PATTERN", "CONFIGURED_FIELD_RULE",
@@ -60,7 +60,7 @@ const RULE_CODES = new Set<SafeRuleCode>([
   "FORMAT_INSPECTION", "RESOURCE_LIMIT",
 ])
 const INSPECTION_REASONS = new Set<InspectionReason>([
-  "HTTP_BODY_SIZE_LIMIT", "HTTP_OUTPUT_SIZE_LIMIT", "HTTP_BODY_READ_TIMEOUT", "INVALID_UTF8",
+  "HTTP_BODY_SIZE_LIMIT", "HTTP_OUTPUT_SIZE_LIMIT", "HTTP_BODY_READ_TIMEOUT", "INVALID_UTF8", "AUDIT_WRITE_FAILED",
   "INPUT_SIZE_LIMIT", "WORK_BUDGET_LIMIT", "DEPTH_LIMIT", "DEADLINE",
   "HTTP_JSON_PARSE_FAILED", "HTTP_JSONL_PARSE_FAILED", "NESTED_JSON_PARSE_FAILED",
   "NESTED_JSONL_PARSE_FAILED", "AMBIGUOUS_STRUCTURED_TEXT", "TABLE_PARSE_FAILED",
@@ -256,6 +256,7 @@ function validOutcome(input: GuardOutcome): boolean {
   if (input.applicationStatus === "fallback_applied" &&
     (input.action !== "block" || ![
       "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED",
+      "AUDIT_WRITE_FAILED",
     ].includes(input.applicationReason ?? ""))) return false
   if (input.applicationStatus === "host_stopped" &&
     (input.action !== "block" || input.applicationReason !== "BLOCK_APPLY_FAILED")) return false
@@ -265,7 +266,7 @@ function validOutcome(input: GuardOutcome): boolean {
   if (input.action === "block" && input.decision !== undefined &&
     input.decision !== "BLOCK" &&
     !(input.decision === "ALLOW" && ["applied", "fallback_applied"].includes(input.applicationStatus) &&
-      ["REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED"].includes(input.applicationReason ?? "")) &&
+      ["REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED", "AUDIT_WRITE_FAILED"].includes(input.applicationReason ?? "")) &&
     !(input.decision === "REDACT" && ["applied", "fallback_applied"].includes(input.applicationStatus))) return false
   if (input.findings !== undefined && input.decision === undefined) return false
   if (input.applicationReason === "FINAL_STATE_UNVERIFIED" && input.applicationStatus !== "unknown") return false

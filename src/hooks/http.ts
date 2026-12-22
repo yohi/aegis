@@ -3,7 +3,7 @@ import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import type { Format } from "../parsers/format"
-import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason } from "../types"
+import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason, type ParserDiagnostic } from "../types"
 import { createGuardEvent, type GuardEventSink } from "../guard-event"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
@@ -62,6 +62,7 @@ export function createHttpGuard(
       findings = 0,
       decision?: Decision,
       requestedApplicationReason?: "REDACT_APPLY_FAILED" | "REQUEST_APPLY_FAILED" | "OUTPUT_SIZE_LIMIT",
+      parserDiagnostic?: ParserDiagnostic,
     ): void => {
       // Install the authoritative BLOCK response before diagnostics. An audit
       // or evidence failure must not permit the original body to escape.
@@ -106,6 +107,7 @@ export function createHttpGuard(
       const applicationStatus = protectedRequest
         ? requestedApplicationReason === "REDACT_APPLY_FAILED" ||
           requestedApplicationReason === "REQUEST_APPLY_FAILED" ||
+          (decision === Decision.REDACT && reason === "AUDIT_WRITE_FAILED") ||
           decision === Decision.ALLOW
           ? "fallback_applied" as const
           : "applied" as const
@@ -113,19 +115,28 @@ export function createHttpGuard(
           ? "failed" as const
           : "unknown" as const
       const applicationReason = protectedRequest
-        ? requestedApplicationReason
+        ? requestedApplicationReason ??
+          ((decision === Decision.REDACT || decision === Decision.ALLOW) && reason === "AUDIT_WRITE_FAILED"
+            ? "AUDIT_WRITE_FAILED"
+            : undefined)
         : applicationStatus === "failed" ? "BLOCK_APPLY_FAILED" as const : "FINAL_STATE_UNVERIFIED" as const
       try {
         audit.record({
           boundary: "http",
-          // The legacy audit schema requires a decision; the GuardEvent below
-          // omits it when inspection never produced one.
-          decision: decision ?? Decision.BLOCK,
+          ...(decision ? { decision } : {}),
+          inspectionStatus: observation.status,
+          evaluation: observation.evaluation,
           ...(protectedRequest ? { action: "block" } : {}),
           failure: reason,
           count: findings,
           observedBytes,
           limitBytes,
+          ...(parserDiagnostic ? {
+            parserFormat: parserDiagnostic.format,
+            parserStage: parserDiagnostic.stage,
+            parserFailure: parserDiagnostic.failure,
+            parserOffset: parserDiagnostic.offset,
+          } : {}),
         })
       } catch {
         // Diagnostics cannot undo the short-circuit.
@@ -163,11 +174,37 @@ export function createHttpGuard(
       recordEvidence("session.http.request", protectedRequest ? "blocked" : "hold")
     }
 
+    const recordSuccessfulTransfer = (decision?: Decision, findings = 0, parserDiagnostic?: ParserDiagnostic): boolean => {
+      try {
+        audit.record({
+          boundary: "http",
+          ...(decision ? {
+            decision,
+            action: decision.toLowerCase() as "allow" | "redact",
+            count: findings,
+          } : {}),
+          inspectionStatus: observation.status,
+          evaluation: observation.evaluation,
+          ...(parserDiagnostic ? {
+            parserFormat: parserDiagnostic.format,
+            parserStage: parserDiagnostic.stage,
+            parserFailure: parserDiagnostic.failure,
+            parserOffset: parserDiagnostic.offset,
+          } : {}),
+        })
+        return true
+      } catch {
+        block("AUDIT_WRITE_FAILED", undefined, false, undefined, findings, decision, undefined, parserDiagnostic)
+        return false
+      }
+    }
+
     try {
       original = event.request
       if (!original) throw new Error("HTTP request unavailable")
       if (!original.body) {
         observation = { status: "not_inspected", evaluation: "not_performed" }
+        if (!recordSuccessfulTransfer()) return
         return
       }
       const read = await readBodyWithLimit(original, maxBytes, engine.limits.maxDurationMs)
@@ -181,7 +218,9 @@ export function createHttpGuard(
           if (event.request !== emptyRequest) throw new Error("Host did not accept empty request")
         } catch {
           block("INTERNAL_ERROR", undefined, false, undefined, 0, undefined, "REQUEST_APPLY_FAILED")
+          return
         }
+        if (!recordSuccessfulTransfer()) return
         return
       }
       const contentType = original.headers.get("content-type") ?? ""
@@ -201,6 +240,8 @@ export function createHttpGuard(
           result.findings[0]?.category,
           result.findings.length,
           result.decision,
+          undefined,
+          result.parserDiagnostic,
         )
         return
       }
@@ -220,16 +261,7 @@ export function createHttpGuard(
         block("INTERNAL_ERROR", undefined, false, result.findings[0]?.category, result.findings.length, result.decision, "REQUEST_APPLY_FAILED")
         return
       }
-      try {
-        audit.record({
-          boundary: "http",
-          decision: result.decision,
-          action: result.decision.toLowerCase() as "allow" | "redact",
-          count: result.findings.length,
-        })
-      } catch {
-        // Audit is independent of the completed request protection action.
-      }
+      if (!recordSuccessfulTransfer(result.decision, result.findings.length, result.parserDiagnostic)) return
       try {
         const guardEvent = createGuardEvent({
           boundary: "http",
