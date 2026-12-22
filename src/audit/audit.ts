@@ -79,7 +79,6 @@ export function createAudit(config: AuditConfig, fileSystem: AuditFileSystem = n
       safe.timestamp = new Date().toISOString()
       const line = JSON.stringify(safe)
       fileSystem.appendFileSync(path, `${line}\n`, { mode: 0o600 })
-      fileSystem.chmodSync(path, 0o600)
       initialized = true
     },
   }

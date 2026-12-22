@@ -95,6 +95,28 @@ describe("privacy-preserving audit", () => {
     expect(appended).toHaveLength(1)
   })
 
+  test("does not fail after appending when a later permission change would fail", () => {
+    const operations: string[] = []
+    const appended: string[] = []
+    const audit = createAudit({ enabled: true, path: "/synthetic/audit.jsonl" }, {
+      existsSync: () => true,
+      chmodSync: () => {
+        operations.push("chmod")
+        if (appended.length > 0) throw new Error("synthetic post-append chmod failure")
+      },
+      statSync: () => ({ size: 0 }),
+      renameSync: () => {},
+      appendFileSync: (_path, data) => {
+        operations.push("append")
+        appended.push(data)
+      },
+    })
+
+    expect(() => audit.record({ boundary: "http", decision: "ALLOW" })).not.toThrow()
+    expect(operations).toEqual(["chmod", "append"])
+    expect(appended).toHaveLength(1)
+  })
+
   test("does not mark initialization complete or append when rotation fails", () => {
     let failRename = true
     const appended: string[] = []
