@@ -396,6 +396,31 @@ describe("http egress guard", () => {
     })
   })
 
+  test("preserves a guard event when Audit fails after an ALLOW decision", async () => {
+    const events: any[] = []
+    let calls = 0
+    const audit = {
+      record: () => {
+        calls += 1
+        if (calls === 1) throw new Error("synthetic audit failure")
+      },
+    }
+    const event = makeRequest('{"status":"ok"}')
+
+    await createHttpGuard(engine, audit, (guardEvent) => events.push(guardEvent))(event)
+
+    expect(event.response?.status).toBe(400)
+    expect(await event.request.clone().text()).toBe("[AEGIS BLOCKED: inspection failed]")
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      decision: "ALLOW",
+      action: "block",
+      reason: "AUDIT_WRITE_FAILED",
+      applicationStatus: "fallback_applied",
+      applicationReason: "AUDIT_WRITE_FAILED",
+    })
+  })
+
   test("preserves parser diagnostics when Audit fails after REDACT", async () => {
     const events: any[] = []
     const auditEntries: Record<string, unknown>[] = []

@@ -39,7 +39,7 @@ export const GuardRpc = {
           applicationReason: {
             enum: [
               "REDACT_APPLY_FAILED", "BLOCK_APPLY_FAILED", "REQUEST_APPLY_FAILED",
-              "OUTPUT_SIZE_LIMIT", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
+              "OUTPUT_SIZE_LIMIT", "AUDIT_WRITE_FAILED", "DIAGNOSTIC_APPLY_FAILED", "FINAL_STATE_UNVERIFIED",
             ],
           },
           category: { enum: ["credential", "policy", "allowlist", "inspection-failure", "other"] },

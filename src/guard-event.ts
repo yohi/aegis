@@ -266,7 +266,7 @@ function validOutcome(input: GuardOutcome): boolean {
   if (input.action === "block" && input.decision !== undefined &&
     input.decision !== "BLOCK" &&
     !(input.decision === "ALLOW" && ["applied", "fallback_applied"].includes(input.applicationStatus) &&
-      ["REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED"].includes(input.applicationReason ?? "")) &&
+      ["REQUEST_APPLY_FAILED", "DIAGNOSTIC_APPLY_FAILED", "AUDIT_WRITE_FAILED"].includes(input.applicationReason ?? "")) &&
     !(input.decision === "REDACT" && ["applied", "fallback_applied"].includes(input.applicationStatus))) return false
   if (input.findings !== undefined && input.decision === undefined) return false
   if (input.applicationReason === "FINAL_STATE_UNVERIFIED" && input.applicationStatus !== "unknown") return false

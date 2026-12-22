@@ -409,3 +409,20 @@ test("accepts diagnostic failure fallback after a BLOCK replaces an ALLOW result
     applicationReason: "DIAGNOSTIC_APPLY_FAILED",
   })
 })
+
+test("accepts audit-write failure fallback after a BLOCK replaces an ALLOW result", () => {
+  expect(createGuardEvent({
+    boundary: "http",
+    inspectionStatus: "complete",
+    decision: "ALLOW",
+    applicationStatus: "fallback_applied",
+    action: "block",
+    applicationReason: "AUDIT_WRITE_FAILED",
+    findings: 0,
+  })).toMatchObject({
+    decision: "ALLOW",
+    applicationStatus: "fallback_applied",
+    action: "block",
+    applicationReason: "AUDIT_WRITE_FAILED",
+  })
+})
