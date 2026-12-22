@@ -49,14 +49,18 @@ if present; for HTTP blocks it holds the inspection reason. Use `reason` to
 correlate the inspection cause and `applicationReason` for an application
 failure instead of treating `failure` alone as both.
 
-For `read` and `grep`, the audit may record the **requested** `targetPath` and,
+Target fields appear only in blocked Tool records for `read` and `grep`; HTTP
+audit records never contain them, and the omission rules below do not apply to
+HTTP. For `read` and `grep`, the audit may record the **requested** `targetPath` and,
 for `read`, the supplied numeric `targetOffset` and `targetLimit`. These do
 not identify a resolved file or actual returned range. Relative paths require
 the original working directory; an omitted grep path may use a host default.
 File paths are written to the private audit log only if the literal string
 can be completely inspected with no finding, failure or transformation.
 Structured syntax, control characters, excessive length, skipped/unavailable
-inspection or a finding omit the entire target (including the range).
+inspection or a finding omit the entire target (including the range). The
+target is also omitted when the audit writer's own redaction would replace the
+path, so `[redacted]` is never recorded as a `targetPath`.
 This is conservative and is not proof that a path contains no possible secret.
 File content, command arguments and grep patterns are not collected as
 trace fields; the path and range are never added to GuardEvent,

@@ -51,6 +51,7 @@ export interface AuditConfig {
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const SAFE_MESSAGE = "[redacted]"
+const TARGET_FIELDS = ["targetPath", "targetOffset", "targetLimit"] as const
 const PARSER_FIELDS = ["parserFormat", "parserStage", "parserFailure", "parserOffset"] as const
 const PARSER_FORMATS = new Set(["json", "jsonl"])
 const PARSER_STAGES = new Set(["candidate_balance", "strict_parse", "fence"])
@@ -77,8 +78,11 @@ export function createAudit(config: AuditConfig, fileSystem: AuditFileSystem = n
       }
       const safe: Record<string, unknown> = {}
       const parserDiagnosticValid = validParserDiagnostic(entry)
+      // A replaced path names no real file, so drop the target and its range together.
+      const omitTarget = typeof entry.targetPath === "string" && sanitizeString(entry.targetPath) !== entry.targetPath
       for (const [key, value] of Object.entries(entry)) {
         if ((PARSER_FIELDS as readonly string[]).includes(key)) continue
+        if (omitTarget && (TARGET_FIELDS as readonly string[]).includes(key)) continue
         safe[key] = typeof value === "string" ? sanitizeString(value) : value
       }
       if (parserDiagnosticValid) {
