@@ -34,6 +34,32 @@ before an incident to retain these diagnostics. Enabled audit write failures
 are surfaced and prevent an HTTP request from being forwarded. Enabling audit
 later cannot recover past events.
 
+### Tracing a block
+
+A record for a `block` carries the `eventID` shown in the block notice, the
+same reason code in `failure`, and the host session ID when available. Tool
+records also name the `tool`. Restricted-mode blocks show no Event ID, so their
+records have none.
+
+For `read` and `grep`, the record also holds `targetPath`, and for `read` the
+`targetOffset` and `targetLimit` arguments when given. **File paths are
+therefore written to the audit log.** A path is left out when inspecting the
+path string itself produces a finding. Content, commands and search patterns
+are never recorded.
+
+To reproduce a blocked file read, run:
+
+```sh
+bun scripts/reproduce-block.ts <file> [--config <plugin-options.json>]
+```
+
+It prints only the decision, reason code, parser stage and offset. Without
+`--config` the default rules apply, so pass your plugin options when you use
+custom rules. Reproduction needs an unchanged file and the whole-file read;
+ranged reads and reformatted results can report another offset. Shell and API
+output cannot be replayed, and a `grep` record identifies only the searched
+path.
+
 ## Rules
 
 - `fieldRules`: map of field name to decision (`REDACT` / `BLOCK` / `ALLOW`).
