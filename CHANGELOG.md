@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.0](https://github.com/yohi/aegis/compare/v0.6.0...v0.7.0) (2026-12-23)
+
+
+### Features
+
+* **tui:** 安全なAegis Block診断候補のコピー ([3e5c00c](https://github.com/yohi/aegis/commit/3e5c00c10a727d74281a41a4f50cdb948c8fdbb3))
+* **tui:** 安全な診断候補のコピーを追加 ([8b95ca2](https://github.com/yohi/aegis/commit/8b95ca2a67c723034040569dc7fb3f0b800e114f))
+
+
+### Bug Fixes
+
+* **tui:** 空トランスクリプトと診断形状を厳格化 ([b10e13e](https://github.com/yohi/aegis/commit/b10e13eccac16c9b06cf4afcd34294e8264b3a0e))
+* 診断テキストの事前長さ検査を追加 ([c09c99c](https://github.com/yohi/aegis/commit/c09c99c0d06303039a0f315b64e661bfddd2bb20))
+* 診断理由の数字を受け入れる ([698e271](https://github.com/yohi/aegis/commit/698e271f4f33a02036a2e3dc98cbfe20976bfb32))
+
 ## [0.6.0](https://github.com/yohi/aegis/compare/v0.5.0...v0.6.0) (2026-12-22)
 
 
