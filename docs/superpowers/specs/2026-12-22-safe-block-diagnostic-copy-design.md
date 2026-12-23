@@ -30,7 +30,7 @@ provenance authentication.
 
 | Approach | Benefits | Costs |
 | --- | --- | --- |
-| Read the active session's public transcript and copy only strict-format candidates (selected; prior owner approval of the approach is reported in the source design but independent evidence is not verified) | No new server-to-TUI transport or persistence; retains explicit user action | A text match cannot authenticate Aegis provenance; this residual risk needs an explicit owner decision |
+| Read the active session's public transcript and copy only strict-format candidates (selected; Owner approved limited adoption) | No new server-to-TUI transport or persistence; retains explicit user action | A text match cannot authenticate Aegis provenance; a fully matching synthetic counterfeit may be accepted as an unauthenticated candidate |
 | Add an authenticated structured server-to-TUI diagnostic channel | Could potentially distinguish generated events | No existing public caller/session authentication contract establishes this; would require new transport or server changes, both outside this authorization |
 | Automatically place the diagnostic in the prompt | Fewer user actions | No verified public prompt-insertion contract; silently changes conversation context |
 
@@ -38,9 +38,8 @@ The selected approach is limited to recognizing a complete candidate whose
 entire text matches the grammar below. It must not be described as rejecting
 all forged diagnostics or proving provenance. No new RPC, persistence, or
 server formatter change may be introduced without separate owner authorization.
-If the owner requires proof of Aegis origin or complete counterfeit rejection,
-implementation remains **HOLD** until a separately approved design provides
-that proof.
+The Owner's limited adoption accepts the residual risk described above and
+does not add provenance authentication or complete counterfeit rejection.
 
 ## Candidate grammar and safety boundary
 
@@ -127,8 +126,9 @@ genuine diagnostic through the existing public text/message APIs.
   and extra data, but it cannot prove Aegis generated, re-inspected, or
   authorized a matching string. `completed` metadata or an `aegis` marker, if
   present, is not provenance authentication. The feature must not claim
-  counterfeit rejection. This residual risk is an Owner decision; until
-  explicitly accepted, implementation is **HOLD**.
+  counterfeit rejection. The Owner has explicitly accepted this residual risk
+  for this limited implementation; candidate recognition remains syntactic and
+  does not authenticate Aegis origin.
 - Copy only when the Host invokes the registered command and the current route
   is a session route, using `context.renderer.copyToClipboardOSC52(text)`, after
   `context.renderer.isOsc52Supported()` reports support. A return value of
@@ -196,7 +196,7 @@ genuine diagnostic through the existing public text/message APIs.
   separate, explicitly authorized and not-yet-performed activity; it is not
   implied by document readiness.
 
-## Evidence and unresolved authority
+## Evidence and Owner decision
 
 At fixed Aegis HEAD `b22fee042ddc140afd3183cc1e156c33dd519e5a`,
 `src/guard-event.ts` validates Event IDs with a variable 8–64 character
@@ -225,12 +225,12 @@ focus/blur notifications do not by themselves prove initial focus or command
 origin. These are reasons not to invent a terminal-focus gate, not guarantees
 that another Host dispatch path cannot run the command.
 
-**Owner decision required:** Choose whether the bounded candidate-only behavior
-with explicitly unverified provenance is acceptable. If not, keep
-implementation blocked pending a separately authorized design for authenticated
-provenance. The previously recorded approval of approach A is reported but
-independent approval evidence is **NOT_VERIFIED**; it does not resolve this
-residual-risk decision. Separately, if the feature must prove Human invocation
-or terminal focus rather than only avoid Aegis-initiated automatic invocation
-and require a current session route at Host `run`, keep implementation blocked:
-the public dispatch/run contract cited here does not prove that property.
+**Owner decision — approved limited adoption:** The Owner accepts that Aegis
+provenance is unverified and that a complete synthetic counterfeit matching the
+grammar may be accepted as an unauthenticated candidate. Human/Palette origin
+proof and terminal-focus proof are not required; Host dispatch through another
+path is accepted. Aegis must still not invoke the command automatically, and
+automatic paste or submission remains prohibited. No authenticity or safety
+guarantee is added. These decisions satisfy the design's implementation-HOLD
+decision gate; implementation remains subject to the separately authorized
+scope and verification steps.

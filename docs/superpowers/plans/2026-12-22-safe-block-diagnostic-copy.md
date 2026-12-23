@@ -1,13 +1,14 @@
 # Safe Block Diagnostic Copy — Implementation Plan
 
-> **Status: IMPLEMENTATION BLOCKED.** This is a future plan, not authorization
-> to implement, run tests, perform Host verification, commit, push, or write to
-> GitHub. Owner must first decide whether syntactic candidate recognition with
-> unverified Aegis provenance is acceptable. If proof of provenance, Human
-> invocation, terminal focus, or complete counterfeit rejection is required,
-> this plan must not be implemented as written; return to design without
-> adding RPC, persistence, formatter changes, private-field access, or invented
-> stubs absent separate authorization.
+> **Status: IMPLEMENTATION AUTHORIZED WITH LIMITED ADOPTION.** The Owner
+> explicitly accepts unverified Aegis provenance and possible acceptance of a
+> complete grammar-matching synthetic counterfeit as an unauthenticated
+> candidate. Human/Palette-origin and terminal-focus proof are not required.
+> The Owner accepts that another Host dispatch path may invoke the run handler.
+> Aegis-initiated automatic invocation, automatic paste, and automatic
+> submission remain prohibited. This decision clears the residual-risk
+> implementation HOLD only; it does not authorize Host acceptance, commits,
+> pushes, GitHub writes, merges, releases, or work beyond the listed scope.
 
 **Goal:** Let an owner explicitly copy one complete, safe-looking Aegis block
 diagnostic candidate from the current route's loaded, active transcript and
@@ -85,12 +86,12 @@ OpenTUI v0.9.13. The v0.8.0 declaration is not the Host version.
   tie-breaker.
 - Ensure route/session errors, unsupported/false/throw OSC 52 outcomes, or
   missing diagnostics yield safe notifications without fallback.
-- Keep the full-text counterfeit residual risk as an Owner decision and the
-  implementation gate as BLOCKED until decided.
+- Keep the full-text counterfeit residual risk explicit as an Owner-accepted
+  limitation; do not describe a matching candidate as authenticated.
 
 ---
 
-## File map (future implementation only)
+## File map (authorized implementation scope)
 
 - `src/tui-diagnostic.ts`: pure public-data parser and candidate selection.
 - `tests/tui-diagnostic.test.ts`: synthetic fixtures for grammar, shapes,
@@ -100,9 +101,8 @@ OpenTUI v0.9.13. The v0.8.0 declaration is not the Host version.
 - `tests/tui.test.ts`: command registration, route gates, clipboard outcomes,
   and enforcement non-interference.
 
-The implementation plan has two logical commit boundaries after the Owner
-decision and implementation authorization. Do not create either commit as part
-of this document-only task.
+The implementation plan has two logical commit boundaries. The current Owner
+request prohibits creating either commit.
 
 ### Task 1: Extract complete diagnostic candidates from active transcript data
 
@@ -255,7 +255,7 @@ means no revert; the caller must provide a known ready state.
 - [ ] **Step 5: Commit Task 1 (only after authorization)**
 
   Commit extractor and tests with a Japanese Conventional Commit message.
-  This commit is not authorized by the current document-only scope.
+  This commit is prohibited by the current Owner request.
 
 ### Task 2: Register and wire explicit palette OSC 52 copy
 
@@ -356,7 +356,7 @@ means no revert; the caller must provide a known ready state.
   exactly as specified. Use fixed safe toast strings. Do not modify source
   enforcement or formatter code.
 
-- [ ] **Step 4: Run focused and full verification (future authorized work)**
+- [ ] **Step 4: Run focused and full verification**
 
   Run:
 
@@ -366,7 +366,7 @@ means no revert; the caller must provide a known ready state.
   bun test tests
   ```
 
-  Expected: all checks pass. This plan does not authorize running them now.
+  Expected: all checks pass. The current Owner request authorizes these tests.
 
 - [ ] **Step 5: Separate manual Host acceptance (future separate authorization)**
 
@@ -379,16 +379,22 @@ means no revert; the caller must provide a known ready state.
 - [ ] **Step 6: Commit Task 2 (only after authorization)**
 
   Commit TUI wiring, verified stubs, and tests with a Japanese Conventional
-  Commit message. This commit is not authorized by the current document-only
-  scope.
+  Commit message. This commit is prohibited by the current Owner request.
 
 ## Implementation gate
 
-**DOCUMENT_REVISION_REQUIRED** is the current document status. Implementation
-readiness remains **BLOCKED** pending Owner decisions on unverified provenance
-and whether proof of Human invocation or terminal focus is required. The
-previously stated approach-A approval is reported in the design, but
-independent approval evidence is **NOT_VERIFIED**. Even after those decisions,
-implementation, tests, Host acceptance, commits, pushes, and GitHub writes each
-require their applicable authorization. Stop after this document remediation;
-do not begin the next task automatically.
+**HOLD CLEARED FOR THE LISTED IMPLEMENTATION AND TESTS.** The Owner approved
+limited adoption: unverified Aegis provenance and possible acceptance of a
+complete grammar-matching synthetic counterfeit are accepted residual risks;
+Human/Palette-origin proof and terminal-focus proof are not required. A Host
+dispatch path other than the Palette may invoke `run`, but Aegis must not
+invoke it automatically. Automatic paste and submission remain prohibited.
+Candidate matching must never be described as provenance authentication or a
+safety guarantee.
+
+Pinned public contracts for OpenCode v2.5.1 and OpenTUI v0.9.13 must be
+confirmed before Task 2 implementation. Implementation and the listed tests
+are authorized by the Owner's request. Manual Host acceptance remains
+**NOT_RUN** and is not authorized. Commits, pushes, GitHub writes, merges, and
+releases are prohibited. Stop after the listed implementation and verification;
+do not start another task.
