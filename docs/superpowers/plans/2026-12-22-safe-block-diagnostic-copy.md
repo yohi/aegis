@@ -3,10 +3,11 @@
 > **Status: IMPLEMENTATION BLOCKED.** This is a future plan, not authorization
 > to implement, run tests, perform Host verification, commit, push, or write to
 > GitHub. Owner must first decide whether syntactic candidate recognition with
-> unverified Aegis provenance is acceptable. If proof of provenance or complete
-> counterfeit rejection is required, this plan must not be implemented as
-> written; return to design without adding RPC, persistence, or formatter
-> changes absent separate authorization.
+> unverified Aegis provenance is acceptable. If proof of provenance, Human
+> invocation, terminal focus, or complete counterfeit rejection is required,
+> this plan must not be implemented as written; return to design without
+> adding RPC, persistence, formatter changes, private-field access, or invented
+> stubs absent separate authorization.
 
 **Goal:** Let an owner explicitly copy one complete, safe-looking Aegis block
 diagnostic candidate from the current route's loaded, active transcript and
@@ -44,6 +45,12 @@ OpenTUI v0.9.13. The v0.8.0 declaration is not the Host version.
 - Exact candidate grammar, message shapes, timestamp ranking, result type,
   Owner residual-risk decision, and test cases are specified in the design and
   repeated below where needed. Do not improvise.
+- Aegis must not invoke the command automatically. `run` is reached when the
+  Host invokes the registered command, then rechecks the current route. Do not
+  claim that this proves a Human/Palette origin or terminal focus: the public
+  keymap has `dispatch(id, input?)` and `run` has no required origin argument.
+  If either proof is required, implementation stays HOLD until an approved,
+  verifiable public contract is identified.
 - A full-text synthetic counterfeit that matches the grammar is
   indistinguishable through existing public APIs. Do not claim text validation
   authenticates Aegis provenance or rejects all forgeries.
@@ -72,8 +79,10 @@ OpenTUI v0.9.13. The v0.8.0 declaration is not the Host version.
   optional `state.content`. Do not concatenate or extract from other fields.
 - Exclude staged-reverted messages, fail closed for unknown boundaries, and
   never use message ID order.
-- Reject candidate timing that has no finite part completion or creation time;
-  parent message creation time is only a tie-breaker.
+- If `part.time.completed` is present but invalid/non-finite, reject without
+  falling back. Only when it is absent may finite `part.time.created` be used.
+  If both are absent, reject. Parent message creation time is only a
+  tie-breaker.
 - Ensure route/session errors, unsupported/false/throw OSC 52 outcomes, or
   missing diagnostics yield safe notifications without fallback.
 - Keep the full-text counterfeit residual risk as an Owner decision and the
@@ -165,9 +174,11 @@ means no revert; the caller must provide a known ready state.
 
 **Ordering:**
 
-- For each structurally valid candidate, choose finite numeric
-  `part.time.completed`; if absent, use finite numeric `part.time.created`.
-- If both part timestamps are absent, invalid, or non-finite, reject candidate.
+- If `part.time.completed` is present, require it to be finite numeric; reject
+  the candidate if it is invalid/non-finite, without fallback.
+- Only if `part.time.completed` is absent, use finite numeric
+  `part.time.created`. If both fields are absent, or the selected value is
+  invalid/non-finite, reject the candidate.
 - If parent `message.time.created` is supplied but not a finite number, reject
   candidate. It is a tie-breaker only, never a fallback.
 - Sort ascending by selected part timestamp, then parent creation timestamp
@@ -201,8 +212,13 @@ means no revert; the caller must provide a known ready state.
   - `selects_latest_part_time_then_parent_and_transcript_order`: verifies
     completed-before-created selection, parent-only tie-break, message order,
     and part order.
-  - `rejects_missing_invalid_and_nonfinite_part_time`: no part time, wrong
-    type, NaN, and Infinity cannot be selected.
+  - `rejects_invalid_completed_without_created_fallback`: present NaN,
+    Infinity, string, or null completion time rejects even when creation time
+    is finite.
+  - `uses_created_only_when_completed_is_absent`: missing completion with
+    finite creation time uses creation time.
+  - `rejects_when_both_part_times_are_absent`: neither completion nor creation
+    time is eligible.
   - `excludes_staged_revert_boundary_and_later_messages`: candidate before
     boundary is eligible; boundary and after are excluded.
   - `returns_unavailable_when_revert_boundary_missing_from_loaded_messages`:
@@ -255,8 +271,14 @@ means no revert; the caller must provide a known ready state.
   `ui.router.current()`, `data.session.get(sessionID)`,
   `data.session.message.list(sessionID)`, route shape, session revert shape,
   assistant/tool message and timestamp types, keymap registration, and toast.
+  In `packages/plugin/src/tui/context.ts`, verify the optional
+  `KeymapCommand.run(input?, event?)` and public `keymap.dispatch(id, input?)`
+  contract; neither proves Palette or Human origin.
 - Verify against the actual Host's OpenTUI v0.9.13 declaration:
   `isOsc52Supported()` and `copyToClipboardOSC52(text)`.
+  The supplied `packages/core/src/renderer.ts` evidence describes terminal
+  focus as private; do not add a focus gate based on private state or assume
+  focus/blur notifications prove initial focus or command origin.
   Do not rely on OpenTUI v0.8.0 as the Host version.
 - Stub only the exact public surface consumed. If the actual declaration
   differs, stop and return to document review; do not invent an API.
@@ -286,6 +308,10 @@ means no revert; the caller must provide a known ready state.
   assert OS clipboard contents or paste success.
 - Never put candidate text, message contents, session ID, or exception detail
   in a toast. Do not change server state or the Tool Result object.
+- Do not claim the public run handler proves Human or Palette origin; the Host
+  may dispatch by ID and the run callback has no required origin argument.
+  This plan checks only that Aegis does not auto-invoke and that a Host run
+  rechecks the current session route. No terminal-focus gate is specified.
 
 - [ ] **Step 1: Write failing command tests**
 
@@ -295,8 +321,10 @@ means no revert; the caller must provide a known ready state.
     fixed ID, `mode: "global"`, `palette: true`, no bind, and no slash action.
   - `copies_latest_visible_diagnostic_from_current_route_session`: route
     session ID is used for both public reads; exact candidate is passed once.
-  - `does_not_read_when_unfocused_or_outside_session_route`: no message/session
-    reads and no copy.
+  - `registration_does_not_invoke_command`: registration by itself does not
+    read session data, call the renderer, or copy.
+  - `run_requires_current_session_route`: a Host run outside a session route
+    performs no session read or copy; a session route is rechecked at run time.
   - `rechecks_route_at_run_time`: route changes after registration; command
     does not use stale route/session state.
   - `respects_staged_revert_and_never_reads_another_session`: only the current
@@ -357,9 +385,10 @@ means no revert; the caller must provide a known ready state.
 ## Implementation gate
 
 **DOCUMENT_REVISION_REQUIRED** is the current document status. Implementation
-readiness remains **BLOCKED** pending the Owner decision on unverified
-provenance. The previously stated approach-A approval is reported in the
-design, but independent approval evidence is **NOT_VERIFIED**. Even after that
-decision, implementation, tests, Host acceptance, commits, pushes, and GitHub
-writes each require their applicable authorization. Stop after this document
-remediation; do not begin the next task automatically.
+readiness remains **BLOCKED** pending Owner decisions on unverified provenance
+and whether proof of Human invocation or terminal focus is required. The
+previously stated approach-A approval is reported in the design, but
+independent approval evidence is **NOT_VERIFIED**. Even after those decisions,
+implementation, tests, Host acceptance, commits, pushes, and GitHub writes each
+require their applicable authorization. Stop after this document remediation;
+do not begin the next task automatically.

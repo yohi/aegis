@@ -109,11 +109,13 @@ genuine diagnostic through the existing public text/message APIs.
   strings found in other fields, or any malformed shape. Never concatenate
   multiple text parts or combine fragments. If any shape is ambiguous, it is
   not a candidate.
-- A candidate requires a finite numeric `part.time.completed`; if absent, use
-  finite numeric `part.time.created`. If both are absent, malformed, or
-  non-finite, reject that candidate. Parent `message.time.created` is only a
-  tie-breaker, never a fallback for missing part timestamps. If a supplied
-  parent timestamp is malformed or non-finite, reject that candidate.
+- If `part.time.completed` is present, it must be a finite number; otherwise
+  reject the candidate without falling back. Only when completed is absent may
+  finite numeric `part.time.created` be used. If completed and created are both
+  absent, or the selected timestamp is invalid or non-finite, reject that
+  candidate. Parent `message.time.created` is only a tie-breaker, never a
+  fallback for missing part timestamps. If a supplied parent timestamp is
+  malformed or non-finite, reject that candidate.
   Sort by the selected part timestamp, then parent creation timestamp when
   present, then transcript message order, then part order. Equal timestamps
   are resolved by these latter fields. Do not use IDs to rank candidates.
@@ -127,17 +129,25 @@ genuine diagnostic through the existing public text/message APIs.
   present, is not provenance authentication. The feature must not claim
   counterfeit rejection. This residual risk is an Owner decision; until
   explicitly accepted, implementation is **HOLD**.
-- Copy only after explicit palette invocation using
-  `context.renderer.copyToClipboardOSC52(text)`, after
+- Copy only when the Host invokes the registered command and the current route
+  is a session route, using `context.renderer.copyToClipboardOSC52(text)`, after
   `context.renderer.isOsc52Supported()` reports support. A return value of
   `true` means the write request was accepted by the renderer; it does not
   verify operating-system clipboard contents or successful paste. Do not add
   readback or another channel. Unsupported, false, or thrown outcomes get a
   non-sensitive failure toast; do not copy via fallback. Success notification,
   if shown, may say only that an OSC 52 write request was sent.
-- Re-check route/session eligibility at command run time even if the command
-  was registered while a session route was active. The command must not
-  inspect, copy, or reveal data while unfocused or outside a session route.
+- Aegis must not invoke the command automatically. At each Host `run`, re-check
+  that the current route is a session route before reading session data.
+- This contract does not prove that a human invoked the command: the public
+  keymap API exposes `dispatch(id, input?)`, while `run` has no required
+  Palette-origin or Human-origin argument. Do not add a terminal-focus
+  requirement or claim that focus state gates `run`; the cited public contract
+  does not establish such a check. A Host call through another dispatch path
+  may therefore invoke the same run handler while the current route is a
+  session route. If proof of Human invocation or terminal focus is required,
+  implementation remains **HOLD** until an approved, verifiable public
+  contract is identified.
 - Preserve existing Block enforcement and diagnostic formatting. TUI,
   route/data, or clipboard failures are best-effort UI failures and cannot
   mutate the blocked Tool Result or server-side enforcement state.
@@ -163,17 +173,22 @@ genuine diagnostic through the existing public text/message APIs.
   a full-text synthetic counterfeit matching every grammar line; a counterfeit
   with a noncanonical Event ID; out-of-range/noncanonical parser offset;
   exact valid candidate with a trailing suffix; extra text and file content;
-  multiple text entries; error plus optional content; timestamp/order ties and
-  missing/invalid timestamps; and thrown/malformed data. The counterfeit test
+  multiple text entries; error plus optional content; timestamp/order ties;
+  completed present but invalid with valid created (reject); completed absent
+  with valid created (use created); neither timestamp (reject); and
+  thrown/malformed data. The counterfeit test
   must demonstrate the limitation: a fully matching fake is accepted as a
   candidate, not that it is authenticated.
 - Tests cover staged-revert before/after boundaries, missing boundary ID,
   unknown/unloaded state, same-session visible diagnostic, no cross-session
   selection, and route/session retrieval failures.
-- Missing candidate, unsupported OSC 52, false write result, thrown write,
-  non-session route, and unfocused invocation produce safe notifications and
-  no fallback. OSC 52 `true` is reported only as request acceptance, not
-  clipboard readback.
+- Registration alone performs no session read or copy; Aegis does not invoke
+  the command automatically. Each Host `run` rechecks the route and performs no
+  session read/copy outside a session route. Tests do not claim to distinguish
+  Palette invocation from programmatic Host dispatch or prove Human intent.
+- Missing candidate, unsupported OSC 52, false write result, thrown write, and
+  non-session route produce safe notifications and no fallback. OSC 52 `true`
+  is reported only as request acceptance, not clipboard readback.
 - No original payload, matched value, URL, header, or newly added session ID is
   extracted from anything except the exact diagnostic candidate. No test uses
   real sensitive data. Existing Block enforcement and formatting are unchanged.
@@ -200,9 +215,22 @@ OpenTUI v0.8.0 are not the Host version and must not be used as implementation
 evidence. No source code, test execution, Host runtime verification, commit,
 push, or GitHub write is authorized by this document revision.
 
+The supplied OpenCode v2.5.1 evidence is
+`packages/plugin/src/tui/context.ts:407–432,463–472`: `KeymapCommand.run`
+accepts optional input/event arguments and `Keymap.dispatch(id, input?)` is
+public. Neither requires or supplies a verified Palette/Human origin. The
+supplied OpenTUI v0.9.13 evidence is
+`packages/core/src/renderer.ts:1310,3740–3759`: terminal focus is private;
+focus/blur notifications do not by themselves prove initial focus or command
+origin. These are reasons not to invent a terminal-focus gate, not guarantees
+that another Host dispatch path cannot run the command.
+
 **Owner decision required:** Choose whether the bounded candidate-only behavior
 with explicitly unverified provenance is acceptable. If not, keep
 implementation blocked pending a separately authorized design for authenticated
 provenance. The previously recorded approval of approach A is reported but
 independent approval evidence is **NOT_VERIFIED**; it does not resolve this
-residual-risk decision.
+residual-risk decision. Separately, if the feature must prove Human invocation
+or terminal focus rather than only avoid Aegis-initiated automatic invocation
+and require a current session route at Host `run`, keep implementation blocked:
+the public dispatch/run contract cited here does not prove that property.
