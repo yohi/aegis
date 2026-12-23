@@ -127,7 +127,35 @@ declare module "@opencode/plugin/tui" {
           definition: Definition,
         ): OpenCodePluginStub.RpcClient<Definition>
       }
+      readonly data: {
+        readonly session: {
+          get(sessionID: string): unknown
+          readonly message: {
+            list(sessionID: string): readonly unknown[]
+          }
+        }
+      }
+      readonly keymap: {
+        layer(factory: () => {
+          readonly mode: "global"
+          readonly commands: readonly {
+            readonly id: string
+            readonly title: string
+            readonly description: string
+            readonly enabled: boolean
+            readonly palette: true
+            readonly run: (input?: string, event?: unknown) => void | Promise<void>
+          }[]
+        }): void
+      }
+      readonly renderer: {
+        isOsc52Supported(): boolean
+        copyToClipboardOSC52(text: string): boolean
+      }
       readonly ui: {
+        readonly router: {
+          current(): { readonly type: string; readonly sessionID?: string }
+        }
         readonly toast: {
           show(options: {
             readonly title?: string
