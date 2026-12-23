@@ -17,7 +17,8 @@ provenance authentication.
   metadata or other fields.
 - Goal: bound the candidate grammar and size, and reject ambiguous, malformed,
   or unavailable transcript state without copying.
-- Goal: use only the public OSC 52 renderer API after explicit user invocation.
+- Goal: use only the public OSC 52 renderer API after the Host invokes the
+  registered command; Aegis itself never invokes it automatically.
 - Non-goal: prove that a matching candidate was generated or re-inspected by
   Aegis. The public message data and text format do not establish that fact.
 - Non-goal: automatically insert or submit text in the prompt.
@@ -30,7 +31,7 @@ provenance authentication.
 
 | Approach | Benefits | Costs |
 | --- | --- | --- |
-| Read the active session's public transcript and copy only strict-format candidates (selected; Owner approved limited adoption) | No new server-to-TUI transport or persistence; retains explicit user action | A text match cannot authenticate Aegis provenance; a fully matching synthetic counterfeit may be accepted as an unauthenticated candidate |
+| Read the active session's public transcript and copy only strict-format candidates (selected; Owner approved limited adoption) | No new server-to-TUI transport or persistence; requires Host command dispatch | A text match cannot authenticate Aegis provenance; a fully matching synthetic counterfeit may be accepted as an unauthenticated candidate |
 | Add an authenticated structured server-to-TUI diagnostic channel | Could potentially distinguish generated events | No existing public caller/session authentication contract establishes this; would require new transport or server changes, both outside this authorization |
 | Automatically place the diagnostic in the prompt | Fewer user actions | No verified public prompt-insertion contract; silently changes conversation context |
 
@@ -88,6 +89,12 @@ genuine diagnostic through the existing public text/message APIs.
   continue. Read `data.session.get(sessionID)` and
   `data.session.message.list(sessionID)` for that same route session; do not
   select from another session, trigger additional sync, or infer missing data.
+- The public message-list API can return `[]` before transcript data is loaded
+  and exposes no separate loaded-state signal. Treat every empty list response
+  as unavailable and do not copy. A non-empty loaded list with no eligible
+  candidate is none. A genuinely empty Session cannot be distinguished from an
+  unloaded list through this API and is therefore also unavailable. Do not add
+  synchronization or private cache inspection to distinguish these cases.
 - Define “latest” as latest among candidates in the currently loaded and
   active transcript only, not the latest across all session history.
 - Apply the staged-revert boundary from `session.get(sessionID).revert.messageID`:
@@ -159,8 +166,10 @@ genuine diagnostic through the existing public text/message APIs.
   does not paste or submit automatically.
 - Only the current route's loaded transcript is considered. Revert boundary
   exclusion is based on transcript order. Unknown/missing boundary or
-  route/session data produces unavailable and no copy, sync, or other-session
-  lookup.
+  route/session data, including an empty message-list response, produces
+  unavailable and no copy, sync, or other-session lookup. A non-empty list with
+  no candidate produces none; a genuinely empty Session remains
+  indistinguishable from an unloaded list and unavailable.
 - “Latest” means latest eligible candidate in that loaded, active transcript,
   using the specified part timestamp, parent timestamp tie-breaker, and
   transcript/part order. Missing/invalid required part time is rejected.

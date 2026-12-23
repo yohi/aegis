@@ -234,6 +234,13 @@ test("leaves_clipboard_untouched_without_candidate", async () => {
   expect(harness.toasts.at(-1)?.message).toBe("No eligible Aegis block diagnostic was found.")
 })
 
+test("treats_empty_host_message_list_as_unavailable", async () => {
+  const harness = contextHarness({ messages: [] })
+  await harness.commands()[0].run()
+  expect(harness.copies).toEqual([])
+  expect(harness.toasts.at(-1)?.message).toBe("Diagnostic unavailable for the current session.")
+})
+
 test("reports_missing_false_and_throw_osc52_safely", async () => {
   for (const harness of [
     contextHarness({ supported: false }),

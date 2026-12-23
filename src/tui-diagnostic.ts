@@ -87,24 +87,25 @@ function isDiagnostic(text: string): boolean {
 function extractPart(partValue: unknown, messageValue: Record<string, unknown>, messageIndex: number, partIndex: number): Candidate | undefined {
   const part = record(partValue)
   if (!part || part.type !== "tool" ||
+    typeof part.id !== "string" || typeof part.name !== "string" ||
     !hasOnlyKeys(part, ["type", "id", "name", "executed", "native", "state", "time"])) return undefined
   const state = record(part.state)
   const time = record(part.time)
-  if (!state || !time) return undefined
+  if (!state || !time || typeof time.created !== "number" || !Number.isFinite(time.created)) return undefined
 
   let text: unknown
   if (state.status === "completed") {
     if (!hasOnlyKeys(state, ["status", "input", "content", "metadata"]) ||
-      !Array.isArray(state.content) || state.content.length !== 1) return undefined
+      !record(state.input) || !Array.isArray(state.content) || state.content.length !== 1) return undefined
     const content = record(state.content[0])
     if (!content || !hasOnlyKeys(content, ["type", "text"]) || content.type !== "text" ||
       typeof content.text !== "string") return undefined
     text = content.text
   } else if (state.status === "error") {
     if (!hasOnlyKeys(state, ["status", "input", "error", "content", "metadata"]) ||
-      Object.hasOwn(state, "content")) return undefined
+      !record(state.input) || Object.hasOwn(state, "content")) return undefined
     const error = record(state.error)
-    if (!error || typeof error.message !== "string") return undefined
+    if (!error || typeof error.type !== "string" || typeof error.message !== "string") return undefined
     text = error.message
   } else {
     return undefined
@@ -150,6 +151,7 @@ export function findLatestAegisDiagnostic(input: TranscriptLookup): DiagnosticLo
   try {
     if (!input || input.kind === "unavailable") return { kind: "unavailable" }
     if (input.kind !== "ready" || !Array.isArray(input.messages)) return { kind: "unavailable" }
+    if (input.messages.length === 0) return { kind: "unavailable" }
 
     let end = input.messages.length
     if (input.revertMessageID !== undefined) {

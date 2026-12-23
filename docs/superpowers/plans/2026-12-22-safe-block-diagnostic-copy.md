@@ -31,8 +31,8 @@ OpenTUI v0.9.13. The v0.8.0 declaration is not the Host version.
 
 ## Global constraints
 
-- Scope is implementation planning only. This document revision does not
-  authorize implementation or test execution.
+- This plan records the limited Owner authorization stated above; it does not
+  authorize work beyond the listed files, tests, and boundaries.
 - Use only the active route session's public data APIs; no private Host
   structures, extra synchronization, another-session search, or fallback
   inference.
@@ -43,6 +43,12 @@ OpenTUI v0.9.13. The v0.8.0 declaration is not the Host version.
   and all later transcript entries. Missing boundary ID, unknown/unloaded
   revert state, failed route/session fetch, or malformed required data returns
   unavailable. Never compare IDs lexically.
+- The public `data.session.message.list(sessionID)` API can return an empty
+  array before transcript data is loaded and exposes no separate loaded-state
+  signal. Treat every empty response as unavailable with no copy. A non-empty
+  list with no eligible candidate is none. A genuinely empty Session cannot be
+  distinguished from unloaded state and is also unavailable. Do not add sync
+  or inspect private cache state.
 - Exact candidate grammar, message shapes, timestamp ranking, result type,
   Owner residual-risk decision, and test cases are specified in the design and
   repeated below where needed. Do not improvise.
@@ -257,7 +263,7 @@ means no revert; the caller must provide a known ready state.
   Commit extractor and tests with a Japanese Conventional Commit message.
   This commit is prohibited by the current Owner request.
 
-### Task 2: Register and wire explicit palette OSC 52 copy
+### Task 2: Register Palette-available OSC 52 copy command
 
 **Files:**
 
@@ -299,7 +305,8 @@ means no revert; the caller must provide a known ready state.
   it to `findLatestAegisDiagnostic`. No other session ID, additional sync,
   fallback lookup, or ID-order approximation is allowed.
 - Route/session throw, missing session/message data, unknown revert state, or
-  absent boundary ID maps to a fixed safe unavailable toast and no copy.
+  absent boundary ID, or an empty message-list response maps to a fixed safe
+  unavailable toast and no copy.
   Known transcript with no candidate maps to a fixed no-diagnostic toast and
   no copy.
 - Check OSC 52 support, then call `copyToClipboardOSC52(text)` once. Unsupported,
@@ -333,6 +340,9 @@ means no revert; the caller must provide a known ready state.
     malformed, or thrown lookups safely stop before copy.
   - `leaves_clipboard_untouched_without_candidate`: none/unavailable do not
     call renderer copy.
+  - `treats_empty_host_message_list_as_unavailable`: empty list response
+    reports unavailable and does not copy; a known non-empty list without a
+    candidate reports no diagnostic.
   - `reports_missing_false_and_throw_osc52_safely`: unsupported, false return,
     missing method, and throw produce a fixed non-sensitive toast and no
     fallback.

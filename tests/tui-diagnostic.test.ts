@@ -26,7 +26,7 @@ function toolPart(
     ? {
         status: "error",
         input: {},
-        error: { name: "ToolError", message: options.errorMessage ?? text },
+        error: { type: "synthetic-error", message: options.errorMessage ?? text },
         ...(options.content === undefined ? {} : { content: options.content }),
       }
     : {
@@ -89,6 +89,66 @@ test("returns_normal_completed_formatter_fixture", () => {
 test("returns_normal_error_formatter_fixture", () => {
   const part = toolPart(defaultText, { status: "error" })
   expect(findLatestAegisDiagnostic(lookup([message([part])]))).toEqual({ kind: "found", text: defaultText })
+})
+
+test("returns_unavailable_for_empty_message_list", () => {
+  expect(findLatestAegisDiagnostic(lookup([]))).toEqual({ kind: "unavailable" })
+})
+
+test("rejects_tool_parts_missing_or_mistyping_required_fields", () => {
+  const missingID = toolPart(defaultText)
+  delete (missingID as { id?: string }).id
+
+  const wrongID = { ...toolPart(defaultText), id: 42 }
+  const missingName = toolPart(defaultText)
+  delete (missingName as { name?: string }).name
+  const wrongName = { ...toolPart(defaultText), name: 42 }
+
+  const missingInput = toolPart(defaultText)
+  delete (missingInput.state as { input?: unknown }).input
+
+  const wrongInput = {
+    ...toolPart(defaultText),
+    state: { ...toolPart(defaultText).state, input: "not-a-record" },
+  }
+
+  const missingCreated = toolPart(defaultText, { completed: 20 })
+  delete (missingCreated.time as { created?: unknown }).created
+
+  for (const part of [missingID, wrongID, missingName, wrongName, missingInput, wrongInput, missingCreated]) {
+    expect(findLatestAegisDiagnostic(lookup([message([part])]))).toEqual({ kind: "none" })
+  }
+})
+
+test("rejects_error_state_missing_or_mistyping_required_fields", () => {
+  const missingInput = toolPart(defaultText, { status: "error" })
+  delete (missingInput.state as { input?: unknown }).input
+
+  const missingType = {
+    ...toolPart(defaultText, { status: "error" }),
+    state: {
+      ...toolPart(defaultText, { status: "error" }).state,
+      error: { message: defaultText },
+    },
+  }
+  const wrongType = {
+    ...toolPart(defaultText, { status: "error" }),
+    state: {
+      ...toolPart(defaultText, { status: "error" }).state,
+      error: { type: 42, message: defaultText },
+    },
+  }
+  const missingMessage = {
+    ...toolPart(defaultText, { status: "error" }),
+    state: {
+      ...toolPart(defaultText, { status: "error" }).state,
+      error: { type: "synthetic-error" },
+    },
+  }
+
+  for (const part of [missingInput, missingType, wrongType, missingMessage]) {
+    expect(findLatestAegisDiagnostic(lookup([message([part])]))).toEqual({ kind: "none" })
+  }
 })
 
 test("accepts_reason_and_parser_with_the_exact_reason_specific_next_line", () => {
