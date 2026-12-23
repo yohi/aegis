@@ -242,17 +242,23 @@ test("treats_empty_host_message_list_as_unavailable", async () => {
 })
 
 test("reports_missing_false_and_throw_osc52_safely", async () => {
-  for (const harness of [
-    contextHarness({ supported: false }),
-    contextHarness({ copyResult: false }),
-    contextHarness({ throwOn: "copy" }),
-    contextHarness({ throwOn: "support" }),
-    contextHarness({ omitSupport: true }),
-    contextHarness({ omitCopy: true }),
-  ]) {
+  const cases: {
+    options: Parameters<typeof contextHarness>[0]
+    expectedCopies: string[]
+  }[] = [
+    { options: { supported: false }, expectedCopies: [] },
+    { options: { copyResult: false }, expectedCopies: [safeText] },
+    { options: { throwOn: "copy" }, expectedCopies: [safeText] },
+    { options: { throwOn: "support" }, expectedCopies: [] },
+    { options: { omitSupport: true }, expectedCopies: [] },
+    { options: { omitCopy: true }, expectedCopies: [] },
+  ]
+  for (const { options, expectedCopies } of cases) {
+    const harness = contextHarness(options)
     await harness.commands()[0].run()
     expect(harness.toasts.at(-1)?.message).toBe("OSC 52 clipboard write request failed.")
     expect(harness.toasts.some(({ message }) => message.includes("abcdef12"))).toBe(false)
+    expect(harness.copies).toEqual(expectedCopies)
   }
 })
 

@@ -205,6 +205,26 @@ test("rejects_exact_candidate_with_suffix_or_extra_text", () => {
   }
 })
 
+test("rejects_overlong_text_before_utf8_encoding", () => {
+  const OriginalTextEncoder = globalThis.TextEncoder
+  let encoderCalls = 0
+  globalThis.TextEncoder = class extends OriginalTextEncoder {
+    constructor() {
+      super()
+      encoderCalls += 1
+    }
+  }
+
+  try {
+    expect(findLatestAegisDiagnostic(lookup([candidate(`${defaultText}${"x".repeat(1025)}`)]))).toEqual({
+      kind: "none",
+    })
+    expect(encoderCalls).toBe(0)
+  } finally {
+    globalThis.TextEncoder = OriginalTextEncoder
+  }
+})
+
 test("rejects_extra_file_or_text_and_multiple_content_items", () => {
   const contentCases = [
     [{ type: "text", text: defaultText }, { type: "file", uri: "file://synthetic", mime: "text/plain" }],

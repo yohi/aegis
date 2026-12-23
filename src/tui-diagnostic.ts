@@ -49,6 +49,7 @@ function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[])
 }
 
 function isDiagnostic(text: string): boolean {
+  if (text.length > 1024) return false
   if (new TextEncoder().encode(text).byteLength > 1024) return false
   const lines = text.split("\n")
   if (lines.some((line) => line.length === 0) || lines[0] !== marker) return false
