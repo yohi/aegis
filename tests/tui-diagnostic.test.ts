@@ -165,6 +165,11 @@ test("accepts_reason_and_parser_with_the_exact_reason_specific_next_line", () =>
   expect(findLatestAegisDiagnostic(lookup([candidate(text)]))).toEqual({ kind: "found", text })
 })
 
+test("accepts_reason_codes_containing_digits", () => {
+  const text = defaultText.replace("Inspection:", "Reason: INVALID_UTF8.\nInspection:")
+  expect(findLatestAegisDiagnostic(lookup([candidate(text)]))).toEqual({ kind: "found", text })
+})
+
 test("rejects_marker_only_fallback", () => {
   expect(findLatestAegisDiagnostic(lookup([candidate(marker)]))).toEqual({ kind: "none" })
 })

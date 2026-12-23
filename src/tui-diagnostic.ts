@@ -57,7 +57,7 @@ function isDiagnostic(text: string): boolean {
   let index = 2
   let reason: string | undefined
   if (lines[index]?.startsWith("Reason: ")) {
-    const match = /^Reason: ([A-Z_]+)\.$/.exec(lines[index] ?? "")
+    const match = /^Reason: ([A-Z0-9_]+)\.$/.exec(lines[index] ?? "")
     if (!match || !reasons.has(match[1]!)) return false
     reason = match[1]
     index += 1
