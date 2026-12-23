@@ -1,6 +1,6 @@
 {
   "name": "@yohi/aegis",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Deterministic security plugin for OpenCode V2 that redacts or blocks sensitive data before it reaches the LLM provider.",
   "type": "module",
   "main": "./dist/server.js",
