@@ -403,6 +403,55 @@ describe("Issue #27: a strict JSON fragment before a separator", () => {
   })
 })
 
+describe("Issue #27: string values of a strict JSON fragment next to a candidate", () => {
+  const code: Partial<AegisConfig> = { fieldRules: { "customer code": "BLOCK" } }
+  const field = `'customer code': '${OPAQUE}'`
+  const fragments: Record<string, [string, Partial<AegisConfig>?]> = {
+    "array element": [JSON.stringify([field])],
+    "object value": [JSON.stringify({ text: field })],
+    "deep value": [JSON.stringify({ a: [{ b: field }] })],
+    "double quotes": [JSON.stringify({ text: `"customer code": "${OPAQUE}"` })],
+    "JSON inside a string": [JSON.stringify({ text: JSON.stringify([field]) })],
+    "text with its own JSON": [JSON.stringify({ text: `see [1] ${field}` })],
+    "table text": [JSON.stringify({ text: `a,b\n${field},1\nc,d` })],
+    "joined name": [`["+ 'custom'${" ".repeat(3_000)}+'er code' /* n */: '${OPAQUE}' , "]`],
+    "column rule": [JSON.stringify([field]), { columnRules: { "customer code": "REDACT" } }],
+    "path rule": [JSON.stringify([field]), { pathRules: { "*.customer code": "REDACT" } }],
+    "built-in name": [JSON.stringify([`password: ${OPAQUE}`]), {}],
+    "quoted value with spaces": [JSON.stringify([`password='a b ${OPAQUE}'`]), {}],
+    "existing marker": [JSON.stringify([`password=[AEGIS_REDACTED] ${OPAQUE}`]), {}],
+    "explicit fence": [fence("json", JSON.stringify({ text: field }))],
+  }
+  for (const [name, [fragment, config = code]] of Object.entries(fragments)) {
+    test(`blocks: ${name}`, () => {
+      for (const text of [`f({ a: 'x' })\n${fragment}\n`, `t\n${fragment}\nf({ a: 'x' })`]) {
+        const result = run(text, config)
+        expect(result.decision).toBe("BLOCK")
+        expect(JSON.stringify(result)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  test("redacted fields and values stay redacted, not blocked", () => {
+    for (const value of [{ password: OPAQUE }, { a: [{ password: `password: ${OPAQUE}` }] }, [`password=${OPAQUE}`],
+      { text: `run --password=${OPAQUE} now` }, { text: `password='${OPAQUE}' and more` }, [`password = "${OPAQUE}"`], { text: JSON.stringify({ password: OPAQUE }) }]) {
+      const result = run(`f({ a: 'x' }) ${JSON.stringify(value)} end`)
+      expect(result.decision).toBe("REDACT")
+      expect(JSON.stringify(result)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("other strings, and fragments without a candidate, are unchanged", () => {
+    for (const value of [{ text: "note: hello" }, ["'customer name': 'y'"], { text: "customer code" }, { password: "" }]) {
+      expect(run(`f({ a: 'x' }) ${JSON.stringify(value)} end`, code).decision).toBe("ALLOW")
+    }
+    expect(run(`t ${JSON.stringify({ text: field })} end`, code).decision).toBe("ALLOW")
+    expect(run(JSON.stringify({ text: field }), code).decision).toBe("ALLOW")
+    // Separate strings of one document are separate texts.
+    expect(run(JSON.stringify({ a: "f({ a: 'x' })", b: field }), code).decision).toBe("ALLOW")
+  })
+})
+
 describe("Issue #27: comments inside a classified candidate", () => {
   test("whole-text patterns still cover comments and spans crossing them", () => {
     const opaque = { customPatterns: { p: { pattern: OPAQUE, category: "synthetic" } } }

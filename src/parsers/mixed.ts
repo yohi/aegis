@@ -1,5 +1,6 @@
 import { fieldRuleForKey } from "../scanners/patterns"
 import { isBracketedText } from "./detect"
+import { REDACTED } from "./markers"
 import { inspectShellText } from "./text"
 import { matchNonJson } from "./nonjson"
 import {
@@ -1040,9 +1041,10 @@ function irregularRuleNames(ctx: InspectContext): string[] {
  * a field. Names are read whole, then checked by the ordinary field rules.
  * Only separators inside `ranges` count, but a name is read from the complete
  * text: a strictly inspected fragment such as `["name"]` can itself be a key.
+ * With `redacted`, a value that inspection already replaced is not a finding.
  */
 function hasSensitiveFieldName(
-  text: string, ranges: readonly TextRange[], irregular: readonly string[], ctx: InspectContext,
+  text: string, ranges: readonly TextRange[], irregular: readonly string[], ctx: InspectContext, redacted = false,
 ): boolean {
   accountWork(ctx, ranges.reduce((length, range) => length + range.end - range.start, 0))
   const longest = irregular.reduce((length, name) => Math.max(length, name.length + 1), 0)
@@ -1073,6 +1075,7 @@ function hasSensitiveFieldName(
     while (range < ranges.length && ranges[range].end <= match.index) range++
     if (range === ranges.length) break
     if (match.index < ranges[range].start) continue
+    if (redacted && text.startsWith(REDACTED, match.index + 1)) continue
     // Directly after another separator only a configured name can end.
     if (/[:=]/.test(text[match.index - 1] ?? "")) {
       if (endsWithRuleName(match.index)) return true
@@ -1118,6 +1121,8 @@ export function inspectMixedText(
   let fenceIndex = 0
   let sourceFenceIndex = 0
   let classified: number | undefined
+  const embedded = ctx.embeddedText ?? []
+  const embeddedStart = embedded.length
   const plainRanges: TextRange[] = []
   const appendPlain = (end: number) => {
     const plain = text.slice(cursor, end)
@@ -1132,7 +1137,10 @@ export function inspectMixedText(
     accountWork(ctx, 64)
     appendPlain(start)
     const original = text.slice(start, end)
+    const outer = ctx.embeddedText
+    ctx.embeddedText = embedded
     const value = inspect(original, format, start, evidence)
+    ctx.embeddedText = outer
     accountWork(ctx, Math.max(0, utf8ByteLength(value) - utf8ByteLength(original)))
     parts.push(value)
     cursor = end
@@ -1196,9 +1204,12 @@ export function inspectMixedText(
   }
   appendPlain(text.length)
   // Before classification existed, such a candidate blocked the whole text and
-  // thereby also protected fields around it that no parser had interpreted.
+  // thereby also protected fields around it that no parser had interpreted,
+  // including those described inside the string values of strict fragments.
   const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
-  if (classified !== undefined && hasSensitiveFieldName(text, plainRanges, irregular, ctx)) {
+  if (classified !== undefined && (hasSensitiveFieldName(text, plainRanges, irregular, ctx) ||
+      embedded.slice(embeddedStart).some((leaf) =>
+        hasSensitiveFieldName(leaf.text, [{ start: 0, end: leaf.text.length }], irregular, ctx, leaf.redacted)))) {
     throw new InspectionBlocked("nested_json_parse_failed", {
       format: "json",
       stage: "strict_parse",

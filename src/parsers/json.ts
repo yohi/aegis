@@ -137,9 +137,24 @@ function inspectStringLeaf(text: string, depth: number, findings: { count: numbe
   checkDeadline(ctx)
   const format = detectFormat(text)
   if (format === "json" || format === "mcp" || format === "jsonl" || format === "csv" || format === "sql-table") {
-    return inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
+    const inspected = inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
+    // The strings of nested JSON are collected on their own.
+    return format === "csv" || format === "sql-table" ? collectEmbedded(text, inspected, ctx) : inspected
   }
-  return inspectMixedContent(text, ctx, findings, depth)
+  return collectEmbedded(text, inspectMixedContent(text, ctx, findings, depth), ctx)
+}
+
+/** Strict parsing proves the string, not the fields its text may describe.
+ * Keep the text so the enclosing mixed text can check it if necessary.
+ */
+function collectEmbedded(text: string, inspected: string, ctx: InspectContext): string {
+  if (ctx.embeddedText && /[:=]/.test(inspected)) {
+    // A quoted value with spaces or delimiters may be replaced only in part.
+    const partial = /[:=]\s*(["'\x60])(?![^\s"'\x60\\,;]*\1)/.test(text)
+    const redacted = inspected !== text && !text.includes(REDACTED) && !partial
+    ctx.embeddedText.push({ text: inspected, redacted })
+  }
+  return inspected
 }
 
 /** Inspect actual embedded structures under the same budgets and field rules. */

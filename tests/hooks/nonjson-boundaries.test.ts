@@ -152,8 +152,9 @@ describe("Issue #27: Skill and subagent results", () => {
 for (const [title, key] of [
   ["a field name that is too long to read", `password.${"x".repeat(1_100)}`],
   ["a double-quoted computed key", '["password"]'],
+  ["a field inside a JSON string value", `"c": 1 }) ${JSON.stringify({ text: `password: '${OPAQUE}'` })} y({ a, note`],
 ] as const) describe(`Issue #27: ${title}`, () => {
-  const text = `x({ a, b: ['x'], ${key}: '${OPAQUE}' })`
+  const text = `x({ a, b: ['x'], ${key}: '${key.includes(OPAQUE) ? "x" : OPAQUE}' })`
 
   test("HTTP request blocks without exposing content", async () => {
     const { records, error } = await send(JSON.stringify({ content: text }))
