@@ -1283,7 +1283,7 @@ function countOf(text: string, ch: string, start: number, end: number): number {
  * `before` and `total` count each quote before the value and in the text.
  */
 function isCompleteValue(value: string, before: readonly number[], total: readonly number[]): boolean {
-  if (/^[:=]|\\/.test(value)) return false
+  if (/(?:^[:=])|\\/.test(value)) return false
   if ((value.match(/[([{]/g)?.length ?? 0) > (value.match(/[)\]}]/g)?.length ?? 0)) return false
   return quotes.every((quote, i) => {
     const inside = countOf(value, quote, 0, value.length)
