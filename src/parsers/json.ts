@@ -111,10 +111,10 @@ function walkJson(
     const decision = surfaceDecision(key, path, ctx)
     // `path` already ends with `key`: this is the path as documented.
     const documented = pathDecision(path, ctx)
+    const repeated = pathDecision([...path, key], ctx)
     if (decision === "BLOCK" || documented === "BLOCK") throw new InspectionBlocked(`field_rule_block:${key}`)
     if (value !== null && value !== undefined && value !== "") {
-      if (decision === "REDACT") return redactField(key, findings, ctx)
-      if (documented === "REDACT") {
+      if (documented === "REDACT" || repeated === "REDACT") {
         // Inspect first, so that rules below, parse failures and allowlist
         // names still apply. Then drop the whole value as one finding.
         const count = findings.count
@@ -124,6 +124,7 @@ function walkJson(
         ctx.detections.length = recorded
         return redactField(key, findings, ctx)
       }
+      if (decision === "REDACT") return redactField(key, findings, ctx)
     }
   }
 

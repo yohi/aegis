@@ -161,6 +161,41 @@ describe("a newly matching parent does not hide a BLOCK below it", () => {
   })
 })
 
+describe("a repeated-key path REDACT still inspects descendants", () => {
+  const pathCases: Rules[] = [
+    { "wrap.*": "REDACT" },
+    { "wrap.**": "REDACT" },
+    { "**": "REDACT" },
+  ]
+
+  for (const pathRules of pathCases) {
+    test(`${Object.keys(pathRules)[0]} does not hide a field BLOCK below it`, async () => {
+      await expectBoth(
+        { pathRules, fieldRules: { password: "BLOCK" } },
+        { wrap: { password: V } },
+        "BLOCK",
+      )
+    })
+
+    test(`${Object.keys(pathRules)[0]} does not hide a nested parse failure`, async () => {
+      await expectBoth(
+        { pathRules },
+        { wrap: { raw: `result {"note": ${V}}` } },
+        "BLOCK",
+      )
+    })
+
+    test(`${Object.keys(pathRules)[0]} does not hide a database allowlist violation`, async () => {
+      const source = { type: "database" as const, allowlist: ["wrap"] }
+      await expectBoth(
+        { pathRules, sensitiveSources: { read: source, synthetic: source } },
+        { wrap: { other: V } },
+        "BLOCK",
+      )
+    })
+  }
+})
+
 describe("unrelated input and defaults", () => {
   test("a request the rules do not name is sent unchanged", async () => {
     const body = JSON.stringify({ users: { note: "ok" }, user: { notes: "ok" }, note: "ok" })

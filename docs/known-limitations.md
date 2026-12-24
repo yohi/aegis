@@ -56,8 +56,11 @@ Detection covers common field names and credential patterns. Obfuscated, split, 
 - A path `ALLOW` written as the documented path does not lift built-in name
   redaction. See [Path patterns](configuration.md#path-patterns).
 - `**` is evaluated only as the last segment; elsewhere the rule matches nothing.
-- When a value is redacted because of its own name, rules below it are not
-  evaluated.
+- When a value is redacted because of its own field name, rules below it are
+  not evaluated. A `pathRules` or `sensitivePaths` REDACT match, through either
+  the documented path or the repeated-last-key form, inspects descendants
+  first so that child BLOCK rules, nested parse failures, and database
+  allowlist checks still apply.
 
 ## Block Console
 

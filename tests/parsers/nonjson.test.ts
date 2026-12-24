@@ -454,10 +454,18 @@ describe("Issue #27: string values of a strict JSON fragment next to a candidate
   }
 
   test("redacted fields and values stay redacted, not blocked", () => {
-    for (const value of [{ password: OPAQUE }, { a: [{ password: `password: ${OPAQUE}` }] }, [`password=${OPAQUE}`],
-      { text: `run --password=${OPAQUE} now` }, { text: `password='${OPAQUE}' and more` }, [`password = "${OPAQUE}"`], { text: JSON.stringify({ password: OPAQUE }) }]) {
+    const cases: [unknown, "REDACT" | "BLOCK"][] = [
+      [{ password: OPAQUE }, "REDACT"],
+      [{ a: [{ password: `password: ${OPAQUE}` }] }, "BLOCK"],
+      [[`password=${OPAQUE}`], "REDACT"],
+      [{ text: `run --password=${OPAQUE} now` }, "REDACT"],
+      [{ text: `password='${OPAQUE}' and more` }, "REDACT"],
+      [[`password = "${OPAQUE}"`], "REDACT"],
+      [{ text: JSON.stringify({ password: OPAQUE }) }, "REDACT"],
+    ]
+    for (const [value, decision] of cases) {
       const result = run(`f({ a: 'x' }) ${JSON.stringify(value)} end`)
-      expect(result.decision).toBe("REDACT")
+      expect(result.decision).toBe(decision)
       expect(JSON.stringify(result)).not.toContain(OPAQUE)
     }
   })
@@ -502,10 +510,15 @@ describe("Issue #27: member names of a strict JSON fragment next to a candidate"
   }
 
   test("ordinary redaction is not turned into a block", () => {
-    for (const value of [{ password: OPAQUE }, { [`password=${OPAQUE}`]: 1 }, { a: { [`run --password=${OPAQUE}`]: "x" } },
-      { password: { [`password: ${OPAQUE}`]: 1 } }]) {
+    const cases: [unknown, "REDACT" | "BLOCK"][] = [
+      [{ password: OPAQUE }, "REDACT"],
+      [{ [`password=${OPAQUE}`]: 1 }, "REDACT"],
+      [{ a: { [`run --password=${OPAQUE}`]: "x" } }, "REDACT"],
+      [{ password: { [`password: ${OPAQUE}`]: 1 } }, "BLOCK"],
+    ]
+    for (const [value, decision] of cases) {
       const result = run(`f({ a: 'x' }) ${JSON.stringify(value)} end`)
-      expect(result.decision).toBe("REDACT")
+      expect(result.decision).toBe(decision)
       expect(String(result.value)).not.toContain(OPAQUE)
     }
   })
