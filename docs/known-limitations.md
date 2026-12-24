@@ -51,6 +51,17 @@ If Aegis is not loaded, no hooks are registered and no protection is applied. Fa
 
 Detection covers common field names and credential patterns. Obfuscated, split, encoded, or previously unknown secret formats may not be detected.
 
+## Path Rules
+
+- A path `ALLOW` written as the documented path does not lift built-in name
+  redaction. See [Path patterns](configuration.md#path-patterns).
+- `**` is evaluated only as the last segment; elsewhere the rule matches nothing.
+- When a value is redacted because of its own field name, rules below it are
+  not evaluated. A `pathRules` or `sensitivePaths` REDACT match, through either
+  the documented path or the repeated-last-key form, inspects descendants
+  first so that child BLOCK rules, nested parse failures, and database
+  allowlist checks still apply.
+
 ## Block Console
 
 `/aegis` reads the newest 500 messages of the current session and lists text

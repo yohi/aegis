@@ -199,7 +199,6 @@ describe("HTTP block location honors field and path rules for tool names", () =>
   const referenced: [string, Partial<AegisConfig>][] = [
     ["a field REDACT", { fieldRules: { name: "REDACT" } }],
     ["a path REDACT written as documented", { pathRules: { "messages.tool_calls.function.name": "REDACT" } }],
-    ["a path BLOCK written as documented", { pathRules: { "messages.tool_calls.function.name": "BLOCK" } }],
     ["a path REDACT in the form the engine matches", { pathRules: { "messages.tool_calls.function.name.name": "REDACT" } }],
     ["a field REDACT above the name", { fieldRules: { tool_calls: "REDACT" } }],
     ["a path REDACT above the name", { pathRules: { "messages.tool_calls": "REDACT" } }],
@@ -210,6 +209,11 @@ describe("HTTP block location honors field and path rules for tool names", () =>
       await expectWithheld(chat(BROKEN), config, "messages[1].content", nested)
     })
   }
+
+  test("a path BLOCK written as documented reports the blocked call name", async () => {
+    await expectWithheld(chat(BROKEN), { pathRules: { "messages.tool_calls.function.name": "BLOCK" } },
+      "messages[0].tool_calls[0].function.name", "POLICY_BLOCK")
+  })
 
   test("referenced names in Responses and Anthropic shapes are withheld", async () => {
     await expectWithheld(responses, { fieldRules: { name: "REDACT" } }, "input[1].output", nested)
