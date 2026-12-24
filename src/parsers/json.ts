@@ -65,6 +65,7 @@ export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
 /** Running out of a budget says nothing about the value being read at the time. */
 const UNLOCATED = new Set([
   "size_limit_exceeded", "work_budget_exceeded", "inspection_deadline_exceeded", "cycle_detected",
+  "max_depth_exceeded",
 ])
 
 function locate(root: unknown, trail: Trail, reason: string, ctx: InspectContext): SafeLocation | undefined {

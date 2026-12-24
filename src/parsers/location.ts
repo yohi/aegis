@@ -117,19 +117,35 @@ function calledToolName(root: Record<string, unknown>, callID: string): FoundNam
     for (const item of list) {
       const entry = record(item)
       if (!entry) continue
-      const calls: [unknown, string[]][] = [[entry, [key]]]
-      for (const part of ["content", "tool_calls"]) {
-        const values = entry[part]
-        if (Array.isArray(values)) {
-          for (const value of values) calls.push([value, [key, part]])
+      const calls: [unknown, string[], "direct" | "function"][] = []
+      if (key === "input" && entry.type === "function_call") {
+        calls.push([entry, [key], "direct"])
+      }
+      const content = entry.content
+      if (Array.isArray(content)) {
+        for (const value of content) {
+          const part = record(value)
+          if (part && (part.type === "tool_use" || part.type === "function_call")) {
+            calls.push([value, [key, "content"], "direct"])
+          }
         }
       }
-      for (const [value, keys] of calls) {
+      const toolCalls = entry.tool_calls
+      if (Array.isArray(toolCalls)) {
+        for (const value of toolCalls) {
+          const call = record(value)
+          if (record(call?.function)?.name != null) calls.push([value, [key, "tool_calls"], "function"])
+        }
+      }
+      for (const [value, keys, nameSource] of calls) {
         const call = record(value)
         if (!call || (call.id !== callID && call.call_id !== callID)) continue
+        if (nameSource === "function") {
+          const name = record(call.function)?.name
+          if (name != null) return { value: name, keys: [...keys, "function", "name"] }
+          continue
+        }
         if (call.name != null) return { value: call.name, keys: [...keys, "name"] }
-        const name = record(call.function)?.name
-        if (name != null) return { value: name, keys: [...keys, "function", "name"] }
       }
     }
   }

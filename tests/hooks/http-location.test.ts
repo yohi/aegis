@@ -56,12 +56,33 @@ describe("HTTP block location", () => {
     })
   })
 
+  test("does not resolve a tool name from a text content part sharing the call ID", async () => {
+    const { error } = await send({ messages: [
+      { role: "assistant", content: [{ type: "text", id: "call_1", name: "not_a_tool" }] },
+      { role: "assistant", content: null, tool_calls: [
+        { id: "call_1", type: "function", function: { name: "real_tool", arguments: "{}" } },
+      ] },
+      { role: "tool", tool_call_id: "call_1", content: BROKEN },
+    ] })
+
+    expect(error.location.tool).toBe("real_tool")
+  })
+
   test("names a Responses function_call_output", async () => {
     const { error } = await send({ input: [
       { type: "function_call", call_id: "fc_1", name: "grep", arguments: "{}" },
       { type: "function_call_output", call_id: "fc_1", output: BROKEN },
     ] })
     expect(error.location).toEqual({ path: "input[1].output", items: 2, type: "function_call_output", tool: "grep" })
+  })
+
+  test("does not report a location when inspection exceeds the depth limit", async () => {
+    let nested: unknown = BROKEN
+    for (let i = 0; i < 65; i++) nested = { value: nested }
+
+    const { error } = await send({ value: nested })
+    expect(error.code).toBe("DEPTH_LIMIT")
+    expect(error.location).toBeUndefined()
   })
 
   test("names a system prompt and a tool definition", async () => {
