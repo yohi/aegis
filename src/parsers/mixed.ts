@@ -47,7 +47,9 @@ function jsonCandidate(text: string, start: number): boolean {
     if (ch === '"' || ch === "'" || ch === "}") return true
     // A non-JSON object literal with a field separator is ambiguous, not
     // plain text; do not allow opaque field values through by skipping it.
-    return /^[\w$.-]{1,128}\s*:/.test(text.slice(next, next + 256))
+    // Identifier escapes are part of the name, valid or not: the grammar or the
+    // strict path must decide, rather than the key hiding the whole object.
+    return /^(?:[\w$.-]|\\u(?:\{[^{}\r\n]{0,64}\})?){1,128}\s*:/.test(text.slice(next, next + 1024))
   }
   if (ch === '"' || ch === "'" || ch === "{" || ch === "[" || ch === "]") return true
   // Numeric indexes and literal arrays are valid JSON fragments. Numbered

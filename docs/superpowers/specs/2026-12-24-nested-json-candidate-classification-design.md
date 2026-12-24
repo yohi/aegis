@@ -32,6 +32,14 @@ A heuristic inline candidate stays text only when **all** conditions hold:
    for JSON with zero findings, under the shared work/depth/deadline budgets.
 6. The original span remains in the text for the final whole-text scan.
 
+7. The outermost brace group around the candidate has no sensitive field name,
+   even when that group itself was never recognized.
+
+Identifier escapes in a key are part of its name. A key is decoded on its own,
+never the surrounding text, and the decoded name goes through the same rules
+and duplicate check. Escapes that are malformed or do not form an identifier
+do not classify, so the candidate blocks.
+
 Otherwise the strict JSON path runs exactly as before. Exceptions from the
 structured inspection propagate; nothing is caught and downgraded.
 

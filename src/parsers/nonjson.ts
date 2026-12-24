@@ -19,6 +19,7 @@ export interface NonJsonMatch {
 type Decode = (raw: string) => string | undefined
 
 const IDENTIFIER = /[A-Za-z_$][\w$]*/y
+const NAME = /(?:[A-Za-z_$]|\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]{1,64}\})(?:[\w$]|\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]{1,64}\})*/y
 const EXPRESSION = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/y
 const NUMBER = /[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w$.])/y
 const PYTHON_CONSTANTS = new Set(["True", "False", "None"])
@@ -114,6 +115,16 @@ class Cursor {
     return found
   }
 
+  /** Reads an identifier used as a field name and decodes its escapes, so rules
+   * and duplicate checks see the real name. Other code points do not match.
+   */
+  name(): string | undefined {
+    const raw = this.match(NAME)
+    if (raw === undefined || !raw.includes("\\")) return raw
+    const decoded = this.decode(raw)
+    return decoded !== undefined && /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(decoded) ? decoded : undefined
+  }
+
   /** Reads one single-line quoted string and decodes its escapes. */
   quoted(): string | undefined {
     const quote = this.peek()
@@ -176,7 +187,7 @@ function matchLiteral(
     const ch = cursor.peek()
     if (ch === '"') return cursor.quoted()
     evidence = true
-    return ch === "'" ? cursor.quoted() : cursor.match(IDENTIFIER) ?? cursor.match(NUMBER)
+    return ch === "'" ? cursor.quoted() : ch === "\\" ? cursor.name() : cursor.name() ?? cursor.match(NUMBER)
   }
 
   const value = (level: number): unknown => {
@@ -213,8 +224,8 @@ function matchTypeBody(
     if (level + depth > ctx.maxDepth || !cursor.take("{")) return FAILED
     const fields = new Map<string, unknown>()
     while (!cursor.take("}")) {
-      let key = cursor.peek() === '"' || cursor.peek() === "'" ? cursor.quoted() : cursor.match(IDENTIFIER)
-      if (key === "readonly" && cursor.peek() !== ":" && cursor.peek() !== "?") key = cursor.match(IDENTIFIER)
+      let key = cursor.peek() === '"' || cursor.peek() === "'" ? cursor.quoted() : cursor.name()
+      if (key === "readonly" && cursor.peek() !== ":" && cursor.peek() !== "?") key = cursor.name()
       cursor.take("?")
       if (key === undefined || key.length > MAX_NAME || fields.has(key) || !cursor.take(":")) return FAILED
       const item = union(level)

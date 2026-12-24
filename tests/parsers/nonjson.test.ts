@@ -177,6 +177,56 @@ describe("Issue #27: groups enclosing a classified candidate", () => {
   })
 })
 
+describe("escaped identifier keys", () => {
+  const forms: Record<string, (name: string) => string> = {
+    "four digits": (name) => name.replace("o", "\\u006f"),
+    "braced": (name) => name.replace("o", "\\u{6f}"),
+    "braced with leading zeros": (name) => name.replace("o", `\\u{${"0".repeat(40)}6f}`),
+    "every character": (name) => [...name].map((ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""),
+  }
+  const shapes: Record<string, (key: string) => string> = {
+    "first key": (key) => `x({ ${key}: '${OPAQUE}' })`,
+    "first key on a new line": (key) => `x({\n  ${key} : '${OPAQUE}'\n})`,
+    "later key": (key) => `x({ a: 1, ${key}: '${OPAQUE}' })`,
+    "nested key": (key) => `x({ a: { ${key}: '${OPAQUE}' } })`,
+    "type member": (key) => `type T = { ${key}: '${OPAQUE}' | string }`,
+    "source fence": (key) => fence("typescript", `x({ ${key}: '${OPAQUE}' })`),
+  }
+  for (const [form, escape] of Object.entries(forms)) {
+    for (const [shape, build] of Object.entries(shapes)) {
+      test(`${form}, ${shape}`, () => {
+        expect(run(`Intro ${build(escape("password"))}`).decision).toBe("BLOCK")
+        const custom = `Intro ${build(escape("code"))}`
+        expect(run(custom, { fieldRules: { code: "REDACT" } }).decision).toBe("BLOCK")
+        expect(run(custom, { fieldRules: { code: "BLOCK" } }).decision).toBe("BLOCK")
+        expect(run(custom, { pathRules: { "**.code": "REDACT", code: "REDACT", "a.code": "REDACT" } }).decision).toBe("BLOCK")
+      })
+    }
+  }
+
+  test("a benign escaped first key does not hide a later field", () => {
+    expect(run(`x({ n\\u0061me: 1, password: '${OPAQUE}' })`).decision).toBe("BLOCK")
+  })
+  test("names that collide after decoding do not classify", () => {
+    expect(run(`x({ name: 'y', n\\u0061me: '${OPAQUE}' })`).decision).toBe("BLOCK")
+  })
+  test("malformed or non-identifier escapes fail closed", () => {
+    for (const key of ["pass\\u00zzword", "pass\\u{}word", "pass\\u{110000}word", "pass\\u200bword", "\\u0031a", "pass\\u77"]) {
+      expect(run(`x({ ${key}: '${OPAQUE}' })`).decision).toBe("BLOCK")
+    }
+  })
+  test("benign escaped names stay unchanged", () => {
+    for (const text of ["x({ n\\u0061me: 'y', caf\\u{e9}: 2 })", "type T = { n\\u0061me: string }"]) {
+      expect(run(text)).toMatchObject({ decision: "ALLOW", value: text })
+    }
+  })
+  test("valid JSON keys keep structured redaction", () => {
+    const result = run(`x {"pass\\u0077ord":"${OPAQUE}","n\\u0061me":"y"}`)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+})
+
 describe("Issue #27: configured policy applies to classified candidates", () => {
   const literal = `f({ outer: { code: '${OPAQUE}' } })`
   const policies: Record<string, Partial<AegisConfig>> = {
