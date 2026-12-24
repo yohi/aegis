@@ -177,6 +177,58 @@ describe("Issue #27: groups enclosing a classified candidate", () => {
   })
 })
 
+describe("Issue #27: fields outside a classified candidate", () => {
+  const code: Partial<AegisConfig> = { fieldRules: { code: "BLOCK" } }
+  const cases: [string, string, Partial<AegisConfig>?][] = [
+    ["parent key", `service:\n  password: ['${OPAQUE}']`],
+    ["parent of an object", `x\ncredentials: { user: 'u', key: '${OPAQUE}' }`],
+    ["assignment", `const password = { value: '${OPAQUE}' }`],
+    ["keyword argument", `login(password={'v': '${OPAQUE}'})`],
+    ["wiki-shaped value", `password: [[${OPAQUE}]]`],
+    ["member assignment", `this.code = ['${OPAQUE}']`, code],
+    ["bracket in a regular expression", `x({ a, r: /}/, b: ['x'], password: '${OPAQUE}' })`],
+    ["bracket in a comment", `x({ a, /* } */ b: ['x'], password: '${OPAQUE}' })`],
+    ["quote in a regular expression", `function f(s) {\n  s.replace(/"/g, '')\n  log({ a: 'x' })\n  return { r, password: '${OPAQUE}' }\n}`],
+    ["private member marker", `class C { #a = 1; o = { id: 1 }; password: string = '${OPAQUE}' }`],
+    ["optional member", `class C { o = { id: 1 }; password?: string = '${OPAQUE}' }`],
+    ["definite member", `class C { o = { id: 1 }; password!: string = '${OPAQUE}' }`],
+    ["comment after the name", `x({ a, b: ['x'], password /* n */ : '${OPAQUE}' })`],
+    ["adjacent string key", `x({ a, b: ['x'], 'pass' 'word': '${OPAQUE}' })`],
+    ["Unicode name", `x({ a, b: ['x'], パスワード: '${OPAQUE}' })`, { fieldRules: { "パスワード": "REDACT" } }],
+    ["nested DOT attribute", `f(\x60digraph g { rankdir=TB; subgraph c { "A" -> "B"; } "C" [code="${OPAQUE}"]; }\x60)`, code],
+    ["wildcard-only path", `x({ a, kind: { yy: '${OPAQUE}' } })`, { pathRules: { "*.*.*": "REDACT" } }],
+  ]
+  for (const [name, text, config] of cases) {
+    test(name, () => {
+      const result = run(text, config)
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
+  test("an undecodable key is not dropped in favour of a later token", () => {
+    expect(run(`x({ a: 1, password\\u200b 5: '${OPAQUE}' })`).decision).toBe("BLOCK")
+  })
+  test("JSON constants are not evidence of another notation", () => {
+    expect(run('out {"a": null, "note": Opaquevalue7731}').decision).toBe("BLOCK")
+    expect(run('x({ a, password: p, b: {"k": null} })').decision).toBe("ALLOW")
+  })
+})
+
+describe("Issue #27: comments inside a classified candidate", () => {
+  test("whole-text patterns still cover comments and spans crossing them", () => {
+    const opaque = { customPatterns: { p: { pattern: OPAQUE, category: "synthetic" } } }
+    const crossing = { customPatterns: { p: { pattern: "opaque \\*/ value7731", category: "synthetic" } } }
+    expect(String(run(`x({ a: 1, /* ${OPAQUE} */ b: 2 })`, opaque).value)).not.toContain(OPAQUE)
+    expect(String(run(`x({ a: 1, /* ${CANARY} */ b: 2 })`).value)).not.toContain(CANARY)
+    expect(String(run("x({ a: 1, /* opaque */ value7731: 2 })", crossing).value)).not.toContain("value7731")
+  })
+  test("a comment cannot hide a field or lower BLOCK precedence", () => {
+    expect(run(`x({ a: 1, /* n */ password: '${OPAQUE}' })`).decision).toBe("BLOCK")
+    expect(run(`x({ a: 1, /* n */ code: '${OPAQUE}' })`, { fieldRules: { code: "BLOCK" } }).reason).toBe("NESTED_JSON_PARSE_FAILED")
+  })
+})
+
 describe("escaped identifier keys", () => {
   const forms: Record<string, (name: string) => string> = {
     "four digits": (name) => name.replace("o", "\\u006f"),
@@ -300,6 +352,12 @@ describe("Issue #27: shared budgets", () => {
     const text = "f([" + "'abcdefgh', ".repeat(200) + "])"
     expect(run(text).decision).toBe("ALLOW")
     expect(run(text, { limits: { ...limits, maxWorkBytes: text.length * 2 } }).reason).toBe("WORK_BUDGET_LIMIT")
+  })
+  test("many candidates on one long line stay linear", () => {
+    const text = "x " + '{"a":1} padding text '.repeat(50_000)
+    const started = performance.now()
+    expect(run(text).decision).toBe("ALLOW")
+    expect(performance.now() - started).toBeLessThan(3_000)
   })
   test("many candidates stay linear and allowed", () => {
     const text = "f({ a: 'x' }) and [[page]]\n".repeat(20_000)

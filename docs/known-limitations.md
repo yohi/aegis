@@ -12,7 +12,9 @@ Code that resembles JSON can still block an entire Tool Result or HTTP request.
 Only a few complete, simple notations are recognized. Function types, object
 literals with calls, spreads, shorthand fields or field-like comments, regular
 expressions containing brackets and quotes, and JSON examples with `...`
-placeholders remain blocked. A candidate with a sensitive name also blocks.
+placeholders remain blocked. A candidate with a sensitive name also
+blocks, as does a string that combines recognized code with a sensitive field
+name elsewhere, such as `session:` in a code sample.
 In recognized notations, an opaque value under a name that no rule marks as
 sensitive is allowed, as it already is in valid JSON.
 

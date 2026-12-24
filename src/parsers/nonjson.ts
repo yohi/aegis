@@ -45,6 +45,17 @@ export function matchNonJson(
     (text[start] === "{" ? matchTypeBody(text, start, limit, ctx, depth, decode) : undefined)
 }
 
+/** The current line up to index, with its line break. Bounded, so candidates on
+ * one very long line stay linear; a cut line has no recognizable start.
+ */
+function lineBefore(text: string, index: number): string {
+  const from = Math.max(0, index - MAX_LINE)
+  const before = text.slice(from, index)
+  const lineBreak = before.lastIndexOf("\n")
+  if (lineBreak >= 0) return before.slice(lineBreak)
+  return from === 0 ? before : ""
+}
+
 /** Shared cursor. Every method returns undefined instead of guessing. */
 class Cursor {
   private steps = 0
@@ -58,8 +69,7 @@ class Cursor {
     private readonly ctx: InspectContext, private readonly decode: Decode,
   ) {
     this.tokenEnd = index
-    const lineStart = text.lastIndexOf("\n", index - 1) + 1
-    const prefix = /^(\d{1,9}): /.exec(text.slice(lineStart, Math.min(index, lineStart + 11)))
+    const prefix = /(?:^|\n)(\d{1,9}): [^\n]*$/.exec(lineBefore(text, index))
     this.line = prefix ? Number(prefix[1]) : undefined
   }
 
@@ -187,7 +197,7 @@ function matchLiteral(
     const ch = cursor.peek()
     if (ch === '"') return cursor.quoted()
     evidence = true
-    return ch === "'" ? cursor.quoted() : ch === "\\" ? cursor.name() : cursor.name() ?? cursor.match(NUMBER)
+    return ch === "'" ? cursor.quoted() : ch !== undefined && /[\d+-]/.test(ch) ? cursor.match(NUMBER) : cursor.name()
   }
 
   const value = (level: number): unknown => {
@@ -261,7 +271,8 @@ function matchTypeBody(
       if (!cursor.take(")")) return FAILED
     } else {
       const keyword = cursor.match(TYPE_KEYWORD)
-      if (keyword !== undefined) evidence = true
+      // JSON shares these constants, so they prove nothing.
+      if (keyword !== undefined && !/^(?:null|true|false)$/.test(keyword)) evidence = true
       item = keyword ?? cursor.match(NUMBER) ?? cursor.match(TYPE_NAME) ?? FAILED
       if (item !== FAILED && keyword === undefined && cursor.take("<")) {
         const parameters: unknown[] = [item]
@@ -295,8 +306,8 @@ function matchWikiLink(text: string, start: number, limit: number): NonJsonMatch
 
 /** A single-line shell test in command position with a real test operator. */
 function matchShellTest(text: string, start: number, limit: number): NonJsonMatch | undefined {
-  const lineStart = Math.max(text.lastIndexOf("\n", start - 1) + 1, start - 256)
-  if (!/(?:^(?:\d{1,9}:)?|[;&|(!\x60]|\b(?:if|elif|while|until|then|do|else))[\t ]*$/.test(text.slice(lineStart, start))) return undefined
+  const before = text.slice(Math.max(0, start - 256), start)
+  if (!/(?:^(?:\d{1,9}:)?|[;&|(!\x60]|\b(?:if|elif|while|until|then|do|else))[\t ]*$/.test(before.slice(before.lastIndexOf("\n") + 1))) return undefined
   const line = text.slice(start, Math.min(limit, start + MAX_LINE)).split(/[\r\n]/, 1)[0]
   const double = line.startsWith("[[")
   const close = double ? "]]" : "]"
@@ -319,17 +330,12 @@ function matchShellTest(text: string, start: number, limit: number): NonJsonMatc
   return undefined
 }
 
-/** True when a DOT graph header directly precedes the brace at start. */
-export function hasDotHeader(text: string, start: number): boolean {
-  const before = text.slice(Math.max(0, start - 256), start)
-  return /(?:^|[\s;{}])(?:(?:di)?graph|subgraph)(?:[\t ]+(?:[A-Za-z_]\w{0,127}|"[^"\\\r\n]{1,128}"))?\s*$/.test(before)
-}
-
 /** Statements of a DOT graph whose header directly precedes the brace. */
 function matchDotBody(
   text: string, start: number, limit: number, ctx: InspectContext, depth: number, decode: Decode,
 ): NonJsonMatch | undefined {
-  if (!hasDotHeader(text, start)) return undefined
+  const before = text.slice(Math.max(0, start - 256), start)
+  if (!/(?:^|[\s;{}])(?:(?:di)?graph|subgraph)(?:[\t ]+(?:[A-Za-z_]\w{0,127}|"[^"\\\r\n]{1,128}"))?\s*$/.test(before)) return undefined
   const cursor = new Cursor(text, start, limit, ctx, decode)
   const values: unknown[] = []
   const names: string[] = []

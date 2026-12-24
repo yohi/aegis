@@ -32,8 +32,10 @@ A heuristic inline candidate stays text only when **all** conditions hold:
    for JSON with zero findings, under the shared work/depth/deadline budgets.
 6. The original span remains in the text for the final whole-text scan.
 
-7. The outermost brace group around the candidate has no sensitive field name,
-   even when that group itself was never recognized.
+7. The rest of the string, outside strictly inspected fragments, has no
+   sensitive name directly before `:` or `=`. This raw check ignores brackets,
+   quotes and comments, so surrounding syntax cannot hide a field. Rules made
+   only of wildcards disable classification because nesting is unknown there.
 
 Identifier escapes in a key are part of its name. A key is decoded on its own,
 never the surrounding text, and the decoded name goes through the same rules

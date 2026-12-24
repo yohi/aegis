@@ -1,7 +1,7 @@
 import { fieldRuleForKey } from "../scanners/patterns"
 import { isBracketedText } from "./detect"
 import { inspectShellText } from "./text"
-import { hasDotHeader, matchNonJson } from "./nonjson"
+import { matchNonJson } from "./nonjson"
 import {
   accountWork, checkDeadline, columnRuleDecision, fieldRuleDecision,
   InspectionBlocked, utf8ByteLength, type InspectContext,
@@ -848,6 +848,9 @@ function inspectedNonJsonEnd(
   text: string, start: number, limit: number, ctx: InspectContext, depth: number,
   inspectValue: (value: unknown) => boolean,
 ): number | undefined {
+  // A rule made only of wildcards depends on nesting that raw text cannot show.
+  if ([...ctx.rules.pathRules, ...ctx.rules.sensitivePaths].some((rule) =>
+    rule.decision !== "ALLOW" && rule.segments.every((segment) => segment === "*" || segment === "**"))) return undefined
   const match = matchNonJson(text, start, limit, ctx, depth, decodeSourceKey)
   if (!match) return undefined
   accountWork(ctx, match.end - start)
@@ -858,74 +861,73 @@ function inspectedNonJsonEnd(
   return inspectValue(match.value) ? match.end : undefined
 }
 
-/**
- * Tracks the outermost brace group that the scan passes over as plain code.
- * A classified candidate may sit inside a group whose own fields were never
- * inspected. Such a group must not contain a sensitive field name; otherwise
- * the inner candidate loses its classification and fails closed as before.
+const MAX_FIELD_NAME = 1024
+const NAME_CHARACTER = /[\p{L}\p{M}\p{N}\p{Cf}\p{Cs}_$.\\-]/u
+
+/** Start of the name that ends at `end`, including `\\u{...}` escapes. */
+function fieldNameStart(text: string, end: number, floor: number): number {
+  let index = end
+  while (index > floor) {
+    if (NAME_CHARACTER.test(text[index - 1])) index--
+    else if (text[index - 1] === "}") {
+      const escape = /\\u\{[0-9a-fA-F]{0,64}\}$/.exec(text.slice(Math.max(floor, index - 70), index))
+      if (!escape) break
+      index -= escape[0].length
+    } else break
+  }
+  return index
+}
+
+/** The raw name directly before a separator, across quotes, `?`, `!`, `]`,
+ * block comments and adjacent string literals.
  */
-class EnclosingGroup {
-  private depth = 0
-  private start = 0
-  private quoteEnd = 0
-  private classified: number | undefined
-
-  constructor(private readonly text: string, private readonly ctx: InspectContext) {}
-
-  classify(index: number): void {
-    if (this.depth > 0) this.classified ??= index
+function fieldNameBefore(text: string, separator: number, floor: number): string {
+  let end = separator
+  while (end > floor) {
+    if (/[\s?!\]"'\x60]/.test(text[end - 1])) end--
+    else if (text.startsWith("*/", end - 2)) {
+      const open = text.lastIndexOf("/*", end - 3)
+      if (open < floor) break
+      end = open
+    } else break
   }
-
-  /** Observes one character that belongs to no inspected span. */
-  pass(index: number): void {
-    if (index < this.quoteEnd) return
-    const ch = this.text[index]
-    if (ch === "{") {
-      if (this.depth++ === 0) {
-        this.start = index
-        this.classified = undefined
-      }
-    } else if (this.depth === 0) return
-    else if (ch === "}") {
-      if (--this.depth === 0) this.verify(index + 1)
-    } else if (ch === '"' || ch === "'" || ch === "\x60") this.quoteEnd = this.quotedEnd(index)
+  let start = fieldNameStart(text, end, floor)
+  let name = text.slice(start, end)
+  while (name.length <= MAX_FIELD_NAME) {
+    const joint = /["'\x60]\s{0,64}\+?\s{0,64}(?:[bruf]{1,2})?["'\x60]$/i.exec(text.slice(Math.max(floor, start - 140), start))
+    if (!joint) break
+    end = start - joint[0].length
+    start = fieldNameStart(text, end, floor)
+    if (start === end) break
+    name = text.slice(start, end) + name
   }
+  return name
+}
 
-  finish(): void {
-    if (this.depth > 0) this.verify(this.text.length)
+/**
+ * True when raw text names a sensitive field before `:` or `=`. This does not
+ * interpret brackets, strings or comments, so no surrounding syntax can hide a
+ * field. Names are resolved, then checked by the ordinary field rules.
+ */
+function hasSensitiveFieldName(text: string, ctx: InspectContext): boolean {
+  accountWork(ctx, text.length)
+  const separators = /[:=]/g
+  let previous = 0
+  let steps = 0
+  for (let match = separators.exec(text); match; match = separators.exec(text)) {
+    if ((steps++ & 255) === 0) checkDeadline(ctx)
+    const raw = fieldNameBefore(text, match.index, Math.max(previous, match.index - MAX_FIELD_NAME))
+    previous = match.index + 1
+    if (!raw) continue
+    const decoded = raw.includes("\\") ? decodeSourceKey(raw) : raw
+    // A character escape that cannot be decoded leaves the name unknown.
+    if (decoded === undefined && /\\[uUxN]/.test(raw)) return true
+    const name = decoded ?? raw.replaceAll("\\", "")
+    if (isSensitiveName(name, ctx)) return true
+    const parts = name.split(/[.$\s]+/)
+    if (parts.length > 1 && parts.some((part) => part && isSensitiveName(part, ctx))) return true
   }
-
-  /** End of a string on the same line; an unpaired quote is ordinary text. */
-  private quotedEnd(start: number): number {
-    for (let index = start + 1; index < this.text.length && index - start <= 4096; index++) {
-      const ch = this.text[index]
-      if (ch === "\\") index++
-      else if (ch === "\n" || ch === "\r") break
-      else if (ch === this.text[start]) return index + 1
-    }
-    return start + 1
-  }
-
-  private verify(end: number): void {
-    if (this.classified === undefined) return
-    const { text, ctx, start } = this
-    let sensitive = sourceObjectHasSensitiveKey(text, start, ctx, end)
-    if (!sensitive && hasDotHeader(text, start)) {
-      const attribute = /([\w.-]{1,128})"?\s*=/g
-      for (const match of text.slice(start, end).matchAll(attribute)) {
-        checkDeadline(ctx)
-        if (isSensitiveName(match[1], ctx)) sensitive = true
-      }
-    }
-    if (sensitive) {
-      throw new InspectionBlocked("nested_json_parse_failed", {
-        format: "json",
-        stage: "strict_parse",
-        failure: "invalid_json",
-        offset: Math.min(this.classified, text.length),
-      }, "inline")
-    }
-  }
+  return false
 }
 
 /**
@@ -950,11 +952,13 @@ export function inspectMixedText(
   let cursor = 0
   let fenceIndex = 0
   let sourceFenceIndex = 0
-  const enclosing = new EnclosingGroup(text, ctx)
+  let classified: number | undefined
+  const plainParts: string[] = []
   const appendPlain = (end: number) => {
     const plain = text.slice(cursor, end)
     if (bracketed) rejectLooseFields(plain, ctx)
     parts.push(plain)
+    plainParts.push(plain)
   }
   const appendFragment = (start: number, end: number, format: StructuredFormat, evidence: ParserEvidence) => {
     // Do not let observed fields in an embedded fragment authorize unrelated
@@ -1008,7 +1012,7 @@ export function inspectMixedText(
         : inspectedNonJsonEnd(text, index, nextBoundary(index, text.length, fence, sourceFence), ctx, depth, inspectValue)
       if (nonJsonEnd !== undefined) {
         // The span stays in the text for the final whole-text scan.
-        enclosing.classify(index)
+        classified ??= index
         index = nonJsonEnd
         continue
       }
@@ -1023,13 +1027,19 @@ export function inspectMixedText(
       }
       appendFragment(index, end, "json", "inline")
       index = end
-    } else {
-      enclosing.pass(index)
-      index++
-    }
+    } else index++
   }
-  enclosing.finish()
   appendPlain(text.length)
+  // Before classification existed, such a candidate blocked the whole text and
+  // thereby also protected fields around it that no parser had interpreted.
+  if (classified !== undefined && plainParts.some((plain) => hasSensitiveFieldName(plain, ctx))) {
+    throw new InspectionBlocked("nested_json_parse_failed", {
+      format: "json",
+      stage: "strict_parse",
+      failure: "invalid_json",
+      offset: Math.min(classified, text.length),
+    }, "inline")
+  }
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),
   // rather than scanning fragments only and dropping cross-span matches.
