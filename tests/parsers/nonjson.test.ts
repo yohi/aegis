@@ -1,0 +1,225 @@
+import { describe, expect, test } from "bun:test"
+import { defaultConfig } from "../../src/config/schema"
+import { PolicyEngine } from "../../src/policies/engine"
+import type { AegisConfig } from "../../src/config/schema"
+
+const F = "\x60\x60\x60"
+const OPAQUE = "opaque-value-7731"
+const CANARY = "AEGIS_FAKE_KEY_123456789"
+
+function run(text: string, config: Partial<AegisConfig> = {}, sourceId?: string) {
+  return new PolicyEngine({ ...defaultConfig(), ...config }).evaluateValue(text, { boundary: "tool", sourceId })
+}
+const fence = (language: string, body: string) => `${F}${language}\n${body}\n${F}`
+
+const ORDINARY: Record<string, string> = {
+  "object argument": "Call dispatch({ name: 'x', retry: 2 }) next.",
+  "double-quoted object argument": 'Call dispatch({ name: "x", nested: { ok: true } }) next.',
+  "unlabelled fence object": fence("", "Task({ description: 'do it', prompt: 'read README.md' })"),
+  "array of objects in a TypeScript fence": fence("typescript", "expect(r).toEqual([{ id: 1 }])"),
+  "single-quoted array": fence("typescript", "const a = ['x', 'y',]"),
+  "Python dictionary": "Example: {'name': 'x', 'n': -1.5, 'done': True}",
+  "Python dictionary with JSON-style keys": fence("python", 'row = {"name": x, "done": None}'),
+  "flow mapping": "on: { push: { branches: [main] } }",
+  "object with a plain comment": "f({ a: 1, // first item\n b: 'x' /* second item */ })",
+  "tool signature": `search(input: {
+  query?: string,
+}): {
+  items: Array<{
+      path: string,
+      description: string,
+    }>,
+  /** @integer @minimum 0 */
+  remaining: number,
+  next: { offset: number } | null,
+}`,
+  "TypeScript type members": "type T = {\n  requests: number\n  readonly kind: 'a' | \"b\"\n  paths?: Record<string, string[]>;\n}",
+  "shell test": fence("bash", 'if [ "$x" = y ]; then echo ok; fi'),
+  "shell double test": fence("bash", '[[ "$x" == y && -n "$z" ]] && echo ok'),
+  "wiki link": "See [[some-page]] and [[docs/guide#intro|the guide]].",
+  "DOT graph": fence("dot", 'digraph g {\n  "Ready?" [shape=diamond];\n  "Ready?" -> "Run it" [label="yes"];\n}'),
+  "DOT subgraph": fence("dot", 'digraph g {\n  rankdir=TB;\n  subgraph cluster_a {\n    "A" -> "B";\n  }\n}'),
+}
+
+describe("Issue #27: positively classified non-JSON candidates", () => {
+  for (const [name, text] of Object.entries(ORDINARY)) {
+    test(`${name} stays unchanged`, () => {
+      const result = run(`Intro.\n${text}\n`)
+      expect(result.decision).toBe("ALLOW")
+      expect(result.value).toBe(`Intro.\n${text}\n`)
+    })
+    test(`${name} keeps the whole-text scan and later JSON inspection`, () => {
+      const result = run(`Intro.\n${text}\n${CANARY}\nthen {"password":"${OPAQUE}"} end`)
+      expect(result.decision).toBe("REDACT")
+      expect(String(result.value)).not.toContain(OPAQUE)
+      expect(String(result.value)).not.toContain(CANARY)
+      expect(String(result.value)).toContain(text)
+    })
+  }
+
+  test("a custom pattern may span a classified candidate and its surroundings", () => {
+    const result = run("start f({ a: 'x' }) finish", {
+      customPatterns: { span: { pattern: "start f\\(\\{ a: 'x' \\}\\) finish", category: "synthetic" } },
+    })
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain("start")
+  })
+})
+
+const REFUSED: Record<string, string> = {
+  "sensitive key": `f({ password: '${OPAQUE}' })`,
+  "nested sensitive key": `f([{ a: { token: '${OPAQUE}' } }])`,
+  "sensitive key with an expression value": "f({ password: value })",
+  "escaped sensitive key": `f({ 'pass\\x77ord': '${OPAQUE}' })`,
+  "unicode-escaped identifier key": `f({ a: 1, pass\\u0077ord: '${OPAQUE}' })`,
+  "adjacent string key": `x = {'pass' 'word': '${OPAQUE}', 'a': 1}`,
+  "computed key": `f({ a: 1, ['pass' + 'word']: '${OPAQUE}' })`,
+  "spread": "f({ a: 1, ...rest })",
+  "JSON string inside a literal": `f({ body: '{"password":"${OPAQUE}"}' })`,
+  "escaped JSON string inside a literal": `f({ body: '{\\x22password\\x22:"${OPAQUE}"}' })`,
+  "JSON hidden in a comment": `f({ a: 1, /* {"password":"${OPAQUE}"} */ b: 2 })`,
+  "assignment in a comment": `f({ a: 1, /* password=${OPAQUE} */ b: 2 })`,
+  "field in a line comment": `f({ a: 1, // note: ${OPAQUE}\n b: 2 })`,
+  "sensitive type member": "type T = { items: Array<{ password: string }> }",
+  "sensitive value in a type body": `type T = { items: Array<{ password: '${OPAQUE}' }> }`,
+  "JSON string in a type body": `type T = { items: Array<{ a: '{"password":"${OPAQUE}"}' }> }`,
+  "lower case value in a type body": `type T = { items: Array<x>, note: ${OPAQUE} }`,
+  "loose multi-line values": `x = {\n  id: 1\n  note: ${OPAQUE}\n}`,
+  "duplicate type members": `type T = { a: string; a: '${OPAQUE}' }`,
+  "sensitive array header": `f([['id', 'password'], ['1', '${OPAQUE}']])`,
+  "duplicate keys": `f({ a: '${OPAQUE}', a: 'x' })`,
+  "duplicate keys across quoting": `f({ a: '${OPAQUE}', "a": 'x' })`,
+  "unclosed literal": `f({ a: '${OPAQUE}'`,
+  "mismatched literal": `f({ a: ['${OPAQUE}'} )`,
+  "broken JSON value": `out {"a": ${OPAQUE}}`,
+  "broken JSON array": `out ["a", ${OPAQUE}]`,
+  "bare identifier in JSON-style object": "out {"+'"a": value}',
+  "trailing comma JSON": 'out {"a": 1,}',
+  "JSON placeholder": 'out {"a": ...}',
+  "shell test on a sensitive name": `if [ "$DB.password" == "${OPAQUE}" ]; then`,
+  "shell test on a plain sensitive name": `if [ "$password" == "${OPAQUE}" ]; then`,
+  "shell-like array outside command position": `value [ "a" == "${OPAQUE}" ]`,
+  "shell-like array without an operator": `[INFO] x\n[ "a" "${OPAQUE}" ]`,
+  "sensitive wiki label": "See [[password|" + OPAQUE + "]]",
+  "nested bare array": `out [[a, ${OPAQUE}]]`,
+  "DOT sensitive attribute": `digraph g { "A" [password="${OPAQUE}"]; }`,
+  "DOT sensitive node": `digraph g { "password" -> "${OPAQUE}"; }`,
+  "JSON after a DOT header": `digraph g { "note": ${OPAQUE} }`,
+  "explicit JSON fence": fence("json", "{ a: 'x' }"),
+  "explicit JSONL fence": fence("jsonl", "{ a: 'x' }"),
+}
+
+describe("Issue #27: unproven candidates keep failing closed", () => {
+  for (const [name, text] of Object.entries(REFUSED)) {
+    test(name, () => {
+      const result = run(`Intro.\n${text}\n`)
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
+  test("strings that are JSON-like as a whole stay strict", () => {
+    for (const text of ["{ a: 'x' }", "[{ a: 'x' }]", "[[page]]"]) {
+      expect(run(text).reason).toBe("NESTED_JSON_PARSE_FAILED")
+    }
+  })
+
+  test("declared JSON does not use the literal grammar", () => {
+    const engine = new PolicyEngine(defaultConfig())
+    expect(engine.evaluate("x({ a: 'y' })", { format: "json" }).reason).toBe("HTTP_JSON_PARSE_FAILED")
+    expect(engine.evaluate("{ a: 'y' }", { format: "jsonl" }).reason).toBe("HTTP_JSONL_PARSE_FAILED")
+  })
+
+  test("a classified literal cannot cross a fence boundary", () => {
+    const text = `f({ a: 'x',\n${fence("json", `{"password":"${OPAQUE}"}`)}\n b: 'y' })`
+    const result = run(text)
+    expect(result.decision).toBe("BLOCK")
+  })
+
+  test("database sources never classify candidates", () => {
+    const config = { sensitiveSources: { db: { type: "database" as const, allowlist: ["a"] } } }
+    expect(run("rows f({ a: 'x' })", config, "db").decision).toBe("BLOCK")
+  })
+})
+
+describe("Issue #27: configured policy applies to classified candidates", () => {
+  const literal = `f({ outer: { code: '${OPAQUE}' } })`
+  const policies: Record<string, Partial<AegisConfig>> = {
+    "field REDACT": { fieldRules: { code: "REDACT" } },
+    "field BLOCK": { fieldRules: { code: "BLOCK" } },
+    "column rule": { columnRules: { code: "REDACT" } },
+    "path rule": { pathRules: { "outer.code": "REDACT" } },
+    "path BLOCK": { pathRules: { "outer.code": "BLOCK" } },
+    "wildcard segment": { pathRules: { "outer.*": "REDACT" } },
+    "leading wildcard": { pathRules: { "*.code": "REDACT" } },
+    "type member rule": { fieldRules: { outer: "REDACT" } },
+    "deep wildcard": { pathRules: { "**": "REDACT" } },
+    "content pattern": { customPatterns: { opaque: { pattern: OPAQUE, category: "synthetic" } } },
+  }
+  for (const [name, config] of Object.entries(policies)) {
+    test(name, () => {
+      const result = run(`Intro ${literal}`, config)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+  test("source-specific fields and paths", () => {
+    for (const source of [{ sensitiveFields: ["code"] }, { sensitivePaths: ["outer.code"] }, { sensitiveColumns: ["code"] }]) {
+      const config = { sensitiveSources: { svc: { type: "json" as const, ...source } } }
+      expect(run(`Intro ${literal}`, config, "svc").decision).toBe("BLOCK")
+    }
+  })
+  test("a full-path wildcard also covers unnamed grammars", () => {
+    for (const text of [ORDINARY["shell test"]!, ORDINARY["wiki link"]!, ORDINARY["DOT graph"]!]) {
+      expect(run(`Intro.\n${text}`, { pathRules: { "**": "REDACT" } }).decision).toBe("BLOCK")
+    }
+  })
+})
+
+describe("Issue #27: numbered file listings", () => {
+  const number = (text: string, first = 1) => text.split("\n").map((line, index) => `${first + index}: ${line}`).join("\n")
+
+  for (const name of ["DOT graph", "tool signature", "TypeScript type members", "shell double test", "object with a plain comment"]) {
+    test(`${name} stays unchanged`, () => {
+      const text = `Read file guide.md\n${number(`Intro.\n${ORDINARY[name]}`, 98)}`
+      const result = run(text)
+      expect(result.decision).toBe("ALLOW")
+      expect(result.value).toBe(text)
+    })
+  }
+
+  test("structured or sensitive content stays blocked", () => {
+    for (const text of [
+      `{\n  "password": "${OPAQUE}"\n}`,
+      `{\n  "note": ${OPAQUE}\n}`,
+      `const a = {\n  id: 1,\n  password: '${OPAQUE}',\n}`,
+      `const a = {\n  id: 1,\n  password:\n '${OPAQUE}',\n}`,
+    ]) expect(run(`Read file x\n${number(text)}`).decision).toBe("BLOCK")
+  })
+
+  test("only consecutive numbers count as a prefix", () => {
+    for (const second of [1, 3, 9]) {
+      expect(run(`Read file x\n1: f({\n${second}:  a: '${OPAQUE}' })`).decision).toBe("BLOCK")
+    }
+    expect(run(`f({\n2: a: '${OPAQUE}' })`).decision).toBe("BLOCK")
+  })
+})
+
+describe("Issue #27: shared budgets", () => {
+  const limits = defaultConfig().limits
+  test("depth", () => {
+    const text = "f(" + "{ a: ".repeat(80) + "'x'" + " }".repeat(80) + ")"
+    expect(run(text).reason).toBe("DEPTH_LIMIT")
+  })
+  test("work", () => {
+    const text = "f([" + "'abcdefgh', ".repeat(200) + "])"
+    expect(run(text).decision).toBe("ALLOW")
+    expect(run(text, { limits: { ...limits, maxWorkBytes: text.length * 2 } }).reason).toBe("WORK_BUDGET_LIMIT")
+  })
+  test("many candidates stay linear and allowed", () => {
+    const text = "f({ a: 'x' }) and [[page]]\n".repeat(20_000)
+    const started = performance.now()
+    expect(run(text).decision).toBe("ALLOW")
+    expect(performance.now() - started).toBeLessThan(3_000)
+  })
+})

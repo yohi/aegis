@@ -3,7 +3,7 @@ import type { PolicyEngine } from "../policies/engine"
 import type { Audit } from "../audit/audit"
 import { recordEvidence } from "../utils/evidence"
 import type { Format } from "../parsers/format"
-import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason, type ParserDiagnostic } from "../types"
+import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason, type ParserDiagnostic, type ParserEvidence } from "../types"
 import { createGuardEvent, type GuardEventSink } from "../guard-event"
 import { auditTrace } from "../audit/trace"
 
@@ -15,18 +15,42 @@ class BodyReadError extends Error {
   }
 }
 
+/** Fixed codes only. The offset is relative to the string that contained the
+ * candidate, never to the request body or its observed bytes.
+ */
+function parserDetails(diagnostic?: ParserDiagnostic, evidence?: ParserEvidence) {
+  if (!diagnostic) return undefined
+  return {
+    boundary: "http",
+    format: diagnostic.format,
+    stage: diagnostic.stage,
+    failure: diagnostic.failure,
+    candidate_offset: diagnostic.offset,
+    ...(evidence ? { candidate: evidence === "inline" ? "heuristic" : "strict", evidence } : {}),
+  }
+}
+
 /** Fresh response per event; only fixed codes and numeric limits are exposed. */
-function makeBlockedResponse(reason: InspectionReason, observedBytes?: number, limitBytes?: number, eventID?: string): Response {
+function makeBlockedResponse(
+  reason: InspectionReason, observedBytes?: number, limitBytes?: number, eventID?: string,
+  parserDiagnostic?: ParserDiagnostic, parserEvidence?: ParserEvidence,
+): Response {
+  const parser = parserDetails(parserDiagnostic, parserEvidence)
   const detail = observedBytes === undefined ? "" :
     ` (observed bytes read so far: ${observedBytes}${limitBytes === undefined ? "" : `, limit: ${limitBytes}`})`
+  const parserDetail = parser === undefined ? "" :
+    `; http parser: ${parser.format} / ${parser.stage} / ${parser.failure}` +
+    `${parser.candidate ? ` / ${parser.candidate} ${parser.evidence}` : ""}` +
+    ` / offset ${parser.candidate_offset} in containing string`
   return Response.json({
     error: {
-      message: `Request blocked by Aegis inspection: ${reason}${detail}`,
+      message: `Request blocked by Aegis inspection: ${reason}${detail}${parserDetail}`,
       type: "aegis_blocked",
       code: reason,
       observed_bytes: observedBytes,
       limit_bytes: limitBytes,
       ...(eventID ? { event_id: eventID } : {}),
+      ...(parser ? { parser } : {}),
     },
   }, { status: 400 })
 }
@@ -64,6 +88,7 @@ export function createHttpGuard(
       decision?: Decision,
       requestedApplicationReason?: "REDACT_APPLY_FAILED" | "REQUEST_APPLY_FAILED" | "OUTPUT_SIZE_LIMIT",
       parserDiagnostic?: ParserDiagnostic,
+      parserEvidence?: ParserEvidence,
     ): void => {
       // Install the authoritative BLOCK response before diagnostics. An audit
       // or evidence failure must not permit the original body to escape.
@@ -71,7 +96,7 @@ export function createHttpGuard(
       let responseStatus: "applied" | "failed" | "unknown" = "unknown"
       let requestStatus: "applied" | "failed" | "unknown" = "unknown"
       try {
-        const response = makeBlockedResponse(reason, observedBytes, limitBytes, eventID)
+        const response = makeBlockedResponse(reason, observedBytes, limitBytes, eventID, parserDiagnostic, parserEvidence)
         try {
           event.response = response
         } catch {
@@ -249,6 +274,7 @@ export function createHttpGuard(
           result.decision,
           undefined,
           result.parserDiagnostic,
+          result.parserEvidence,
         )
         return
       }

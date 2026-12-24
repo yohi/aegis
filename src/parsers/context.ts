@@ -1,4 +1,4 @@
-import type { Boundary, Decision, Detection, Inspection, ParserDiagnostic } from "../types"
+import type { Boundary, Decision, Detection, Inspection, ParserDiagnostic, ParserEvidence } from "../types"
 import { CONTENT_RULES } from "../scanners/patterns"
 import { REDACTED, BLOCKED } from "./format"
 
@@ -54,11 +54,13 @@ export interface InspectContext {
 
 export class InspectionBlocked extends Error {
   readonly parserDiagnostic?: ParserDiagnostic
+  readonly parserEvidence?: ParserEvidence
 
-  constructor(reason: string, parserDiagnostic?: ParserDiagnostic) {
+  constructor(reason: string, parserDiagnostic?: ParserDiagnostic, parserEvidence?: ParserEvidence) {
     super(reason)
     this.name = "InspectionBlocked"
     this.parserDiagnostic = parserDiagnostic
+    this.parserEvidence = parserEvidence
   }
 }
 

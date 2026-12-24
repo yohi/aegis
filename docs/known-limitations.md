@@ -6,6 +6,20 @@ This document records the protection boundaries that Aegis MVP does **not** guar
 
 CSV / SQL-table layouts that are structurally ambiguous (invalid quoting, header/data column count mismatch, duplicate or unnamed headers) fail closed regardless of whether the format was declared or heuristically detected. Structurally invalid declared JSON/JSONL also fails closed.
 
+## Code in Mixed Text
+
+Code that resembles JSON can still block an entire Tool Result or HTTP request.
+Only a few complete, simple notations are recognized. Function types, object
+literals with calls, spreads, shorthand fields or field-like comments, regular
+expressions containing brackets and quotes, and JSON examples with `...`
+placeholders remain blocked. A candidate with a sensitive name also blocks.
+In recognized notations, an opaque value under a name that no rule marks as
+sensitive is allowed, as it already is in valid JSON.
+
+The OpenCode 2.5.1 `read` tool prefixes each line with its number. Recognized
+notations tolerate consecutive prefixes, but a multi-line JSON file read this
+way is neither valid JSON nor another notation, so it still blocks.
+
 ## Session Persistence
 
 Tool Result redaction happens at the `tool.execute.after` hook. OpenCode may persist the Tool Result to the Session DB or display it in the TUI before this hook runs. The MVP includes runtime observation of Session DB canary presence but cannot guarantee complete removal from all persistence paths.

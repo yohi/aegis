@@ -1,10 +1,12 @@
 import { fieldRuleForKey } from "../scanners/patterns"
 import { isBracketedText } from "./detect"
 import { inspectShellText } from "./text"
+import { matchNonJson } from "./nonjson"
 import {
   accountWork, checkDeadline, columnRuleDecision, fieldRuleDecision,
   InspectionBlocked, utf8ByteLength, type InspectContext,
 } from "./context"
+import type { ParserEvidence } from "../types"
 
 export type StructuredFormat = "json" | "jsonl" | "csv" | "sql-table"
 
@@ -655,7 +657,7 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
           stage: "candidate_balance",
           failure: "mismatched_closer",
           offset: Math.min(i, text.length),
-        })
+        }, "inline")
       }
       if (!stack.length) return i + 1
     }
@@ -665,7 +667,7 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
     stage: "candidate_balance",
     failure: "unclosed_container",
     offset: Math.min(start, text.length),
-  })
+  }, "inline")
 }
 
 /** Locate all recognized fences in one pass so independent matchers cannot
@@ -730,7 +732,7 @@ function rejectUnclosedFences(stack: OpenFence[], textLength: number): void {
         stage: "fence",
         failure: "unclosed_fence",
         offset: Math.min(open.offset, textLength),
-      })
+      }, "source_fence")
     }
     if (open.format === "json" || open.format === "jsonl") {
       throw new InspectionBlocked(open.format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
@@ -738,7 +740,7 @@ function rejectUnclosedFences(stack: OpenFence[], textLength: number): void {
         stage: "fence",
         failure: "unclosed_fence",
         offset: Math.min(open.offset, textLength),
-      })
+      }, "explicit_fence")
     }
     if (open.format === "csv") throw new InspectionBlocked("invalid_table_quoting")
   }
@@ -831,6 +833,29 @@ function isSensitiveName(name: string, ctx: InspectContext): boolean {
     column === "BLOCK" || column === "REDACT" || Boolean(fieldRuleForKey(name))
 }
 
+/** The nearest fence edge that a candidate starting at index must not cross. */
+function nextBoundary(index: number, end: number, ...spans: (SourceFence | undefined)[]): number {
+  return Math.min(end, ...spans.flatMap((span) => span ? [span.start, span.end].filter((edge) => edge > index) : []))
+}
+
+/**
+ * End of a positively recognized non-JSON candidate whose names and values
+ * also pass the structured inspection. Undefined keeps the strict JSON path.
+ */
+function inspectedNonJsonEnd(
+  text: string, start: number, limit: number, ctx: InspectContext, depth: number,
+  inspectValue: (value: unknown) => boolean,
+): number | undefined {
+  const match = matchNonJson(text, start, limit, ctx, depth, decodeSourceKey)
+  if (!match) return undefined
+  accountWork(ctx, match.end - start)
+  for (const name of match.names) {
+    checkDeadline(ctx)
+    if (isSensitiveName(name, ctx)) return undefined
+  }
+  return inspectValue(match.value) ? match.end : undefined
+}
+
 /**
  * Inspect strict structured islands in text, then run the ordinary content
  * scanner over the reconstructed text. Non-JSON code and prose are not
@@ -839,7 +864,8 @@ function isSensitiveName(name: string, ctx: InspectContext): boolean {
  */
 export function inspectMixedText(
   text: string, ctx: InspectContext, findings: { count: number }, depth: number,
-  inspect: (fragment: string, format: StructuredFormat, baseOffset: number) => string,
+  inspect: (fragment: string, format: StructuredFormat, baseOffset: number, evidence: ParserEvidence) => string,
+  inspectValue: (value: unknown) => boolean,
 ): string {
   if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
   const bracketed = isBracketedText(text)
@@ -857,14 +883,14 @@ export function inspectMixedText(
     if (bracketed) rejectLooseFields(plain, ctx)
     parts.push(plain)
   }
-  const appendFragment = (start: number, end: number, format: StructuredFormat) => {
+  const appendFragment = (start: number, end: number, format: StructuredFormat, evidence: ParserEvidence) => {
     // Do not let observed fields in an embedded fragment authorize unrelated
     // text from a database source.
     if (ctx.databaseSource) throw new InspectionBlocked("database_mixed_content_unverifiable")
     accountWork(ctx, 64)
     appendPlain(start)
     const original = text.slice(start, end)
-    const value = inspect(original, format, start)
+    const value = inspect(original, format, start, evidence)
     accountWork(ctx, Math.max(0, utf8ByteLength(value) - utf8ByteLength(original)))
     parts.push(value)
     cursor = end
@@ -878,7 +904,7 @@ export function inspectMixedText(
     }
     const sourceFence = sourceFences[sourceFenceIndex]
     if (fence && index === fence.start) {
-      appendFragment(fence.start, fence.end, fence.format)
+      appendFragment(fence.start, fence.end, fence.format, "explicit_fence")
       index = fence.end
       fenceIndex++
       continue
@@ -903,6 +929,15 @@ export function inspectMixedText(
       index = fence && sourceObjectEndIndex > fence.start ? fence.start : sourceObjectEndIndex
     } else if ((text[index] === "{" || text[index] === "[") &&
         (sourceObjectEndIndex === false || jsonCandidate(text, index))) {
+      // A source object already refused above keeps its strict handling.
+      const nonJsonEnd = ctx.databaseSource || sourceObjectEndIndex === false
+        ? undefined
+        : inspectedNonJsonEnd(text, index, nextBoundary(index, text.length, fence, sourceFence), ctx, depth, inspectValue)
+      if (nonJsonEnd !== undefined) {
+        // The span stays in the text for the final whole-text scan.
+        index = nonJsonEnd
+        continue
+      }
       const end = jsonEnd(text, index, ctx, depth)
       if (fence && end > fence.start) {
         throw new InspectionBlocked("nested_json_parse_failed", {
@@ -910,9 +945,9 @@ export function inspectMixedText(
           stage: "candidate_balance",
           failure: "unclosed_container",
           offset: Math.min(fence.start, text.length),
-        })
+        }, "inline")
       }
-      appendFragment(index, end, "json")
+      appendFragment(index, end, "json", "inline")
       index = end
     } else index++
   }
