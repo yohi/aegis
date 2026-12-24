@@ -18,6 +18,15 @@ name elsewhere, such as `session:` in a code sample.
 In recognized notations, an opaque value under a name that no rule marks as
 sensitive is allowed, as it already is in valid JSON.
 
+That combined check covers one string, including JSON fragments inside it.
+Separate strings, such as two messages of one HTTP request or two members of a
+JSON document, are checked independently. A text such as `password: value` in
+one string can therefore stay visible although another string contains code.
+Up to v0.7.0 the code blocked the whole request and hid that text as a side
+effect, so protection is weaker for this input. Linking separate strings would
+block most requests that contain code. Structured fields and content patterns
+are still inspected in every string.
+
 The OpenCode 2.5.1 `read` tool prefixes each line with its number. Recognized
 notations tolerate consecutive prefixes, but a multi-line JSON file read this
 way is neither valid JSON nor another notation, so it still blocks.

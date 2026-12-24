@@ -40,6 +40,9 @@ A heuristic inline candidate stays text only when **all** conditions hold:
    adjacent literals, and configured names with such characters are matched
    as written. A name that is too long or ambiguous to read counts as
    sensitive.
+8. No string value or member name inside a strict fragment of the same string
+   has such a name before `:` or `=`. Strict parsing proves the string, not the
+   fields its text describes. A value already redacted there does not count.
 
 Identifier escapes in a key are part of its name. A key is decoded on its own,
 never the surrounding text, and the decoded name goes through the same rules
@@ -72,6 +75,28 @@ HTTP BLOCK responses add fixed parser codes, the candidate classification
 (`strict` or `heuristic`), its evidence and the boundary. The offset is relative
 to the containing string and is distinct from observed bytes. Reason codes,
 audit storage and Tool notices keep their existing form.
+
+## Accepted residual risk: separate strings
+
+Conditions 7 and 8 apply to one string and the JSON fragments inside it.
+Separate strings of a structured value, such as two messages of an HTTP
+request or two members of a JSON document, are checked independently.
+
+- **Difference from before:** a non-JSON candidate used to block the complete
+  surface, and so also hid an unrelated `name: value` text in another string.
+  Now `{"a": "<code>", "b": "<sensitive name>: <value>"}` can pass with the
+  value visible. This is weaker than v0.7.0 for that input. It equals the
+  existing result for the same document without the code.
+- **Reason:** linking separate strings would block every request whose history
+  contains code and, anywhere else, a text such as `password:`. That restores
+  the availability failure of Issue #27.
+- **Scope:** owner-accepted for separate strings only. Field, column, path and
+  content rules still apply to every string. The acceptance does not extend to
+  conditions 1-8, other rules or fail-closed handling, and it is no claim that
+  protection is unchanged for every input.
+- **Revisit when:** a real exposure through this path is observed, `name: value`
+  text in strings gets its own redaction, or the host exposes message
+  boundaries that allow a narrower link.
 
 ## Non-goals
 
