@@ -1,4 +1,4 @@
-import type { Boundary, Decision, Detection, Inspection, ParserDiagnostic } from "../types"
+import type { Boundary, Decision, Detection, Inspection, ParserDiagnostic, ParserEvidence } from "../types"
 import { CONTENT_RULES } from "../scanners/patterns"
 import { REDACTED, BLOCKED } from "./format"
 
@@ -33,6 +33,15 @@ export interface ScanRules {
   readonly sensitiveColumns: ReadonlySet<string>
 }
 
+/** Text of a string value or member name inside a strict fragment. */
+export interface EmbeddedText {
+  readonly original: string
+  /** A string value after content scanning; undefined for a member name. */
+  readonly inspected?: string
+  /** True when the JSON source that contains a name has character escapes. */
+  readonly escaped?: boolean
+}
+
 export interface InspectContext {
   readonly maxBytes: number
   readonly maxWorkBytes: number
@@ -50,15 +59,19 @@ export interface InspectContext {
   readonly detections: Detection[]
   /** Cumulative UTF-8 input/leaf/key bytes plus traversal units; not wire size. */
   bytesUsed: number
+  /** Collector for strings and names, set only while mixed text inspects a fragment. */
+  embeddedText?: EmbeddedText[]
 }
 
 export class InspectionBlocked extends Error {
   readonly parserDiagnostic?: ParserDiagnostic
+  readonly parserEvidence?: ParserEvidence
 
-  constructor(reason: string, parserDiagnostic?: ParserDiagnostic) {
+  constructor(reason: string, parserDiagnostic?: ParserDiagnostic, parserEvidence?: ParserEvidence) {
     super(reason)
     this.name = "InspectionBlocked"
     this.parserDiagnostic = parserDiagnostic
+    this.parserEvidence = parserEvidence
   }
 }
 

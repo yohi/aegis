@@ -1,5 +1,5 @@
 import type { AegisConfig, SensitiveSourceConfig } from "../config/schema"
-import type { Boundary, Decision, DecisionResult, Detection, InspectionObservation, InspectionReason, ParserDiagnostic } from "../types"
+import type { Boundary, Decision, DecisionResult, Detection, InspectionObservation, InspectionReason, ParserDiagnostic, ParserEvidence } from "../types"
 import { detectFormat, inspectPayloadWith, type Format } from "../parsers/format"
 import { inspectJson } from "../parsers/json"
 import { makePathRule, type ConfiguredRule, type InspectContext, type PathRule, type ScanRules } from "../parsers/context"
@@ -117,6 +117,7 @@ export class PolicyEngine {
       observedNames?: readonly string[]
       failureReason?: string
       parserDiagnostic?: ParserDiagnostic
+      parserEvidence?: ParserEvidence
     },
     detections: readonly Detection[],
   ): DecisionResult {
@@ -130,7 +131,13 @@ export class PolicyEngine {
         reasonFor(inspection.failureReason),
         !policyBlock,
       )
-      return inspection.parserDiagnostic ? { ...result, parserDiagnostic: inspection.parserDiagnostic } : result
+      return inspection.parserDiagnostic
+        ? {
+            ...result,
+            parserDiagnostic: inspection.parserDiagnostic,
+            ...(inspection.parserEvidence ? { parserEvidence: inspection.parserEvidence } : {}),
+          }
+        : result
     }
 
     // 2. Database allowlist enforcement on the fields actually observed.

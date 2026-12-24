@@ -1,10 +1,13 @@
-import { fieldRuleForKey } from "../scanners/patterns"
+import { fieldRuleForKey, SENSITIVE_FIELD_RULES } from "../scanners/patterns"
 import { isBracketedText } from "./detect"
+import { REDACTED } from "./markers"
 import { inspectShellText } from "./text"
+import { matchNonJson } from "./nonjson"
 import {
   accountWork, checkDeadline, columnRuleDecision, fieldRuleDecision,
-  InspectionBlocked, utf8ByteLength, type InspectContext,
+  InspectionBlocked, utf8ByteLength, type EmbeddedText, type InspectContext,
 } from "./context"
+import type { ParserEvidence } from "../types"
 
 export type StructuredFormat = "json" | "jsonl" | "csv" | "sql-table"
 
@@ -45,7 +48,9 @@ function jsonCandidate(text: string, start: number): boolean {
     if (ch === '"' || ch === "'" || ch === "}") return true
     // A non-JSON object literal with a field separator is ambiguous, not
     // plain text; do not allow opaque field values through by skipping it.
-    return /^[\w$.-]{1,128}\s*:/.test(text.slice(next, next + 256))
+    // Identifier escapes are part of the name, valid or not: the grammar or the
+    // strict path must decide, rather than the key hiding the whole object.
+    return /^(?:[\w$.-]|\\u(?:\{[^{}\r\n]{0,64}\})?){1,128}\s*:/.test(text.slice(next, next + 1024))
   }
   if (ch === '"' || ch === "'" || ch === "{" || ch === "[" || ch === "]") return true
   // Numeric indexes and literal arrays are valid JSON fragments. Numbered
@@ -655,7 +660,7 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
           stage: "candidate_balance",
           failure: "mismatched_closer",
           offset: Math.min(i, text.length),
-        })
+        }, "inline")
       }
       if (!stack.length) return i + 1
     }
@@ -665,7 +670,7 @@ function jsonEnd(text: string, start: number, ctx: InspectContext, depth: number
     stage: "candidate_balance",
     failure: "unclosed_container",
     offset: Math.min(start, text.length),
-  })
+  }, "inline")
 }
 
 /** Locate all recognized fences in one pass so independent matchers cannot
@@ -730,7 +735,7 @@ function rejectUnclosedFences(stack: OpenFence[], textLength: number): void {
         stage: "fence",
         failure: "unclosed_fence",
         offset: Math.min(open.offset, textLength),
-      })
+      }, "source_fence")
     }
     if (open.format === "json" || open.format === "jsonl") {
       throw new InspectionBlocked(open.format === "jsonl" ? "nested_jsonl_parse_failed" : "nested_json_parse_failed", {
@@ -738,7 +743,7 @@ function rejectUnclosedFences(stack: OpenFence[], textLength: number): void {
         stage: "fence",
         failure: "unclosed_fence",
         offset: Math.min(open.offset, textLength),
-      })
+      }, "explicit_fence")
     }
     if (open.format === "csv") throw new InspectionBlocked("invalid_table_quoting")
   }
@@ -831,6 +836,478 @@ function isSensitiveName(name: string, ctx: InspectContext): boolean {
     column === "BLOCK" || column === "REDACT" || Boolean(fieldRuleForKey(name))
 }
 
+/** The nearest fence edge that a candidate starting at index must not cross. */
+function nextBoundary(index: number, end: number, ...spans: (SourceFence | undefined)[]): number {
+  return Math.min(end, ...spans.flatMap((span) => span ? [span.start, span.end].filter((edge) => edge > index) : []))
+}
+
+/**
+ * End of a positively recognized non-JSON candidate whose names and values
+ * also pass the structured inspection. Undefined keeps the strict JSON path.
+ */
+function inspectedNonJsonEnd(
+  text: string, start: number, limit: number, ctx: InspectContext, depth: number,
+  inspectValue: (value: unknown) => boolean,
+): number | undefined {
+  // A rule made only of wildcards depends on nesting that raw text cannot show.
+  if ([...ctx.rules.pathRules, ...ctx.rules.sensitivePaths].some((rule) =>
+    rule.decision !== "ALLOW" && rule.segments.every((segment) => segment === "*" || segment === "**"))) return undefined
+  const match = matchNonJson(text, start, limit, ctx, depth, decodeSourceKey)
+  if (!match) return undefined
+  accountWork(ctx, match.end - start)
+  for (const name of match.names) {
+    checkDeadline(ctx)
+    if (isSensitiveName(name, ctx)) return undefined
+    // The grammar is a guess too: a control character may be a plain backslash.
+    const source = name.replace(/[\b\t\n\v\f\r]/g, (ch) => `\\${"btnvfr"["\b\t\n\v\f\r".indexOf(ch)]}`)
+    if (source.includes("\\") && escapedNamePatterns(ctx, irregularRuleNames(ctx)).literal.test(source)) return undefined
+  }
+  return inspectValue(match.value) ? match.end : undefined
+}
+
+interface TextRange {
+  readonly start: number
+  readonly end: number
+}
+
+const MAX_FIELD_NAME = 1024
+const MAX_NAME_GAP = 4096
+const MAX_NAME_ENDS = 32
+const MAX_NAME_PARTS = 16
+const NAME_CHARACTER = /[\p{L}\p{M}\p{N}\p{Cf}\p{Cs}_$.\\-]/u
+
+/** Start of the name that ends at `end`, including `\\u{...}` escapes.
+ * Undefined when the name can continue before `floor`.
+ */
+function fieldNameStart(text: string, end: number, floor: number): number | undefined {
+  let index = end
+  while (index > floor) {
+    if (NAME_CHARACTER.test(text[index - 1])) index--
+    else if (text[index - 1] === "}") {
+      const tail = text.slice(Math.max(0, index - 70), index)
+      const escape = /\\u\{[0-9a-fA-F]{0,64}\}$/.exec(tail)
+      if (!escape) {
+        if (/[0-9a-fA-F]{65}\}$/.test(tail)) return undefined
+        break
+      }
+      index -= escape[0].length
+    } else break
+  }
+  if (floor > 0 && (index < floor || (index === floor &&
+      (NAME_CHARACTER.test(text[floor - 1]) || text[floor - 1] === "}" || isQuote(text[floor - 1]))))) return undefined
+  return index
+}
+
+/** Position before the string prefix, space and one `+` that can stand
+ * between adjacent string literals. Undefined when the gap or another literal
+ * can continue before `floor`.
+ */
+function literalGapStart(text: string, open: number, floor: number): number | undefined {
+  let index = open
+  while (index > floor && open - index < 2 && /[bruf]/i.test(text[index - 1])) index--
+  const skipSpace = () => { while (index > floor && /\s/.test(text[index - 1])) index-- }
+  skipSpace()
+  if (index > floor && text[index - 1] === "+") {
+    index--
+    skipSpace()
+  }
+  if (floor > 0 && index === floor && /[\s+bruf"'\x60]/i.test(text[floor - 1])) return undefined
+  return index
+}
+
+const isQuote = (ch: string | undefined): boolean => ch === "'" || ch === '"' || ch === "\x60"
+
+/** The unquoted name ending at `nameEnd`, alone and joined with each adjacent
+ * string literal before it. Undefined when they cannot be read completely.
+ */
+function plainNamesBefore(text: string, nameEnd: number, floor: number): string[] | undefined {
+  let start = fieldNameStart(text, nameEnd, floor)
+  if (start === undefined) return undefined
+  const names = [text.slice(start, nameEnd)]
+  while (start > floor && isQuote(text[start - 1])) {
+    const close = literalGapStart(text, start - 1, floor)
+    if (close === undefined) return undefined
+    if (close <= floor || !isQuote(text[close - 1])) break
+    const end = close - 1
+    start = fieldNameStart(text, end, floor)
+    if (start === undefined) return undefined
+    if (start === end) break
+    if (names.length === MAX_NAME_PARTS) return undefined
+    names.push(text.slice(start, end) + names[names.length - 1])
+  }
+  return names
+}
+
+/** Raw content of the string literal closing at `end`, alone and joined with
+ * each adjacent literal before it. Reading backwards from the separator keeps
+ * earlier syntax irrelevant. Undefined when they cannot be read completely.
+ */
+function literalsBefore(text: string, end: number, floor: number): string[] | undefined {
+  const contents: string[] = []
+  let close: number | undefined = end
+  while (close > floor && isQuote(text[close - 1])) {
+    const quote = text[close - 1]
+    const delimiter = close >= 3 && text.startsWith(quote.repeat(3), close - 3) ? quote.repeat(3) : quote
+    const window = text.slice(floor, close - delimiter.length)
+    let open = window.lastIndexOf(delimiter)
+    while (open >= 0) {
+      const escaped = isEscaped(text, floor + open, floor)
+      if (escaped === undefined) return undefined
+      if (!escaped) break
+      open = open > 0 ? window.lastIndexOf(delimiter, open - 1) : -1
+    }
+    if (open < 0) {
+      // The opening quote can stand before the part that was read.
+      if (floor > 0) return undefined
+      break
+    }
+    if (contents.length === MAX_NAME_PARTS) return undefined
+    contents.push(window.slice(open + delimiter.length) + (contents[contents.length - 1] ?? ""))
+    close = literalGapStart(text, floor + open, floor)
+    if (close === undefined) return undefined
+  }
+  return contents
+}
+
+/** Undefined when the backslashes can continue before `floor`. */
+function isEscaped(text: string, index: number, floor: number): boolean | undefined {
+  let slashes = 0
+  while (index - slashes > floor && text[index - slashes - 1] === "\\") slashes++
+  if (floor > 0 && index - slashes === floor && text[floor - 1] === "\\") return undefined
+  return slashes % 2 === 1
+}
+
+/** Positions before a separator where a field name can end: behind space,
+ * comments, closing quotes, `]`, `?` and `!`. Every possible comment start is
+ * followed, because a marker can also be part of a string. Undefined when the
+ * text before the separator is too long or ambiguous to check.
+ */
+function fieldNameEnds(text: string, separator: number): Set<number> | undefined {
+  const floor = Math.max(0, separator - MAX_NAME_GAP)
+  const ends = new Set<number>()
+  const starts = new Set([separator])
+  for (const start of starts) {
+    let end = start
+    while (end > 0) {
+      if (end <= floor || ends.size > MAX_NAME_ENDS || starts.size > MAX_NAME_ENDS) return undefined
+      const ch = text[end - 1]
+      if (ch === "\n") {
+        const from = Math.max(floor, text.lastIndexOf("\n", end - 2) + 1)
+        for (const comment of text.slice(from, end - 1).matchAll(/\/\/+|#+/g)) starts.add(from + comment.index)
+        if (from === floor && floor > 0) return undefined
+      }
+      if (/\s/.test(ch)) {
+        end--
+        continue
+      }
+      ends.add(end)
+      if (/[?!\]"'\x60]/.test(ch)) end--
+      else if (text.startsWith("*/", end - 2)) {
+        const open = text.slice(floor, end - 2).lastIndexOf("/*")
+        if (open < 0) {
+          if (floor > 0) return undefined
+          break
+        }
+        end = floor + open
+      } else break
+    }
+  }
+  return ends
+}
+
+const HEX = "[0-9a-f]"
+const byteEscape = (code: string): string => `(?:x${code}|u00${code}|u\\{0*${code}\\}|U0{6}${code})`
+const NAMED_ESCAPE = "N\\{[^{}\\n]{1,80}\\}"
+const CODE_ESCAPE = `(?:x${HEX}{2}|u${HEX}{4}|u\\{${HEX}+\\}|U${HEX}{8}|${NAMED_ESCAPE})`
+// Escapes of ASCII letters, digits and `_`.
+const WORD_ESCAPE = byteEscape("(?:3[0-9]|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9a])")
+// Escapes of controls, spaces and ASCII punctuation, which can end a name.
+const GAP_CODE = `(?:[0-2]${HEX}|3[a-f]|40|5[b-e]|60|7[b-f]|[89]${HEX}|a0)`
+const GAP_ESCAPE = `(?:${byteEscape(GAP_CODE)}|u\\{${HEX}\\}|u(?:20[0-6]${HEX}|3000)|${NAMED_ESCAPE})`
+const GAP_OCTAL = "(?:0?[0-5]?[0-7]|0?7[2-7]|100|13[3-6]|140|17[3-7]|[23][0-7]{2})"
+
+interface EscapedNames {
+  /** A sensitive name in a dotted or spaced path. */
+  readonly path: RegExp
+  /** A sensitive name that is a whole literal, or a part between backslashes. */
+  readonly literal: RegExp
+  /** An irregular configured name at the end of the text. */
+  readonly tail: RegExp | undefined
+}
+
+const escapedNames = new WeakMap<InspectContext["rules"], EscapedNames>()
+// Each inspection has its own rules object, but the names rarely change.
+let latestNames: { readonly key: string; readonly patterns: EscapedNames } | undefined
+
+/** Every way to write one character of a name, with any number of backslashes. */
+function escapedCharacter(ch: string): string {
+  const codes = [ch, ch.toUpperCase()].filter((form) => [...form].length === 1).flatMap((form) => {
+    const value = form.codePointAt(0) ?? 0
+    const hex = value.toString(16)
+    const units = form.split("").map((unit) => `u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    return [units.join("\\\\+"), `u\\{0*${hex}\\}`, `U${hex.padStart(8, "0")}`,
+      ...(value < 0x100 ? [`x${hex.padStart(2, "0")}`, `0{0,2}${value.toString(8)}`] : [])]
+  })
+  return `(?:${codes.join("|")}|${NAMED_ESCAPE})`
+}
+
+/**
+ * Patterns for sensitive names in text with backslashes. Outside a proven
+ * grammar a backslash can start an escape, separate two names (`C:\token`) or
+ * only quote the next character, at any level of nesting and differently
+ * within one name. So each character of a name may be written in any of these
+ * ways, instead of decoding the text in one way and comparing the result.
+ */
+function escapedNamePatterns(ctx: InspectContext, irregular: readonly string[]): EscapedNames {
+  const cached = escapedNames.get(ctx.rules)
+  if (cached) return cached
+  const names = configuredNames(ctx)
+  const key = JSON.stringify(names)
+  if (latestNames?.key === key) {
+    escapedNames.set(ctx.rules, latestNames.patterns)
+    return latestNames.patterns
+  }
+  const pattern = (name: string, before: string, gap: string, after: string): string => {
+    const [first, ...rest] = [...name]
+    const literal = (ch: string): string => ch.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
+    const any = (ch: string): string =>
+      `(?:\\\\+\\r?\\n)?(?:\\\\*${literal(ch)}|\\\\+${escapedCharacter(ch)})`
+    // Backslashes before the first character can also separate two names.
+    return `(?:(?:${before}|(?<!\\\\)\\\\+(?:[bfnrtv]|${gap}|${GAP_OCTAL}|[^\\w\\s\\\\])\\s*)${any(first)}|` +
+      `(?<!\\\\)(?:\\\\+\\s*${literal(first)}|\\\\{2,}${escapedCharacter(first)}))${rest.map(any).join("")}(?=${after})`
+  }
+  // The built-in rules look for a name between any other characters.
+  const other = `(?!${WORD_ESCAPE})${CODE_ESCAPE}`
+  const builtIn = SENSITIVE_FIELD_RULES.map((rule) => pattern(rule.id.slice("field:".length),
+    "(?<![A-Za-z0-9_])", other, `[^A-Za-z0-9_\\\\]|$|\\\\+(?:${other}|(?!\\\\|${CODE_ESCAPE}))`))
+  const end = `\\s*$|\\\\+(?:${GAP_ESCAPE}|(?!\\\\|${CODE_ESCAPE}))`
+  const compile = (sources: readonly string[]): RegExp => new RegExp(sources.join("|"), "iu")
+  const patterns: EscapedNames = {
+    path: compile([...builtIn, ...names.map((name) => pattern(name, "^\\s*|(?<=[.$\\s])", GAP_ESCAPE, `${end}|[.$\\s]`))]),
+    literal: compile([...builtIn, ...names.map((name) => pattern(name, "^\\s*", GAP_ESCAPE, end))]),
+    tail: irregular.length === 0 ? undefined : compile(irregular.map((name) => pattern(name,
+      /^[\p{L}\p{N}_]/u.test(name) ? "(?<![\\p{L}\\p{N}_])" : "", GAP_ESCAPE, "[\\s\\\\\"'\x60]*$"))),
+  }
+  escapedNames.set(ctx.rules, patterns)
+  latestNames = { key, patterns }
+  return patterns
+}
+
+/** Configured names that an identifier scan cannot return, such as names with
+ * spaces or punctuation. The rules themselves say what to look for.
+ */
+function irregularRuleNames(ctx: InspectContext): string[] {
+  return configuredNames(ctx).filter((name) => /[^\p{L}\p{M}\p{N}_]/u.test(name))
+}
+
+/** All names with a configured rule, in lower case. */
+function configuredNames(ctx: InspectContext): string[] {
+  const { rules } = ctx
+  const names = new Set([...rules.sensitiveFields, ...rules.sensitiveColumns])
+  for (const record of [rules.fieldRules, rules.columnRules]) {
+    for (const [name, decision] of Object.entries(record)) if (decision !== "ALLOW") names.add(name)
+  }
+  for (const rule of [...rules.pathRules, ...rules.sensitivePaths]) {
+    if (rule.decision !== "ALLOW") for (const segment of rule.segments) names.add(segment)
+  }
+  return [...names].map((name) => name.toLowerCase())
+    .filter((name) => name && name !== "*" && name !== "**")
+}
+
+/**
+ * True when raw text names a sensitive field before `:` or `=`. This does not
+ * interpret the surrounding brackets, strings or comments, so they cannot hide
+ * a field. Names are read whole, then checked by the ordinary field rules.
+ * Only separators inside `ranges` count, but a name is read from the complete
+ * text: a strictly inspected fragment such as `["name"]` can itself be a key.
+ */
+function hasSensitiveFieldName(
+  text: string, ranges: readonly TextRange[], irregular: readonly string[], ctx: InspectContext,
+): boolean {
+  accountWork(ctx, ranges.reduce((length, range) => length + range.end - range.start, 0))
+  const longest = irregular.reduce((length, name) => Math.max(length, name.length + 1), 0)
+  const escaped = (): EscapedNames => escapedNamePatterns(ctx, irregular)
+  const escapes = new RegExp(`\\\\+(?:${CODE_ESCAPE}|[0-7]{1,3})?`, "gi")
+  const endsWithRuleName = (end: number): boolean => {
+    if (longest === 0) return false
+    const tail = text.slice(Math.max(0, end - longest), end).toLowerCase()
+    if (irregular.some((name) => tail.endsWith(name) &&
+      !(/^[\p{L}\p{N}_]/u.test(name) && /[\p{L}\p{N}_]$/u.test(tail.slice(0, -name.length))))) return true
+    const start = Math.max(0, end - 12 * longest)
+    const source = text.slice(start, end)
+    if (!source.includes("\\")) return false
+    // Too many escapes to be sure that the whole name was read.
+    if (start > 0 && source.replace(escapes, "").length < longest) return true
+    return escaped().tail?.test(source) ?? false
+  }
+  // Repeated names are common, and evaluating every rule for each is not cheap.
+  const known = new Map<string, boolean>()
+  const isSensitive = (raw: string, split: boolean): boolean => {
+    const key = `${split ? "p" : "q"}${raw}`
+    const cached = known.get(key)
+    if (cached !== undefined) return cached
+    // A character escape that cannot be decoded leaves the name unknown.
+    const name = raw.includes("\\") ? decodeSourceKey(raw) : raw
+    const parts = split && name !== undefined ? name.split(/[.$\s]+/) : []
+    const result = (name === undefined && /\\[uUxN]/.test(raw)) ||
+      (name !== undefined && isSensitiveName(name, ctx)) ||
+      (parts.length > 1 && parts.some((part) => part !== "" && isSensitiveName(part, ctx))) ||
+      (raw.includes("\\") && escaped()[split ? "path" : "literal"].test(raw))
+    if (known.size < 1024) known.set(key, result)
+    return result
+  }
+  const separators = /[:=]/g
+  let steps = 0
+  let range = 0
+  for (let match = separators.exec(text); match; match = separators.exec(text)) {
+    if ((steps++ & 255) === 0) checkDeadline(ctx)
+    while (range < ranges.length && ranges[range].end <= match.index) range++
+    if (range === ranges.length) break
+    if (match.index < ranges[range].start) continue
+    // Directly after another separator only a configured name can end.
+    if (/[:=]/.test(text[match.index - 1] ?? "")) {
+      if (endsWithRuleName(match.index)) return true
+      continue
+    }
+    const ends = fieldNameEnds(text, match.index)
+    if (!ends) return true
+    for (const end of ends) {
+      if (endsWithRuleName(end)) return true
+      const floor = Math.max(0, end - Math.max(MAX_FIELD_NAME, longest))
+      // Inline code in prose is not a key; a computed key needs a bracket.
+      if (text[end - 1] !== "\x60" || text.slice(end, match.index).includes("]")) {
+        const literals = literalsBefore(text, end, floor)
+        if (!literals || literals.some((literal) => isSensitive(literal, false))) return true
+      }
+      const names = plainNamesBefore(text, end, floor)
+      if (!names || names.some((name) => name !== "" && isSensitive(name, true))) return true
+    }
+  }
+  return false
+}
+
+function unescapeOnce(text: string): string {
+  return text.replace(/\\(?:u([0-9a-fA-F]{4})|([^]))/g, (_, code: string | undefined, ch: string) =>
+    code !== undefined ? String.fromCharCode(parseInt(code, 16)) : /[bfnrt]/.test(ch) ? "\n" : ch)
+}
+
+/** The same check for a string or member name inside a strict fragment. */
+export function hasSensitiveEmbeddedField(leaf: EmbeddedText, ctx: InspectContext): boolean {
+  return embeddedFieldName(leaf, irregularRuleNames(ctx), ctx)
+}
+
+function embeddedFieldName(leaf: EmbeddedText, irregular: readonly string[], ctx: InspectContext): boolean {
+  const { original } = leaf
+  const check = (text: string, ranges: readonly TextRange[]): boolean =>
+    hasSensitiveFieldName(text, ranges, irregular, ctx)
+  if (check(original, [{ start: 0, end: original.length }])) return check(original, rangesNotReplaced(leaf, ctx))
+  if (leaf.inspected !== undefined) return false
+  // Strings inside a name are not walked, so read their escaped quotes too.
+  // Each pass at least halves a run of backslashes.
+  for (let text = original; text.includes("\\");) {
+    const plain = unescapeOnce(text)
+    if (plain === text) break
+    if (check(plain, [{ start: 0, end: plain.length }])) return true
+    text = plain
+  }
+  return false
+}
+
+/** Parts of the text whose replacement is not proven. A marker alone proves
+ * nothing, because a pattern can replace only a part of a value.
+ */
+function rangesNotReplaced(leaf: EmbeddedText, ctx: InspectContext): TextRange[] {
+  const { original, inspected } = leaf
+  const all = [{ start: 0, end: original.length }]
+  if (original.includes(REDACTED)) return all
+  if (inspected?.endsWith(REDACTED)) {
+    // Everything after the common start was replaced by one marker.
+    const kept = inspected.slice(0, -REDACTED.length)
+    if (original.startsWith(kept)) return [{ start: 0, end: kept.replace(/[:=]\s*$/, "").length }]
+  }
+  // A name is sent as JSON source, where an escape can hide it from the scan.
+  if (inspected === undefined && (leaf.escaped || /["\\\p{Cc}]/u.test(original))) return all
+
+  const recorded = ctx.detections.length
+  const scan = (text: string, context = ctx): string => {
+    accountWork(ctx, text.length)
+    return inspectShellText(text, context, { count: 0 })
+  }
+  const builtIn: InspectContext = { ...ctx, detections: [], rules: { ...ctx.rules, contentRules: [] } }
+  const assignments = new Map<string, boolean>()
+  const isAssignment = (word: string): boolean => {
+    const key = word.toLowerCase()
+    let known = assignments.get(key)
+    if (known === undefined) {
+      known = scan(`${word}=x`, builtIn) === `${word}=${REDACTED}`
+      if (assignments.size < 1024) assignments.set(key, known)
+    }
+    return known
+  }
+  const ranges: TextRange[] = []
+  let masked = ""
+  let start = 0
+  let maskedTo = 0
+  const total = quotes.map((quote) => countOf(original, quote, 0, original.length))
+  const passed = quotes.map(() => 0)
+  let counted = 0
+  const assignment = /(?<!\w)(\w{1,40})(?!\w)(\s*)=\s*(\S+)/g
+  for (let match = assignment.exec(original); match; match = assignment.exec(original)) {
+    checkDeadline(ctx)
+    const [found, word, space, value] = match
+    if (!isAssignment(word)) {
+      assignment.lastIndex = match.index + word.length
+      continue
+    }
+    const valueStart = match.index + found.length - value.length
+    const before = quotes.map((quote, i) => (passed[i] += countOf(original, quote, counted, valueStart)))
+    counted = valueStart
+    if (!isCompleteValue(value, before, total)) continue
+    masked += `${original.slice(maskedTo, match.index)}${word}=${REDACTED}`
+    ranges.push({ start, end: match.index + word.length + space.length })
+    maskedTo = match.index + found.length
+    // A value ending in a separator can itself name the text that follows.
+    start = maskedTo - trailingSeparatorLength(value)
+  }
+  masked += original.slice(maskedTo)
+  ranges.push({ start, end: original.length })
+  // The output must be the same without the values, so it cannot contain them.
+  const proven = scan(masked) === (inspected ?? scan(original))
+  ctx.detections.length = recorded
+  return proven ? ranges : all
+}
+
+/** Length from the first trailing separator through the end of the value. */
+function trailingSeparatorLength(value: string): number {
+  let suffixStart = value.length
+  while (suffixStart > 0 && !/\w/.test(value[suffixStart - 1])) suffixStart--
+  for (let index = suffixStart; index < value.length; index++) {
+    if (value[index] === ":" || value[index] === "=") return value.length - index
+  }
+  return 0
+}
+
+const quotes = ["'", '"', "\x60"] as const
+
+function countOf(text: string, ch: string, start: number, end: number): number {
+  return text.slice(start, end).split(ch).length - 1
+}
+
+/** True when an unspaced value does not visibly continue after the space.
+ * `before` and `total` count each quote before the value and in the text.
+ */
+function isCompleteValue(value: string, before: readonly number[], total: readonly number[]): boolean {
+  if (/(?:^[:=])|\\/.test(value)) return false
+  if ((value.match(/[([{]/g)?.length ?? 0) > (value.match(/[)\]}]/g)?.length ?? 0)) return false
+  return quotes.every((quote, i) => {
+    const inside = countOf(value, quote, 0, value.length)
+    // One quote at the end closes a quotation around the assignment, provided
+    // that all others pair up. Anywhere else it can open a longer value.
+    return inside % 2 === 0 || (inside === 1 && before[i] % 2 === 1 && total[i] % 2 === 0 &&
+      value.indexOf(quote) > 0 && !/\w/.test(value.slice(value.indexOf(quote))))
+  })
+}
+
 /**
  * Inspect strict structured islands in text, then run the ordinary content
  * scanner over the reconstructed text. Non-JSON code and prose are not
@@ -839,7 +1316,8 @@ function isSensitiveName(name: string, ctx: InspectContext): boolean {
  */
 export function inspectMixedText(
   text: string, ctx: InspectContext, findings: { count: number }, depth: number,
-  inspect: (fragment: string, format: StructuredFormat, baseOffset: number) => string,
+  inspect: (fragment: string, format: StructuredFormat, baseOffset: number, evidence: ParserEvidence) => string,
+  inspectValue: (value: unknown) => boolean,
 ): string {
   if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
   const bracketed = isBracketedText(text)
@@ -852,19 +1330,34 @@ export function inspectMixedText(
   let cursor = 0
   let fenceIndex = 0
   let sourceFenceIndex = 0
+  let classified: number | undefined
+  const embedded = ctx.embeddedText ?? []
+  const embeddedStart = embedded.length
+  const plainRanges: TextRange[] = []
   const appendPlain = (end: number) => {
     const plain = text.slice(cursor, end)
     if (bracketed) rejectLooseFields(plain, ctx)
     parts.push(plain)
+    plainRanges.push({ start: cursor, end })
   }
-  const appendFragment = (start: number, end: number, format: StructuredFormat) => {
+  const appendFragment = (start: number, end: number, format: StructuredFormat, evidence: ParserEvidence) => {
     // Do not let observed fields in an embedded fragment authorize unrelated
     // text from a database source.
     if (ctx.databaseSource) throw new InspectionBlocked("database_mixed_content_unverifiable")
     accountWork(ctx, 64)
     appendPlain(start)
     const original = text.slice(start, end)
-    const value = inspect(original, format, start)
+    const outer = ctx.embeddedText
+    const recorded = embedded.length
+    ctx.embeddedText = embedded
+    const value = inspect(original, format, start, evidence)
+    ctx.embeddedText = outer
+    // Quotes and backslashes are the only escapes that nesting adds.
+    if (/\\[^"\\]/.test(value)) {
+      for (let i = recorded; i < embedded.length; i++) {
+        if (embedded[i].inspected === undefined) embedded[i] = { ...embedded[i], escaped: true }
+      }
+    }
     accountWork(ctx, Math.max(0, utf8ByteLength(value) - utf8ByteLength(original)))
     parts.push(value)
     cursor = end
@@ -878,7 +1371,7 @@ export function inspectMixedText(
     }
     const sourceFence = sourceFences[sourceFenceIndex]
     if (fence && index === fence.start) {
-      appendFragment(fence.start, fence.end, fence.format)
+      appendFragment(fence.start, fence.end, fence.format, "explicit_fence")
       index = fence.end
       fenceIndex++
       continue
@@ -903,6 +1396,16 @@ export function inspectMixedText(
       index = fence && sourceObjectEndIndex > fence.start ? fence.start : sourceObjectEndIndex
     } else if ((text[index] === "{" || text[index] === "[") &&
         (sourceObjectEndIndex === false || jsonCandidate(text, index))) {
+      // A source object already refused above keeps its strict handling.
+      const nonJsonEnd = ctx.databaseSource || sourceObjectEndIndex === false
+        ? undefined
+        : inspectedNonJsonEnd(text, index, nextBoundary(index, text.length, fence, sourceFence), ctx, depth, inspectValue)
+      if (nonJsonEnd !== undefined) {
+        // The span stays in the text for the final whole-text scan.
+        classified ??= index
+        index = nonJsonEnd
+        continue
+      }
       const end = jsonEnd(text, index, ctx, depth)
       if (fence && end > fence.start) {
         throw new InspectionBlocked("nested_json_parse_failed", {
@@ -910,13 +1413,26 @@ export function inspectMixedText(
           stage: "candidate_balance",
           failure: "unclosed_container",
           offset: Math.min(fence.start, text.length),
-        })
+        }, "inline")
       }
-      appendFragment(index, end, "json")
+      appendFragment(index, end, "json", "inline")
       index = end
     } else index++
   }
   appendPlain(text.length)
+  // Before classification existed, such a candidate blocked the whole text and
+  // thereby also protected fields around it that no parser had interpreted,
+  // including those described inside the string values of strict fragments.
+  const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
+  if (classified !== undefined && (hasSensitiveFieldName(text, plainRanges, irregular, ctx) ||
+      embedded.slice(embeddedStart).some((leaf) => embeddedFieldName(leaf, irregular, ctx)))) {
+    throw new InspectionBlocked("nested_json_parse_failed", {
+      format: "json",
+      stage: "strict_parse",
+      failure: "invalid_json",
+      offset: Math.min(classified, text.length),
+    }, "inline")
+  }
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),
   // rather than scanning fragments only and dropping cross-span matches.

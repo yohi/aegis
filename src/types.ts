@@ -21,6 +21,12 @@ export interface ParserDiagnostic {
   readonly offset: number
 }
 
+/**
+ * Why a failing span was parsed as structured data. "inline" is a heuristic
+ * candidate found inside other text; every other source is parsed strictly.
+ */
+export type ParserEvidence = "whole_text" | "explicit_fence" | "source_fence" | "inline"
+
 export interface Inspection<T = unknown> {
   readonly decision: Decision
   readonly value: T
@@ -32,6 +38,7 @@ export interface Inspection<T = unknown> {
   readonly failureReason?: string
   /** Closed, body-free parser failure details when available. */
   readonly parserDiagnostic?: ParserDiagnostic
+  readonly parserEvidence?: ParserEvidence
 }
 
 export interface Detection {
@@ -46,6 +53,7 @@ export interface DecisionResult {
   readonly findings: Detection[]
   readonly reason?: InspectionReason
   readonly parserDiagnostic?: ParserDiagnostic
+  readonly parserEvidence?: ParserEvidence
   /** True only when inspection itself did not complete; policy violations remain false. */
   readonly inspectionFailed: boolean
   /** Evidence about whether this invocation reached inspection; absent means unknown. */

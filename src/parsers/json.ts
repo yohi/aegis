@@ -1,8 +1,8 @@
-import type { Inspection } from "../types"
+import type { Inspection, ParserEvidence } from "../types"
 import { fieldRuleForKey } from "../scanners/patterns"
 import { REDACTED, BLOCKED } from "./markers"
 import { detectFormat, isBracketedText } from "./detect"
-import { inspectMixedText, type StructuredFormat } from "./mixed"
+import { hasSensitiveEmbeddedField, inspectMixedText, type StructuredFormat } from "./mixed"
 import { inspectTableCells } from "./table"
 import {
   fieldRuleDecision,
@@ -50,6 +50,7 @@ export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
         observedNames: [...ctx.observed],
         failureReason: error.message,
         ...(error.parserDiagnostic ? { parserDiagnostic: error.parserDiagnostic } : {}),
+        ...(error.parserEvidence ? { parserEvidence: error.parserEvidence } : {}),
       }
     }
     throw error
@@ -100,6 +101,8 @@ function walkJson(
     for (const [name, item] of Object.entries(value)) {
       accountBytes(ctx, name)
       observe(ctx, name)
+      // A redacted value leaves its name in the output, so keep every name.
+      if (ctx.embeddedText && /[:=]/.test(name)) ctx.embeddedText.push({ original: name })
       out[name] = walkJson(item, name, [...path, name], depth + 1, findings, ctx, seen)
     }
     seen.delete(value)
@@ -136,9 +139,19 @@ function inspectStringLeaf(text: string, depth: number, findings: { count: numbe
   checkDeadline(ctx)
   const format = detectFormat(text)
   if (format === "json" || format === "mcp" || format === "jsonl" || format === "csv" || format === "sql-table") {
-    return inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
+    const inspected = inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
+    // The strings of nested JSON are collected on their own.
+    return format === "csv" || format === "sql-table" ? collectEmbedded(text, inspected, ctx) : inspected
   }
-  return inspectMixedContent(text, ctx, findings, depth)
+  return collectEmbedded(text, inspectMixedContent(text, ctx, findings, depth), ctx)
+}
+
+/** Strict parsing proves the string, not the fields its text may describe.
+ * Keep the text so the enclosing mixed text can check it if necessary.
+ */
+function collectEmbedded(text: string, inspected: string, ctx: InspectContext): string {
+  if (ctx.embeddedText && /[:=]/.test(text)) ctx.embeddedText.push({ original: text, inspected })
+  return inspected
 }
 
 /** Inspect actual embedded structures under the same budgets and field rules. */
@@ -148,12 +161,35 @@ export function inspectMixedContent(text: string, ctx: InspectContext, findings:
   if (ctx.databaseSource && isBracketedText(text)) {
     throw new InspectionBlocked("database_mixed_content_unverifiable")
   }
-  return inspectMixedText(text, ctx, findings, depth, (fragment, format, baseOffset) =>
-    inspectStructuredText(fragment, format, depth, findings, ctx, baseOffset))
+  return inspectMixedText(text, ctx, findings, depth, (fragment, format, baseOffset, evidence) =>
+    inspectStructuredText(fragment, format, depth, findings, ctx, baseOffset, evidence),
+  (value) => passesStructuredInspection(value, depth, ctx))
+}
+
+/** True when the JSON inspection of an extracted value finds nothing. Failures
+ * and explicit BLOCK rules propagate; a finding leaves the strict path to block.
+ */
+function passesStructuredInspection(value: unknown, depth: number, ctx: InspectContext): boolean {
+  const findings = { count: 0 }
+  const recorded = ctx.detections.length
+  const embedded = ctx.embeddedText ?? []
+  const embeddedRecorded = embedded.length
+  const outerEmbedded = ctx.embeddedText
+  ctx.embeddedText = embedded
+  try {
+    walkJsonParsed(value, depth, findings, ctx)
+  } finally {
+    ctx.embeddedText = outerEmbedded
+  }
+  const sensitiveEmbedded = embedded.slice(embeddedRecorded).some((leaf) => hasSensitiveEmbeddedField(leaf, ctx))
+  if (findings.count === 0 && !sensitiveEmbedded) return true
+  ctx.detections.length = recorded
+  return false
 }
 
 function inspectStructuredText(text: string, format: StructuredFormat, depth: number,
-  findings: { count: number }, ctx: InspectContext, baseOffset = 0): string {
+  findings: { count: number }, ctx: InspectContext, baseOffset = 0,
+  evidence: ParserEvidence = "whole_text"): string {
   if (format === "csv" || format === "sql-table") {
     return inspectTableCells(text, format === "csv" ? "," : "|", ctx, findings)
   }
@@ -167,7 +203,7 @@ function inspectStructuredText(text: string, format: StructuredFormat, depth: nu
         stage: "strict_parse",
         failure: "invalid_json",
         offset: Math.min(offset, baseOffset + text.length),
-      })
+      }, evidence)
     }
     if (hasDuplicateObjectKeys(line, ctx)) {
       throw new InspectionBlocked(reason, {
@@ -175,7 +211,7 @@ function inspectStructuredText(text: string, format: StructuredFormat, depth: nu
         stage: "strict_parse",
         failure: "duplicate_keys",
         offset: Math.min(offset, baseOffset + text.length),
-      })
+      }, evidence)
     }
     const before = findings.count
     const result = walkJsonParsed(parsed, depth, findings, ctx)
