@@ -94,10 +94,28 @@ output cannot be replayed by this script.
 ## Rules
 
 - `fieldRules`: map of field name to decision (`REDACT` / `BLOCK` / `ALLOW`).
-- `pathRules`: map of JSON path pattern to decision.
+- `pathRules`: map of JSON path pattern to decision; see [Path patterns](#path-patterns).
 - `columnRules`: map of table column name to decision.
 - `allowlist`: per-source allowlist of permitted column/field names.
 - `customPatterns`: map of named regex patterns with a category.
+
+### Path patterns
+
+`pathRules` and `sensitivePaths` name a value by the keys from the root of a
+JSON value, joined with `.`, ignoring case. Array elements add no segment, so
+`items.note` covers every element. `*` matches exactly one key; `**` as the
+last segment matches one or more. The root is the HTTP request body or each
+inspected Tool Result surface; a JSON string nested inside a value, a JSONL line
+or a JSON fragment in text is its own root.
+
+```jsonc
+{ "pathRules": { "user.note": "BLOCK", "messages.content.ssn": "REDACT" } }
+```
+
+Rules also match a path whose last key is repeated, which was the only form
+that took effect up to 0.7.1: `*.note` therefore still covers a top-level
+`note`. `BLOCK` and `REDACT` apply through either form. `ALLOW` applies only
+through the repeated form, as before, so it cannot newly expose a value.
 
 ## Sensitive sources
 

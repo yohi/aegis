@@ -72,14 +72,43 @@ function walkJson(
 
   if (key !== undefined) {
     const decision = surfaceDecision(key, path, ctx)
-    if (decision === "BLOCK") throw new InspectionBlocked(`field_rule_block:${key}`)
-    if (decision === "REDACT" && value !== null && value !== undefined && value !== "") {
-      findings.count++
-      recordDetection(ctx, { category: "field-rule", ruleId: `field:${key}` })
-      return REDACTED
+    // `path` already ends with `key`: this is the path as documented.
+    const documented = pathDecision(path, ctx)
+    if (decision === "BLOCK" || documented === "BLOCK") throw new InspectionBlocked(`field_rule_block:${key}`)
+    if (value !== null && value !== undefined && value !== "") {
+      if (decision === "REDACT") return redactField(key, findings, ctx)
+      if (documented === "REDACT") {
+        // Inspect first, so that rules below, parse failures and allowlist
+        // names still apply. Then drop the whole value as one finding.
+        const count = findings.count
+        const recorded = ctx.detections.length
+        walkContent(value, key, path, depth, findings, ctx, seen)
+        findings.count = count
+        ctx.detections.length = recorded
+        return redactField(key, findings, ctx)
+      }
     }
   }
 
+  return walkContent(value, key, path, depth, findings, ctx, seen)
+}
+
+function redactField(key: string, findings: { count: number }, ctx: InspectContext): string {
+  findings.count++
+  recordDetection(ctx, { category: "field-rule", ruleId: `field:${key}` })
+  return REDACTED
+}
+
+/** Inspects what a value holds, once the rules for its own name have passed. */
+function walkContent(
+  value: unknown,
+  key: string | undefined,
+  path: string[],
+  depth: number,
+  findings: { count: number },
+  ctx: InspectContext,
+  seen: WeakSet<object>,
+): unknown {
   if (typeof value === "string") return inspectStringLeaf(value, depth, findings, ctx)
 
   if (Array.isArray(value)) {
@@ -118,6 +147,11 @@ function walkJson(
  * layers contribute, so a configured BLOCK cannot be weakened by a default
  * REDACT elsewhere, and built-in sensitive names apply only when no explicit
  * rule decided the field.
+ *
+ * Path rules are matched here with the last key repeated, the only form that
+ * took effect before #44. It is kept so that nothing loses protection, and it
+ * stays the only form in which a path ALLOW applies. The documented path can
+ * only add BLOCK or REDACT; the caller applies it.
  */
 function surfaceDecision(key: string, path: string[], ctx: InspectContext): "ALLOW" | "REDACT" | "BLOCK" | undefined {
   const fromPath = pathDecision([...path, key], ctx)
