@@ -332,3 +332,11 @@ test("rejects_throwing_or_malformed_data_safely", () => {
   const throwingMessages = new Proxy([], { get: () => { throw new Error("synthetic") } })
   expect(findLatestAegisDiagnostic(lookup(throwingMessages))).toEqual({ kind: "unavailable" })
 })
+
+test("accepts an error result from the live TUI store, which keeps empty keys", () => {
+  // OpenCode 2.5.1 builds the live error state with `content` and `metadata` set to undefined.
+  const part = toolPart(defaultText, { status: "error" })
+  const live = { ...part, state: { ...part.state, content: undefined, metadata: undefined } }
+  expect(findLatestAegisDiagnostic({ kind: "ready", messages: [message([live])] }))
+    .toEqual({ kind: "found", text: defaultText })
+})

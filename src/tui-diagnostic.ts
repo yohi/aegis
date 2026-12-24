@@ -192,7 +192,7 @@ function extractPart(partValue: unknown, messageValue: Record<string, unknown>, 
     text = content.text
   } else if (state.status === "error") {
     if (!hasOnlyKeys(state, ["status", "input", "error", "content", "metadata"]) ||
-      !record(state.input) || Object.hasOwn(state, "content")) return undefined
+      !record(state.input) || state.content !== undefined) return undefined
     const error = record(state.error)
     if (!error || typeof error.type !== "string" || typeof error.message !== "string") return undefined
     text = error.message
