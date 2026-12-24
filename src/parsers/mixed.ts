@@ -861,6 +861,11 @@ function inspectedNonJsonEnd(
   return inspectValue(match.value) ? match.end : undefined
 }
 
+interface TextRange {
+  readonly start: number
+  readonly end: number
+}
+
 const MAX_FIELD_NAME = 1024
 const MAX_NAME_GAP = 4096
 const MAX_NAME_ENDS = 32
@@ -1033,9 +1038,13 @@ function irregularRuleNames(ctx: InspectContext): string[] {
  * True when raw text names a sensitive field before `:` or `=`. This does not
  * interpret the surrounding brackets, strings or comments, so they cannot hide
  * a field. Names are read whole, then checked by the ordinary field rules.
+ * Only separators inside `ranges` count, but a name is read from the complete
+ * text: a strictly inspected fragment such as `["name"]` can itself be a key.
  */
-function hasSensitiveFieldName(text: string, irregular: readonly string[], ctx: InspectContext): boolean {
-  accountWork(ctx, text.length)
+function hasSensitiveFieldName(
+  text: string, ranges: readonly TextRange[], irregular: readonly string[], ctx: InspectContext,
+): boolean {
+  accountWork(ctx, ranges.reduce((length, range) => length + range.end - range.start, 0))
   const longest = irregular.reduce((length, name) => Math.max(length, name.length + 1), 0)
   const endsWithRuleName = (end: number): boolean => {
     if (longest === 0) return false
@@ -1058,8 +1067,12 @@ function hasSensitiveFieldName(text: string, irregular: readonly string[], ctx: 
   }
   const separators = /[:=]/g
   let steps = 0
+  let range = 0
   for (let match = separators.exec(text); match; match = separators.exec(text)) {
     if ((steps++ & 255) === 0) checkDeadline(ctx)
+    while (range < ranges.length && ranges[range].end <= match.index) range++
+    if (range === ranges.length) break
+    if (match.index < ranges[range].start) continue
     // Directly after another separator only a configured name can end.
     if (/[:=]/.test(text[match.index - 1] ?? "")) {
       if (endsWithRuleName(match.index)) return true
@@ -1105,12 +1118,12 @@ export function inspectMixedText(
   let fenceIndex = 0
   let sourceFenceIndex = 0
   let classified: number | undefined
-  const plainParts: string[] = []
+  const plainRanges: TextRange[] = []
   const appendPlain = (end: number) => {
     const plain = text.slice(cursor, end)
     if (bracketed) rejectLooseFields(plain, ctx)
     parts.push(plain)
-    plainParts.push(plain)
+    plainRanges.push({ start: cursor, end })
   }
   const appendFragment = (start: number, end: number, format: StructuredFormat, evidence: ParserEvidence) => {
     // Do not let observed fields in an embedded fragment authorize unrelated
@@ -1185,7 +1198,7 @@ export function inspectMixedText(
   // Before classification existed, such a candidate blocked the whole text and
   // thereby also protected fields around it that no parser had interpreted.
   const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
-  if (classified !== undefined && plainParts.some((plain) => hasSensitiveFieldName(plain, irregular, ctx))) {
+  if (classified !== undefined && hasSensitiveFieldName(text, plainRanges, irregular, ctx)) {
     throw new InspectionBlocked("nested_json_parse_failed", {
       format: "json",
       stage: "strict_parse",

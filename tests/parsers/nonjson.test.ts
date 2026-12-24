@@ -351,6 +351,58 @@ describe("Issue #27: names that reach the reading limit", () => {
   })
 })
 
+describe("Issue #27: a strict JSON fragment before a separator", () => {
+  const code: Partial<AegisConfig> = { fieldRules: { "customer code": "BLOCK" } }
+  const places: Record<string, (key: string) => string> = {
+    "after the candidate": (key) => `x({ a, b: ['x'], ${key}: '${OPAQUE}' })`,
+    "before the candidate": (key) => `x({ a, ${key}: '${OPAQUE}', b: ['x'] })`,
+    "in another object": (key) => `f({ a: 'x' }) y({ a, ${key}: '${OPAQUE}' })`,
+    "parent of a candidate": (key) => `x\n${key}: ['${OPAQUE}']`,
+    "parent of strict JSON": (key) => `f({ a: 'x' })\n${key}: ["${OPAQUE}"]`,
+    "assignment": (key) => `f({ a: 'x' })\nobj ${key} = '${OPAQUE}'`,
+  }
+  const keys: [string, Partial<AegisConfig>][] = [
+    ['["password"]', {}], ['[ "password" ]', {}], ['["\\u0070assword"]', {}], ['[["password"]]', {}],
+    ['["password"] /* n */', {}], ['["password"]?', {}], ['["password"]!', {}],
+    ['["customer code"]', code], ['["customer code"]', { columnRules: { "customer code": "REDACT" } }],
+    ['["customer code"]', { pathRules: { "*.customer code": "REDACT" } }],
+    [`["password.${"x".repeat(1_100)}"]`, {}],
+    ['password /* ["x"] */', {}], ["'password' /* {\"a\":1} */", {}],
+  ]
+  for (const [place, build] of Object.entries(places)) {
+    test(`a sensitive name blocks, ${place}`, () => {
+      for (const [key, config] of keys) {
+        const result = run(build(key), config)
+        expect(result.decision).toBe("BLOCK")
+        expect(JSON.stringify(result)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  test("other names, elements and values stay allowed", () => {
+    for (const build of Object.values(places)) {
+      for (const key of ['["note"]', '["customer name"]', '["note"] /* n */']) expect(run(build(key), code).decision).toBe("ALLOW")
+    }
+    for (const text of ['["password", "note"] and name: y', '["password"], name: y', '["password"]. Next: y', '{"a":1}: y']) {
+      expect(run(`f({ a: 'x' }) ${text}`).decision).toBe("ALLOW")
+    }
+  })
+
+  test("a redacted fragment next to a candidate is still redacted, not blocked", () => {
+    const result = run(`f({ a: 'x' }) {"password":"${OPAQUE}"} name: y`)
+    expect(result.decision).toBe("REDACT")
+    expect(JSON.stringify(result)).not.toContain(OPAQUE)
+  })
+
+  test("many fragments stay bounded", () => {
+    for (const unit of ["[1] ", '["a"]: ', '["a"]']) {
+      const started = performance.now()
+      run(`f({ a: 'x' }) ${unit.repeat(Math.floor(200_000 / unit.length))}`, code)
+      expect(performance.now() - started).toBeLessThan(4_000)
+    }
+  })
+})
+
 describe("Issue #27: comments inside a classified candidate", () => {
   test("whole-text patterns still cover comments and spans crossing them", () => {
     const opaque = { customPatterns: { p: { pattern: OPAQUE, category: "synthetic" } } }
