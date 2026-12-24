@@ -2,7 +2,7 @@ import type { Inspection, ParserEvidence } from "../types"
 import { fieldRuleForKey } from "../scanners/patterns"
 import { REDACTED, BLOCKED } from "./markers"
 import { detectFormat, isBracketedText } from "./detect"
-import { inspectMixedText, type StructuredFormat } from "./mixed"
+import { hasSensitiveEmbeddedField, inspectMixedText, type StructuredFormat } from "./mixed"
 import { inspectTableCells } from "./table"
 import {
   fieldRuleDecision,
@@ -172,8 +172,17 @@ export function inspectMixedContent(text: string, ctx: InspectContext, findings:
 function passesStructuredInspection(value: unknown, depth: number, ctx: InspectContext): boolean {
   const findings = { count: 0 }
   const recorded = ctx.detections.length
-  walkJsonParsed(value, depth, findings, ctx)
-  if (findings.count === 0) return true
+  const embedded = ctx.embeddedText ?? []
+  const embeddedRecorded = embedded.length
+  const outerEmbedded = ctx.embeddedText
+  ctx.embeddedText = embedded
+  try {
+    walkJsonParsed(value, depth, findings, ctx)
+  } finally {
+    ctx.embeddedText = outerEmbedded
+  }
+  const sensitiveEmbedded = embedded.slice(embeddedRecorded).some((leaf) => hasSensitiveEmbeddedField(leaf, ctx))
+  if (findings.count === 0 && !sensitiveEmbedded) return true
   ctx.detections.length = recorded
   return false
 }

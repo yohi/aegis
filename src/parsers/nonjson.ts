@@ -173,7 +173,10 @@ function matchLiteral(
         const item = value(level)
         if (item === FAILED) return FAILED
         // A label in an array can head a column of otherwise opaque values.
-        if (typeof item === "string" && item.length <= MAX_NAME) names.push(item)
+        if (typeof item === "string") {
+          if (item.length > MAX_NAME) return FAILED
+          names.push(item)
+        }
         items.push(item)
         if (!cursor.take(",") && cursor.peek() !== "]") return FAILED
       }
@@ -197,7 +200,12 @@ function matchLiteral(
     const ch = cursor.peek()
     if (ch === '"') return cursor.quoted()
     evidence = true
-    return ch === "'" ? cursor.quoted() : ch !== undefined && /[\d+-]/.test(ch) ? cursor.match(NUMBER) : cursor.name()
+    if (ch === "'") return cursor.quoted()
+    if (ch !== undefined && /[\d+-]/.test(ch)) {
+      const number = cursor.match(NUMBER)
+      return number === undefined ? undefined : String(Number(number))
+    }
+    return cursor.name()
   }
 
   const value = (level: number): unknown => {

@@ -1192,6 +1192,10 @@ function unescapeOnce(text: string): string {
 }
 
 /** The same check for a string or member name inside a strict fragment. */
+export function hasSensitiveEmbeddedField(leaf: EmbeddedText, ctx: InspectContext): boolean {
+  return embeddedFieldName(leaf, irregularRuleNames(ctx), ctx)
+}
+
 function embeddedFieldName(leaf: EmbeddedText, irregular: readonly string[], ctx: InspectContext): boolean {
   const { original } = leaf
   const check = (text: string, ranges: readonly TextRange[]): boolean =>
@@ -1263,7 +1267,7 @@ function rangesNotReplaced(leaf: EmbeddedText, ctx: InspectContext): TextRange[]
     ranges.push({ start, end: match.index + word.length + space.length })
     maskedTo = match.index + found.length
     // A value ending in a separator can itself name the text that follows.
-    start = maskedTo - (/[:=]\W*$/.exec(value)?.[0].length ?? 0)
+    start = maskedTo - trailingSeparatorLength(value)
   }
   masked += original.slice(maskedTo)
   ranges.push({ start, end: original.length })
@@ -1271,6 +1275,16 @@ function rangesNotReplaced(leaf: EmbeddedText, ctx: InspectContext): TextRange[]
   const proven = scan(masked) === (inspected ?? scan(original))
   ctx.detections.length = recorded
   return proven ? ranges : all
+}
+
+/** Length from the first trailing separator through the end of the value. */
+function trailingSeparatorLength(value: string): number {
+  let suffixStart = value.length
+  while (suffixStart > 0 && !/\w/.test(value[suffixStart - 1])) suffixStart--
+  for (let index = suffixStart; index < value.length; index++) {
+    if (value[index] === ":" || value[index] === "=") return value.length - index
+  }
+  return 0
 }
 
 const quotes = ["'", '"', "\x60"] as const

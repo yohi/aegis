@@ -66,6 +66,27 @@ describe("Issue #27: positively classified non-JSON candidates", () => {
   })
 })
 
+describe("non-JSON literal key normalization", () => {
+  test("numeric keys use the JavaScript property key for field rules", () => {
+    const result = run("row = { 1e2: '" + OPAQUE + "' }", {
+      fieldRules: { "100": "BLOCK" },
+    })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("an overlong array label rejects the complete candidate", () => {
+    const label = "a".repeat(129)
+    const result = run(`f([['id', '${label}'], ['1', '${OPAQUE}']])`, {
+      fieldRules: { [label]: "REDACT" },
+    })
+
+    expect(result.decision).toBe("BLOCK")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+})
+
 const REFUSED: Record<string, string> = {
   "sensitive key": `f({ password: '${OPAQUE}' })`,
   "nested sensitive key": `f([{ a: { token: '${OPAQUE}' } }])`,
