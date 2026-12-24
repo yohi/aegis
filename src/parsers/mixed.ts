@@ -1,4 +1,4 @@
-import { fieldRuleForKey } from "../scanners/patterns"
+import { fieldRuleForKey, SENSITIVE_FIELD_RULES } from "../scanners/patterns"
 import { isBracketedText } from "./detect"
 import { REDACTED } from "./markers"
 import { inspectShellText } from "./text"
@@ -858,6 +858,9 @@ function inspectedNonJsonEnd(
   for (const name of match.names) {
     checkDeadline(ctx)
     if (isSensitiveName(name, ctx)) return undefined
+    // The grammar is a guess too: a control character may be a plain backslash.
+    const source = name.replace(/[\b\t\n\v\f\r]/g, (ch) => `\\${"btnvfr"["\b\t\n\v\f\r".indexOf(ch)]}`)
+    if (source.includes("\\") && escapedNamePatterns(ctx, irregularRuleNames(ctx)).literal.test(source)) return undefined
   }
   return inspectValue(match.value) ? match.end : undefined
 }
@@ -1012,17 +1015,93 @@ function fieldNameEnds(text: string, separator: number): Set<number> | undefined
   return ends
 }
 
-function decodedFieldName(raw: string): string | undefined {
-  const decoded = raw.includes("\\") ? decodeSourceKey(raw) : raw
-  if (decoded !== undefined) return decoded
-  // A character escape that cannot be decoded leaves the name unknown.
-  return /\\[uUxN]/.test(raw) ? undefined : raw.replaceAll("\\", "")
+const HEX = "[0-9a-f]"
+const byteEscape = (code: string): string => `(?:x${code}|u00${code}|u\\{0*${code}\\}|U0{6}${code})`
+const NAMED_ESCAPE = "N\\{[^{}\\n]{1,80}\\}"
+const CODE_ESCAPE = `(?:x${HEX}{2}|u${HEX}{4}|u\\{${HEX}+\\}|U${HEX}{8}|${NAMED_ESCAPE})`
+// Escapes of ASCII letters, digits and `_`.
+const WORD_ESCAPE = byteEscape("(?:3[0-9]|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9a])")
+// Escapes of controls, spaces and ASCII punctuation, which can end a name.
+const GAP_CODE = `(?:[0-2]${HEX}|3[a-f]|40|5[b-e]|60|7[b-f]|[89]${HEX}|a0)`
+const GAP_ESCAPE = `(?:${byteEscape(GAP_CODE)}|u\\{${HEX}\\}|u(?:20[0-6]${HEX}|3000)|${NAMED_ESCAPE})`
+const GAP_OCTAL = "(?:0?[0-5]?[0-7]|0?7[2-7]|100|13[3-6]|140|17[3-7]|[23][0-7]{2})"
+
+interface EscapedNames {
+  /** A sensitive name in a dotted or spaced path. */
+  readonly path: RegExp
+  /** A sensitive name that is a whole literal, or a part between backslashes. */
+  readonly literal: RegExp
+  /** An irregular configured name at the end of the text. */
+  readonly tail: RegExp | undefined
+}
+
+const escapedNames = new WeakMap<InspectContext["rules"], EscapedNames>()
+// Each inspection has its own rules object, but the names rarely change.
+let latestNames: { readonly key: string; readonly patterns: EscapedNames } | undefined
+
+/** Every way to write one character of a name, with any number of backslashes. */
+function escapedCharacter(ch: string): string {
+  const codes = [ch, ch.toUpperCase()].filter((form) => [...form].length === 1).flatMap((form) => {
+    const value = form.codePointAt(0) ?? 0
+    const hex = value.toString(16)
+    const units = form.split("").map((unit) => `u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    return [units.join("\\\\+"), `u\\{0*${hex}\\}`, `U${hex.padStart(8, "0")}`,
+      ...(value < 0x100 ? [`x${hex.padStart(2, "0")}`, `0{0,2}${value.toString(8)}`] : [])]
+  })
+  return `(?:${codes.join("|")}|${NAMED_ESCAPE})`
+}
+
+/**
+ * Patterns for sensitive names in text with backslashes. Outside a proven
+ * grammar a backslash can start an escape, separate two names (`C:\token`) or
+ * only quote the next character, at any level of nesting and differently
+ * within one name. So each character of a name may be written in any of these
+ * ways, instead of decoding the text in one way and comparing the result.
+ */
+function escapedNamePatterns(ctx: InspectContext, irregular: readonly string[]): EscapedNames {
+  const cached = escapedNames.get(ctx.rules)
+  if (cached) return cached
+  const names = configuredNames(ctx)
+  const key = JSON.stringify(names)
+  if (latestNames?.key === key) {
+    escapedNames.set(ctx.rules, latestNames.patterns)
+    return latestNames.patterns
+  }
+  const pattern = (name: string, before: string, gap: string, after: string): string => {
+    const [first, ...rest] = [...name]
+    const literal = (ch: string): string => ch.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
+    const any = (ch: string): string =>
+      `(?:\\\\+\\r?\\n)?(?:\\\\*${literal(ch)}|\\\\+${escapedCharacter(ch)})`
+    // Backslashes before the first character can also separate two names.
+    return `(?:(?:${before}|(?<!\\\\)\\\\+(?:[bfnrtv]|${gap}|${GAP_OCTAL}|[^\\w\\s\\\\])\\s*)${any(first)}|` +
+      `(?<!\\\\)(?:\\\\+\\s*${literal(first)}|\\\\{2,}${escapedCharacter(first)}))${rest.map(any).join("")}(?=${after})`
+  }
+  // The built-in rules look for a name between any other characters.
+  const other = `(?!${WORD_ESCAPE})${CODE_ESCAPE}`
+  const builtIn = SENSITIVE_FIELD_RULES.map((rule) => pattern(rule.id.slice("field:".length),
+    "(?<![A-Za-z0-9_])", other, `[^A-Za-z0-9_\\\\]|$|\\\\+(?:${other}|(?!\\\\|${CODE_ESCAPE}))`))
+  const end = `\\s*$|\\\\+(?:${GAP_ESCAPE}|(?!\\\\|${CODE_ESCAPE}))`
+  const compile = (sources: readonly string[]): RegExp => new RegExp(sources.join("|"), "iu")
+  const patterns: EscapedNames = {
+    path: compile([...builtIn, ...names.map((name) => pattern(name, "^\\s*|(?<=[.$\\s])", GAP_ESCAPE, `${end}|[.$\\s]`))]),
+    literal: compile([...builtIn, ...names.map((name) => pattern(name, "^\\s*", GAP_ESCAPE, end))]),
+    tail: irregular.length === 0 ? undefined : compile(irregular.map((name) => pattern(name,
+      /^[\p{L}\p{N}_]/u.test(name) ? "(?<![\\p{L}\\p{N}_])" : "", GAP_ESCAPE, "[\\s\\\\\"'\x60]*$"))),
+  }
+  escapedNames.set(ctx.rules, patterns)
+  latestNames = { key, patterns }
+  return patterns
 }
 
 /** Configured names that an identifier scan cannot return, such as names with
  * spaces or punctuation. The rules themselves say what to look for.
  */
 function irregularRuleNames(ctx: InspectContext): string[] {
+  return configuredNames(ctx).filter((name) => /[^\p{L}\p{M}\p{N}_]/u.test(name))
+}
+
+/** All names with a configured rule, in lower case. */
+function configuredNames(ctx: InspectContext): string[] {
   const { rules } = ctx
   const names = new Set([...rules.sensitiveFields, ...rules.sensitiveColumns])
   for (const record of [rules.fieldRules, rules.columnRules]) {
@@ -1032,7 +1111,7 @@ function irregularRuleNames(ctx: InspectContext): string[] {
     if (rule.decision !== "ALLOW") for (const segment of rule.segments) names.add(segment)
   }
   return [...names].map((name) => name.toLowerCase())
-    .filter((name) => name && name !== "*" && name !== "**" && /[^\p{L}\p{M}\p{N}_]/u.test(name))
+    .filter((name) => name && name !== "*" && name !== "**")
 }
 
 /**
@@ -1047,11 +1126,19 @@ function hasSensitiveFieldName(
 ): boolean {
   accountWork(ctx, ranges.reduce((length, range) => length + range.end - range.start, 0))
   const longest = irregular.reduce((length, name) => Math.max(length, name.length + 1), 0)
+  const escaped = (): EscapedNames => escapedNamePatterns(ctx, irregular)
+  const escapes = new RegExp(`\\\\+(?:${CODE_ESCAPE}|[0-7]{1,3})?`, "gi")
   const endsWithRuleName = (end: number): boolean => {
     if (longest === 0) return false
     const tail = text.slice(Math.max(0, end - longest), end).toLowerCase()
-    return irregular.some((name) => tail.endsWith(name) &&
-      !(/^[\p{L}\p{N}_]/u.test(name) && /[\p{L}\p{N}_]$/u.test(tail.slice(0, -name.length))))
+    if (irregular.some((name) => tail.endsWith(name) &&
+      !(/^[\p{L}\p{N}_]/u.test(name) && /[\p{L}\p{N}_]$/u.test(tail.slice(0, -name.length))))) return true
+    const start = Math.max(0, end - 12 * longest)
+    const source = text.slice(start, end)
+    if (!source.includes("\\")) return false
+    // Too many escapes to be sure that the whole name was read.
+    if (start > 0 && source.replace(escapes, "").length < longest) return true
+    return escaped().tail?.test(source) ?? false
   }
   // Repeated names are common, and evaluating every rule for each is not cheap.
   const known = new Map<string, boolean>()
@@ -1059,10 +1146,13 @@ function hasSensitiveFieldName(
     const key = `${split ? "p" : "q"}${raw}`
     const cached = known.get(key)
     if (cached !== undefined) return cached
-    const name = decodedFieldName(raw)
+    // A character escape that cannot be decoded leaves the name unknown.
+    const name = raw.includes("\\") ? decodeSourceKey(raw) : raw
     const parts = split && name !== undefined ? name.split(/[.$\s]+/) : []
-    const result = name === undefined || isSensitiveName(name, ctx) ||
-      (parts.length > 1 && parts.some((part) => part !== "" && isSensitiveName(part, ctx)))
+    const result = (name === undefined && /\\[uUxN]/.test(raw)) ||
+      (name !== undefined && isSensitiveName(name, ctx)) ||
+      (parts.length > 1 && parts.some((part) => part !== "" && isSensitiveName(part, ctx))) ||
+      (raw.includes("\\") && escaped()[split ? "path" : "literal"].test(raw))
     if (known.size < 1024) known.set(key, result)
     return result
   }

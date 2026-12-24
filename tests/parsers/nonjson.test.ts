@@ -567,6 +567,62 @@ describe("Issue #27: partly replaced values in a strict JSON fragment", () => {
   })
 })
 
+describe("Issue #27: names with more than one reading", () => {
+  const code: Partial<AegisConfig> = { fieldRules: { "customer code": "BLOCK", customer_code: "REDACT" } }
+  const places: Record<string, (name: string) => string> = {
+    "after a candidate": (name) => `f({ a: 'x' }) ${name}: ${OPAQUE}`,
+    "before a candidate": (name) => `${name} = '${OPAQUE}'; f({ a: 'x' })`,
+    "parent of a candidate": (name) => `t\n${name}: ['${OPAQUE}']`,
+    "string value": (name) => `f({ a: 'x' }) ${JSON.stringify([`${name}: ${OPAQUE}`])}`,
+    "member name": (name) => `f({ a: 'x' }) ${JSON.stringify({ [`${name}: ${OPAQUE}`]: 1 })}`,
+  }
+  // Each name is sensitive in at least one reading of its backslashes.
+  const ambiguous = String.raw`\token|C:\token|a\password|a\b\secret|\npass\word|\to\x6ben|\\\token|\\\\token|pass\word|
+    \customer_code|\\customer_code|\ncustomer_code|\tcustomer code|\\tcustomer code|\x0acustomer code|customer\x20code|
+    customer\ code|\"customer code\"|'\token'|"a\password"|'\customer_code'|['\token']|
+    C:\work\customer co\144e|a\cus\164omer_code|a\customer code\ |a\\\\customer code\\"|\\t\157ken\"`.split("|").map((name) => name.trim())
+  for (const name of ambiguous) {
+    test(`blocks: ${name}`, () => {
+      for (const build of Object.values(places)) {
+        const result = run(build(name), code)
+        expect(result.decision).toBe("BLOCK")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  test("a quoted key inside a candidate has the same readings", () => {
+    for (const name of [String.raw`\token`, String.raw`a\token`, String.raw`\ncustomer_code`, String.raw`\\customer_code`]) {
+      const result = run(`f({ '${name}': '${OPAQUE}' })`, code)
+      expect(result.decision).toBe("BLOCK")
+    }
+  })
+
+  test("names that are not sensitive in any reading stay allowed", () => {
+    for (const name of String.raw`\note|\text|C:\work\note|\d\w|\\note|'\note'|"a\\b"|\tcustomer|customer\_name|a\nb|em\u0061il_to|\u3042note`.split("|")) {
+      for (const build of Object.values(places)) expect(run(build(name), code).decision).toBe("ALLOW")
+    }
+    for (const text of [String.raw`f({ a: 'Enter\npassword now', b: '\token' })`, String.raw`f({ 'a\nb': 'x' })`,
+      String.raw`f({ a: 'x' }) s.replace(/\token/g, "\n")`]) expect(run(text, code).decision).toBe("ALLOW")
+  })
+
+  test("a value that is completely replaced stays a redaction", () => {
+    for (const value of [[String.raw`\token=${OPAQUE}`], [String.raw`C:\token=${OPAQUE} now`]]) {
+      const result = run(`f({ a: 'x' }) ${JSON.stringify(value)} end`)
+      expect(result.decision).toBe("REDACT")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("many backslashes stay bounded", () => {
+    for (const unit of ["\\", "\\a", "\\t:", "\\\\x: ", "'\\a\\b\\c':", `${"\\a".repeat(60)}: `]) {
+      const started = performance.now()
+      run(`f({ a: 'x' }) ${unit.repeat(Math.floor(300_000 / unit.length))}: y`, code)
+      expect(performance.now() - started).toBeLessThan(4_000)
+    }
+  })
+})
+
 describe("Issue #27: comments inside a classified candidate", () => {
   test("whole-text patterns still cover comments and spans crossing them", () => {
     const opaque = { customPatterns: { p: { pattern: OPAQUE, category: "synthetic" } } }
