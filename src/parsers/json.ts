@@ -101,6 +101,8 @@ function walkJson(
     for (const [name, item] of Object.entries(value)) {
       accountBytes(ctx, name)
       observe(ctx, name)
+      // A redacted value leaves its name in the output, so keep every name.
+      if (ctx.embeddedText && /[:=]/.test(name)) ctx.embeddedText.push({ original: name })
       out[name] = walkJson(item, name, [...path, name], depth + 1, findings, ctx, seen)
     }
     seen.delete(value)
@@ -148,12 +150,7 @@ function inspectStringLeaf(text: string, depth: number, findings: { count: numbe
  * Keep the text so the enclosing mixed text can check it if necessary.
  */
 function collectEmbedded(text: string, inspected: string, ctx: InspectContext): string {
-  if (ctx.embeddedText && /[:=]/.test(inspected)) {
-    // A quoted value with spaces or delimiters may be replaced only in part.
-    const partial = /[:=]\s*(["'\x60])(?![^\s"'\x60\\,;]*\1)/.test(text)
-    const redacted = inspected !== text && !text.includes(REDACTED) && !partial
-    ctx.embeddedText.push({ text: inspected, redacted })
-  }
+  if (ctx.embeddedText && /[:=]/.test(inspected)) ctx.embeddedText.push({ original: text, inspected })
   return inspected
 }
 

@@ -33,11 +33,11 @@ export interface ScanRules {
   readonly sensitiveColumns: ReadonlySet<string>
 }
 
-/** Inspected text of a string value inside a strict fragment. */
+/** Text of a string value or member name inside a strict fragment. */
 export interface EmbeddedText {
-  readonly text: string
-  /** True when every marker in the text replaced a complete value. */
-  readonly redacted: boolean
+  readonly original: string
+  /** The text after content scanning; undefined when it was not scanned yet. */
+  readonly inspected?: string
 }
 
 export interface InspectContext {
@@ -57,7 +57,7 @@ export interface InspectContext {
   readonly detections: Detection[]
   /** Cumulative UTF-8 input/leaf/key bytes plus traversal units; not wire size. */
   bytesUsed: number
-  /** Collector for string values, set only while mixed text inspects a fragment. */
+  /** Collector for strings and names, set only while mixed text inspects a fragment. */
   embeddedText?: EmbeddedText[]
 }
 

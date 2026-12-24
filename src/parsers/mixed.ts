@@ -5,7 +5,7 @@ import { inspectShellText } from "./text"
 import { matchNonJson } from "./nonjson"
 import {
   accountWork, checkDeadline, columnRuleDecision, fieldRuleDecision,
-  InspectionBlocked, utf8ByteLength, type InspectContext,
+  InspectionBlocked, utf8ByteLength, type EmbeddedText, type InspectContext,
 } from "./context"
 import type { ParserEvidence } from "../types"
 
@@ -1098,6 +1098,39 @@ function hasSensitiveFieldName(
   return false
 }
 
+function unescapeOnce(text: string): string {
+  return text.replace(/\\(?:u([0-9a-fA-F]{4})|([^]))/g, (_, code: string | undefined, ch: string) =>
+    code !== undefined ? String.fromCharCode(parseInt(code, 16)) : /[bfnrt]/.test(ch) ? "\n" : ch)
+}
+
+/** The same check for a string or member name inside a strict fragment. */
+function embeddedFieldName(leaf: EmbeddedText, irregular: readonly string[], ctx: InspectContext): boolean {
+  const { original } = leaf
+  const check = (text: string, redacted: boolean): boolean =>
+    hasSensitiveFieldName(text, [{ start: 0, end: text.length }], irregular, ctx, redacted)
+  let { inspected } = leaf
+  if (inspected === undefined) {
+    if (!check(original, false)) {
+      // Strings inside a name are not walked, so read their escaped quotes too.
+      // Each pass at least halves a run of backslashes.
+      for (let text = original; text.includes("\\");) {
+        const plain = unescapeOnce(text)
+        if (plain === text) break
+        if (check(plain, false)) return true
+        text = plain
+      }
+      return false
+    }
+    // The final whole-text scan reports these detections itself.
+    const recorded = ctx.detections.length
+    inspected = inspectShellText(original, ctx, { count: 0 })
+    ctx.detections.length = recorded
+  }
+  // A quoted value with spaces or delimiters may be replaced only in part.
+  const partial = /[:=]\s*(["'\x60])(?![^\s"'\x60\\,;]*\1)/.test(original)
+  return check(inspected, inspected !== original && !original.includes(REDACTED) && !partial)
+}
+
 /**
  * Inspect strict structured islands in text, then run the ordinary content
  * scanner over the reconstructed text. Non-JSON code and prose are not
@@ -1208,8 +1241,7 @@ export function inspectMixedText(
   // including those described inside the string values of strict fragments.
   const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
   if (classified !== undefined && (hasSensitiveFieldName(text, plainRanges, irregular, ctx) ||
-      embedded.slice(embeddedStart).some((leaf) =>
-        hasSensitiveFieldName(leaf.text, [{ start: 0, end: leaf.text.length }], irregular, ctx, leaf.redacted)))) {
+      embedded.slice(embeddedStart).some((leaf) => embeddedFieldName(leaf, irregular, ctx)))) {
     throw new InspectionBlocked("nested_json_parse_failed", {
       format: "json",
       stage: "strict_parse",
