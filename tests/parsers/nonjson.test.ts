@@ -215,6 +215,85 @@ describe("Issue #27: fields outside a classified candidate", () => {
   })
 })
 
+describe("Issue #27: configured names that are not identifiers", () => {
+  const around: Record<string, (key: string) => string> = {
+    "after the candidate": (key) => `x({ a, b: ['x'], ${key}: '${OPAQUE}' })`,
+    "before the candidate": (key) => `x({ a, ${key}: '${OPAQUE}', b: ['x'] })`,
+    "parent of the candidate": (key) => `x\n${key}: ['${OPAQUE}']`,
+    "after confusing syntax": (key) => `x({ a, r: /["'}]/, b: ['x'], ${key}: '${OPAQUE}' })`,
+  }
+  const names = ["customer code", "customer/code", "customer@code", "customer:code", "customer=code",
+    "code (internal)", "code?", "[code]", "customer-code", "顧客 コード"]
+  for (const [place, build] of Object.entries(around)) {
+    for (const name of names) {
+      test(`${name}, ${place}`, () => {
+        const keys = [`'${name}'`, `"${name}"`, `['${name}']`, `'''${name}'''`, `'${name}' /* n */`]
+        // Before the candidate, this spelling hides the candidate itself, so
+        // classification (and this check) never starts. v0.7.0 does the same.
+        if (place !== "before the candidate") keys.push(`'${name}' // n\n`)
+        const configs: Partial<AegisConfig>[] = [
+          { fieldRules: { [name]: "BLOCK" } }, { fieldRules: { [name]: "REDACT" } },
+          { columnRules: { [name]: "REDACT" } },
+          { pathRules: { [`*.${name}`]: "REDACT" } }, { pathRules: { [`${name}.*`]: "BLOCK" } },
+        ]
+        for (const key of keys) {
+          for (const config of configs) {
+            const result = run(build(key), config)
+            expect(result.decision).toBe("BLOCK")
+            expect(JSON.stringify(result)).not.toContain(OPAQUE)
+          }
+        }
+      })
+    }
+  }
+
+  const rule: Partial<AegisConfig> = { fieldRules: { "customer code": "BLOCK", "customer's code": "BLOCK" } }
+  test("escaped, adjacent, unquoted and commented spellings", () => {
+    const gap = " ".repeat(2_000)
+    const keys = ["'customer\\x20code'", "'customer\\u0020code'", "'customer ' 'code'", "'customer ' + 'code'",
+      "'customer\\'s code'", "customer code", "'Customer Code'", "'note' 'customer ' 'code'",
+      "'customer code' // a\n // b\n", "'customer code' // a # b // c\n", `'customer code'${gap}`,
+      `'customer code' /*${gap}*/`, `'customer code' //${gap}\n`]
+    for (const key of keys) {
+      for (const place of ["after the candidate", "parent of the candidate"]) {
+        expect(run(around[place]!(key), rule).decision).toBe("BLOCK")
+      }
+    }
+  })
+
+  test("source-specific names", () => {
+    for (const source of [{ sensitiveFields: ["customer code"] }, { sensitivePaths: ["a.customer code"] },
+      { sensitiveColumns: ["customer code"] }]) {
+      const config: Partial<AegisConfig> = { sensitiveSources: { svc: { type: "json", ...source } } }
+      expect(run(around["after the candidate"]!("'customer code'"), config, "svc").decision).toBe("BLOCK")
+    }
+  })
+
+  test("similar names, ALLOW rules and inline code do not block", () => {
+    for (const key of ["'customer name'", "'customer codes'", "'subcustomer code'"]) {
+      expect(run(around["after the candidate"]!(key), rule).decision).toBe("ALLOW")
+    }
+    const allow: Partial<AegisConfig> = { fieldRules: { "customer code": "ALLOW" } }
+    expect(run(around["after the candidate"]!("'customer code'"), allow).decision).toBe("ALLOW")
+    expect(run("f({ a: 'x' })\nCall `session.get(id).messageID`: then stop.").decision).toBe("ALLOW")
+    expect(run("f({ a: 'x' })\nTitle #1\n========\n################\n====").decision).toBe("ALLOW")
+  })
+
+  test("a line comment cannot separate a built-in name from its value", () => {
+    for (const mark of ["//", "#"]) {
+      expect(run(around["after the candidate"]!(`password ${mark} n\n`)).decision).toBe("BLOCK")
+    }
+  })
+
+  test("dense separators stay bounded", () => {
+    for (const unit of ["':", ":", "'a''b':", "*/:", "#\n:"]) {
+      const started = performance.now()
+      run(`f({ a: 'x' }) ${unit.repeat(Math.floor(500_000 / unit.length))}`, rule)
+      expect(performance.now() - started).toBeLessThan(4_000)
+    }
+  })
+})
+
 describe("Issue #27: comments inside a classified candidate", () => {
   test("whole-text patterns still cover comments and spans crossing them", () => {
     const opaque = { customPatterns: { p: { pattern: OPAQUE, category: "synthetic" } } }

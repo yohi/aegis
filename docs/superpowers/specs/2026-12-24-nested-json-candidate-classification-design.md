@@ -36,6 +36,10 @@ A heuristic inline candidate stays text only when **all** conditions hold:
    sensitive name directly before `:` or `=`. This raw check ignores brackets,
    quotes and comments, so surrounding syntax cannot hide a field. Rules made
    only of wildcards disable classification because nesting is unknown there.
+   Quoted names are read whole, including spaces, punctuation, escapes and
+   adjacent literals, and configured names with such characters are matched
+   as written. A name that is too long or ambiguous to read counts as
+   sensitive.
 
 Identifier escapes in a key are part of its name. A key is decoded on its own,
 never the surrounding text, and the decoded name goes through the same rules

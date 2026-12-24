@@ -67,6 +67,27 @@ describe("Issue #27: HTTP request positions", () => {
     })
   }
 
+  test("a configured name with a space blocks without exposing content", async () => {
+    const records: Omit<AuditEntry, "timestamp">[] = []
+    const engine = new PolicyEngine({ ...defaultConfig(), fieldRules: { "customer code": "BLOCK" } })
+    const event = {
+      sessionID: "ses_synthetic01", agent: "synthetic", model: "synthetic", kind: "primary",
+      request: new Request("http://127.0.0.1/v1", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: `x({ a, b: ['x'], 'customer code': '${OPAQUE}' })` }),
+      }),
+      response: undefined as Response | undefined,
+    }
+    await createHttpGuard(engine, { record: (entry) => { records.push(entry) } })(event)
+    const response = await event.response!.text()
+    expect(JSON.parse(response).error.code).toBe("NESTED_JSON_PARSE_FAILED")
+    expect(records.length).toBeGreaterThan(0)
+    for (const output of [response, JSON.stringify(records)]) {
+      expect(output).not.toContain(OPAQUE)
+      expect(output).not.toContain("customer code")
+    }
+  })
+
   test("ordinary code does not depend on request size", async () => {
     for (const size of [1_000, 87_039, 1_048_576]) {
       const build = (padding: string) => JSON.stringify({ messages: [{ role: "system", content: padding }, { role: "user", content: GUIDE }] })

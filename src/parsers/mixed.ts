@@ -862,6 +862,9 @@ function inspectedNonJsonEnd(
 }
 
 const MAX_FIELD_NAME = 1024
+const MAX_NAME_GAP = 4096
+const MAX_NAME_ENDS = 32
+const MAX_NAME_PARTS = 16
 const NAME_CHARACTER = /[\p{L}\p{M}\p{N}\p{Cf}\p{Cs}_$.\\-]/u
 
 /** Start of the name that ends at `end`, including `\\u{...}` escapes. */
@@ -878,54 +881,178 @@ function fieldNameStart(text: string, end: number, floor: number): number {
   return index
 }
 
-/** The raw name directly before a separator, across quotes, `?`, `!`, `]`,
- * block comments and adjacent string literals.
+/** Position before the string prefix, space and one `+` that can stand
+ * between adjacent string literals.
  */
-function fieldNameBefore(text: string, separator: number, floor: number): string {
-  let end = separator
-  while (end > floor) {
-    if (/[\s?!\]"'\x60]/.test(text[end - 1])) end--
-    else if (text.startsWith("*/", end - 2)) {
-      const open = text.lastIndexOf("/*", end - 3)
-      if (open < floor) break
-      end = open
-    } else break
+function literalGapStart(text: string, open: number, floor: number): number {
+  let index = open
+  while (index > floor && open - index < 2 && /[bruf]/i.test(text[index - 1])) index--
+  const skipSpace = () => { while (index > floor && /\s/.test(text[index - 1])) index-- }
+  skipSpace()
+  if (index > floor && text[index - 1] === "+") {
+    index--
+    skipSpace()
   }
-  let start = fieldNameStart(text, end, floor)
-  let name = text.slice(start, end)
-  while (name.length <= MAX_FIELD_NAME) {
-    const joint = /["'\x60]\s{0,64}\+?\s{0,64}(?:[bruf]{1,2})?["'\x60]$/i.exec(text.slice(Math.max(floor, start - 140), start))
-    if (!joint) break
-    end = start - joint[0].length
+  return index
+}
+
+const isQuote = (ch: string | undefined): boolean => ch === "'" || ch === '"' || ch === "\x60"
+
+/** The unquoted name ending at `nameEnd`, alone and joined with each adjacent
+ * string literal before it. Undefined when there are too many to check.
+ */
+function plainNamesBefore(text: string, nameEnd: number, floor: number): string[] | undefined {
+  let start = fieldNameStart(text, nameEnd, floor)
+  const names = [text.slice(start, nameEnd)]
+  while (start > floor && isQuote(text[start - 1])) {
+    const close = literalGapStart(text, start - 1, floor)
+    if (close <= floor || !isQuote(text[close - 1])) break
+    const end = close - 1
     start = fieldNameStart(text, end, floor)
     if (start === end) break
-    name = text.slice(start, end) + name
+    if (names.length === MAX_NAME_PARTS) return undefined
+    names.push(text.slice(start, end) + names[names.length - 1])
   }
-  return name
+  return names
+}
+
+/** Raw content of the string literal closing at `end`, alone and joined with
+ * each adjacent literal before it. Reading backwards from the separator keeps
+ * earlier syntax irrelevant. Undefined when there are too many to check.
+ */
+function literalsBefore(text: string, end: number, floor: number): string[] | undefined {
+  const contents: string[] = []
+  let close = end
+  while (close > floor && isQuote(text[close - 1])) {
+    const quote = text[close - 1]
+    const delimiter = close - 3 >= floor && text.startsWith(quote.repeat(3), close - 3) ? quote.repeat(3) : quote
+    const window = text.slice(floor, close - delimiter.length)
+    let open = window.lastIndexOf(delimiter)
+    while (open > 0 && isEscaped(window, open)) open = window.lastIndexOf(delimiter, open - 1)
+    if (open < 0) break
+    if (contents.length === MAX_NAME_PARTS) return undefined
+    contents.push(window.slice(open + delimiter.length) + (contents[contents.length - 1] ?? ""))
+    close = literalGapStart(text, floor + open, floor)
+  }
+  return contents
+}
+
+function isEscaped(text: string, index: number): boolean {
+  let slashes = 0
+  while (index - slashes > 0 && text[index - slashes - 1] === "\\") slashes++
+  return slashes % 2 === 1
+}
+
+/** Positions before a separator where a field name can end: behind space,
+ * comments, closing quotes, `]`, `?` and `!`. Every possible comment start is
+ * followed, because a marker can also be part of a string. Undefined when the
+ * text before the separator is too long or ambiguous to check.
+ */
+function fieldNameEnds(text: string, separator: number): Set<number> | undefined {
+  const floor = Math.max(0, separator - MAX_NAME_GAP)
+  const ends = new Set<number>()
+  const starts = new Set([separator])
+  for (const start of starts) {
+    let end = start
+    while (end > 0) {
+      if (end <= floor || ends.size > MAX_NAME_ENDS || starts.size > MAX_NAME_ENDS) return undefined
+      const ch = text[end - 1]
+      if (ch === "\n") {
+        const from = Math.max(floor, text.lastIndexOf("\n", end - 2) + 1)
+        for (const comment of text.slice(from, end - 1).matchAll(/\/\/+|#+/g)) starts.add(from + comment.index)
+        if (from === floor && floor > 0) return undefined
+      }
+      if (/\s/.test(ch)) {
+        end--
+        continue
+      }
+      ends.add(end)
+      if (/[?!\]"'\x60]/.test(ch)) end--
+      else if (text.startsWith("*/", end - 2)) {
+        const open = text.slice(floor, end - 2).lastIndexOf("/*")
+        if (open < 0) {
+          if (floor > 0) return undefined
+          break
+        }
+        end = floor + open
+      } else break
+    }
+  }
+  return ends
+}
+
+function decodedFieldName(raw: string): string | undefined {
+  const decoded = raw.includes("\\") ? decodeSourceKey(raw) : raw
+  if (decoded !== undefined) return decoded
+  // A character escape that cannot be decoded leaves the name unknown.
+  return /\\[uUxN]/.test(raw) ? undefined : raw.replaceAll("\\", "")
+}
+
+/** Configured names that an identifier scan cannot return, such as names with
+ * spaces or punctuation. The rules themselves say what to look for.
+ */
+function irregularRuleNames(ctx: InspectContext): string[] {
+  const { rules } = ctx
+  const names = new Set([...rules.sensitiveFields, ...rules.sensitiveColumns])
+  for (const record of [rules.fieldRules, rules.columnRules]) {
+    for (const [name, decision] of Object.entries(record)) if (decision !== "ALLOW") names.add(name)
+  }
+  for (const rule of [...rules.pathRules, ...rules.sensitivePaths]) {
+    if (rule.decision !== "ALLOW") for (const segment of rule.segments) names.add(segment)
+  }
+  return [...names].map((name) => name.toLowerCase())
+    .filter((name) => name && name !== "*" && name !== "**" && /[^\p{L}\p{M}\p{N}_]/u.test(name))
 }
 
 /**
  * True when raw text names a sensitive field before `:` or `=`. This does not
- * interpret brackets, strings or comments, so no surrounding syntax can hide a
- * field. Names are resolved, then checked by the ordinary field rules.
+ * interpret the surrounding brackets, strings or comments, so they cannot hide
+ * a field. Names are read whole, then checked by the ordinary field rules.
  */
-function hasSensitiveFieldName(text: string, ctx: InspectContext): boolean {
+function hasSensitiveFieldName(text: string, irregular: readonly string[], ctx: InspectContext): boolean {
   accountWork(ctx, text.length)
+  const longest = irregular.reduce((length, name) => Math.max(length, name.length + 1), 0)
+  const endsWithRuleName = (end: number): boolean => {
+    if (longest === 0) return false
+    const tail = text.slice(Math.max(0, end - longest), end).toLowerCase()
+    return irregular.some((name) => tail.endsWith(name) &&
+      !(/^[\p{L}\p{N}_]/u.test(name) && /[\p{L}\p{N}_]$/u.test(tail.slice(0, -name.length))))
+  }
+  // Repeated names are common, and evaluating every rule for each is not cheap.
+  const known = new Map<string, boolean>()
+  const isSensitive = (raw: string, split: boolean): boolean => {
+    const key = `${split ? "p" : "q"}${raw}`
+    const cached = known.get(key)
+    if (cached !== undefined) return cached
+    const name = decodedFieldName(raw)
+    const parts = split && name !== undefined ? name.split(/[.$\s]+/) : []
+    const result = name === undefined || isSensitiveName(name, ctx) ||
+      (parts.length > 1 && parts.some((part) => part !== "" && isSensitiveName(part, ctx)))
+    if (known.size < 1024) known.set(key, result)
+    return result
+  }
   const separators = /[:=]/g
-  let previous = 0
   let steps = 0
   for (let match = separators.exec(text); match; match = separators.exec(text)) {
     if ((steps++ & 255) === 0) checkDeadline(ctx)
-    const raw = fieldNameBefore(text, match.index, Math.max(previous, match.index - MAX_FIELD_NAME))
-    previous = match.index + 1
-    if (!raw) continue
-    const decoded = raw.includes("\\") ? decodeSourceKey(raw) : raw
-    // A character escape that cannot be decoded leaves the name unknown.
-    if (decoded === undefined && /\\[uUxN]/.test(raw)) return true
-    const name = decoded ?? raw.replaceAll("\\", "")
-    if (isSensitiveName(name, ctx)) return true
-    const parts = name.split(/[.$\s]+/)
-    if (parts.length > 1 && parts.some((part) => part && isSensitiveName(part, ctx))) return true
+    // Directly after another separator only a configured name can end.
+    if (/[:=]/.test(text[match.index - 1] ?? "")) {
+      if (endsWithRuleName(match.index)) return true
+      continue
+    }
+    const ends = fieldNameEnds(text, match.index)
+    if (!ends) return true
+    for (const end of ends) {
+      if (endsWithRuleName(end)) return true
+      const floor = Math.max(0, end - Math.max(MAX_FIELD_NAME, longest))
+      // Inline code in prose is not a key; a computed key needs a bracket.
+      if (text[end - 1] !== "\x60" || text.slice(end, match.index).includes("]")) {
+        const literals = literalsBefore(text, end, floor)
+        if (!literals || literals.some((literal) => isSensitive(literal, false))) return true
+      }
+      const names = plainNamesBefore(text, end, floor)
+      if (!names || names.some((name) => name !== "" && isSensitive(name, true))) return true
+    }
   }
   return false
 }
@@ -1032,7 +1159,8 @@ export function inspectMixedText(
   appendPlain(text.length)
   // Before classification existed, such a candidate blocked the whole text and
   // thereby also protected fields around it that no parser had interpreted.
-  if (classified !== undefined && plainParts.some((plain) => hasSensitiveFieldName(plain, ctx))) {
+  const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
+  if (classified !== undefined && plainParts.some((plain) => hasSensitiveFieldName(plain, irregular, ctx))) {
     throw new InspectionBlocked("nested_json_parse_failed", {
       format: "json",
       stage: "strict_parse",
