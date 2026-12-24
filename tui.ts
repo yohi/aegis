@@ -1,4 +1,5 @@
 import type { Plugin as TuiPlugin } from "@opencode/plugin/tui"
+import { createBlockConsole } from "./src/tui-console"
 import { findLatestAegisDiagnostic } from "./src/tui-diagnostic"
 
 const unavailableMessage = "Diagnostic unavailable for the current session."
@@ -27,6 +28,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 const AegisTuiPlugin: TuiPlugin.Definition = {
   id: "aegis",
   setup(context) {
+    const openBlockConsole = createBlockConsole(context)
     context.keymap.layer(() => ({
       mode: "global",
       commands: [{
@@ -97,6 +99,15 @@ const AegisTuiPlugin: TuiPlugin.Definition = {
             notify(context, unavailableMessage, "info")
           }
         },
+      }, {
+        id: "aegis-block-console",
+        title: "Aegis: session block console",
+        description: "Browse and inspect this session's Aegis blocks.",
+        enabled: true,
+        palette: true,
+        // With `arguments`, the host keeps the whole "/aegis …" line local.
+        slash: { name: "aegis", arguments: true },
+        run: () => openBlockConsole(),
       }],
     }))
   },

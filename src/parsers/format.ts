@@ -66,7 +66,9 @@ export function inspectPayloadWith(
           }
           const result = inspectJson(parsed, ctx)
           if (result.decision === "BLOCK") {
-            return { ...result, value: BLOCKED, boundary, failureReason: result.failureReason }
+            // A path inside one line would not say which line.
+            const { location: _line, ...failure } = result
+            return { ...failure, value: BLOCKED, boundary, failureReason: result.failureReason }
           }
           output.push(JSON.stringify(result.value))
           findings.count += result.findings

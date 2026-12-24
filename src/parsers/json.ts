@@ -1,7 +1,8 @@
 import type { Inspection, ParserEvidence } from "../types"
-import { fieldRuleForKey } from "../scanners/patterns"
+import { CONTENT_RULES, fieldRuleForKey } from "../scanners/patterns"
 import { REDACTED, BLOCKED } from "./markers"
 import { detectFormat, isBracketedText } from "./detect"
+import { describeLocation, type SafeLocation, type Trail } from "./location"
 import { hasSensitiveEmbeddedField, inspectMixedText, type StructuredFormat } from "./mixed"
 import { inspectTableCells } from "./table"
 import {
@@ -29,9 +30,11 @@ import {
  */
 export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
   const findings = { count: 0 }
+  // Left at the failing value when the walk throws.
+  const trail: Trail = []
   try {
     const seen = new WeakSet<object>()
-    const result = walkJson(value, undefined, [], 0, findings, ctx, seen)
+    const result = walkJson(value, undefined, [], 0, findings, ctx, seen, trail)
     checkDeadline(ctx)
     return {
       decision: findings.count > 0 ? "REDACT" : "ALLOW",
@@ -42,6 +45,7 @@ export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
     }
   } catch (error) {
     if (error instanceof InspectionBlocked) {
+      const location = locate(value, trail, error.message, ctx)
       return {
         decision: "BLOCK",
         value: BLOCKED,
@@ -51,10 +55,42 @@ export function inspectJson(value: unknown, ctx: InspectContext): Inspection {
         failureReason: error.message,
         ...(error.parserDiagnostic ? { parserDiagnostic: error.parserDiagnostic } : {}),
         ...(error.parserEvidence ? { parserEvidence: error.parserEvidence } : {}),
+        ...(location ? { location } : {}),
       }
     }
     throw error
   }
+}
+
+/** Running out of a budget says nothing about the value being read at the time. */
+const UNLOCATED = new Set([
+  "size_limit_exceeded", "work_budget_exceeded", "inspection_deadline_exceeded", "cycle_detected",
+  "max_depth_exceeded",
+])
+
+function locate(root: unknown, trail: Trail, reason: string, ctx: InspectContext): SafeLocation | undefined {
+  if (UNLOCATED.has(reason)) return undefined
+  try {
+    return describeLocation(root, trail, (name, keys) => !isProtectedAt(keys, ctx) &&
+      [...CONTENT_RULES, ...ctx.rules.contentRules].every((rule) => name.search(rule.pattern) < 0))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * True when a field or path rule redacts or blocks the value at these keys, or
+ * anything above it. The walk matches a path that repeats its last key, so both
+ * that form and the plain path count: a diagnostic may only withhold more.
+ */
+function isProtectedAt(keys: readonly string[], ctx: InspectContext): boolean {
+  return keys.some((key, index) => {
+    const parents = keys.slice(0, index)
+    return [parents, [...parents, key]].some((path) => {
+      const decision = surfaceDecision(key, path, ctx)
+      return decision === "BLOCK" || decision === "REDACT"
+    })
+  })
 }
 
 function walkJson(
@@ -65,6 +101,7 @@ function walkJson(
   findings: { count: number },
   ctx: InspectContext,
   seen: WeakSet<object>,
+  trail?: Trail,
 ): unknown {
   if (depth > ctx.maxDepth) throw new InspectionBlocked("max_depth_exceeded")
   checkDeadline(ctx)
@@ -82,7 +119,7 @@ function walkJson(
         // names still apply. Then drop the whole value as one finding.
         const count = findings.count
         const recorded = ctx.detections.length
-        walkContent(value, key, path, depth, findings, ctx, seen)
+        walkContent(value, key, path, depth, findings, ctx, seen, trail)
         findings.count = count
         ctx.detections.length = recorded
         return redactField(key, findings, ctx)
@@ -90,7 +127,7 @@ function walkJson(
     }
   }
 
-  return walkContent(value, key, path, depth, findings, ctx, seen)
+  return walkContent(value, key, path, depth, findings, ctx, seen, trail)
 }
 
 function redactField(key: string, findings: { count: number }, ctx: InspectContext): string {
@@ -108,6 +145,7 @@ function walkContent(
   findings: { count: number },
   ctx: InspectContext,
   seen: WeakSet<object>,
+  trail?: Trail,
 ): unknown {
   if (typeof value === "string") return inspectStringLeaf(value, depth, findings, ctx)
 
@@ -116,8 +154,10 @@ function walkContent(
     if (seen.has(value)) throw new InspectionBlocked("cycle_detected")
     seen.add(value)
     const out: unknown[] = []
-    for (const item of value) {
-      out.push(walkJson(item, key, path, depth + 1, findings, ctx, seen))
+    for (const [index, item] of value.entries()) {
+      trail?.push(index)
+      out.push(walkJson(item, key, path, depth + 1, findings, ctx, seen, trail))
+      trail?.pop()
     }
     seen.delete(value)
     return out
@@ -132,7 +172,9 @@ function walkContent(
       observe(ctx, name)
       // A redacted value leaves its name in the output, so keep every name.
       if (ctx.embeddedText && /[:=]/.test(name)) ctx.embeddedText.push({ original: name })
-      out[name] = walkJson(item, name, [...path, name], depth + 1, findings, ctx, seen)
+      trail?.push(name)
+      out[name] = walkJson(item, name, [...path, name], depth + 1, findings, ctx, seen, trail)
+      trail?.pop()
     }
     seen.delete(value)
     return out
