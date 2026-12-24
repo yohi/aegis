@@ -499,6 +499,74 @@ describe("Issue #27: member names of a strict JSON fragment next to a candidate"
   })
 })
 
+describe("Issue #27: partly replaced values in a strict JSON fragment", () => {
+  const pattern = (source: string, name = "customer code"): Partial<AegisConfig> =>
+    ({ customPatterns: { part: { pattern: source, category: "synthetic" } }, fieldRules: { [name]: "BLOCK" } })
+  const partial: [string, string, Partial<AegisConfig>?][] = [
+    ["prefix of a value", `password:abc${OPAQUE}`, pattern("abc")],
+    ["prefix, configured name", `customer code=abc${OPAQUE}`, pattern("abc")],
+    ["first word", `password:abc ${OPAQUE}`, pattern("abc")],
+    ["first word, configured name", `customer code=abc ${OPAQUE}`, pattern("abc")],
+    ["first list item", `password:abc,${OPAQUE}`, pattern("abc")],
+    ["end of a value", `password:${OPAQUE}abc`, pattern("abc")],
+    ["name and prefix", `password:abc${OPAQUE}`, pattern("password:abc")],
+    ["built-in pattern", `password:a@example.com/${OPAQUE}`],
+    ["command substitution", `password=$(get ${OPAQUE})`],
+    ["quotes inside a value", `password=a"b ${OPAQUE}"`],
+    ["escaped space", `password=a\\ ${OPAQUE}`],
+    ["second separator", `password== ${OPAQUE}`],
+    ["overlapping assignments", `token=password = ${OPAQUE}`],
+    ["quote that opens inside a value", `don't use password=a' ${OPAQUE}'`],
+    ["quotes inside quotes", `'token = 'abc ${OPAQUE}''`],
+    ["quotes inside quotes, joined", `"token = a"b ${OPAQUE}""`],
+    ["name inside a value", `token=password: ${OPAQUE}`],
+    ["quoted name inside a value", `token="password": ${OPAQUE}`],
+  ]
+  for (const [name, text, config = {}] of partial) {
+    test(`blocks: ${name}`, () => {
+      for (const value of [[text], { note: { text } }, { [text]: 1 }, { [text]: null }, { text: JSON.stringify({ [text]: 1 }) }]) {
+        const result = run(`f({ a: 'x' }) ${JSON.stringify(value)} end`, config)
+        expect(result.decision).toBe("BLOCK")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  test("a member name is judged by the text that is really sent", () => {
+    for (const fragment of [
+      JSON.stringify({ [`x\npassword=${OPAQUE}`]: 1 }), JSON.stringify({ [`x\tpassword=${OPAQUE}`]: null }),
+      `{"pass\\u0077ord=${OPAQUE}":null}`,
+      JSON.stringify({ text: JSON.stringify({ [`x\npassword=${OPAQUE}`]: 1 }) }),
+    ]) {
+      const result = run(`f({ a: 'x' }) ${fragment} end`)
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("a name that is serialized again without escapes is redacted", () => {
+    const result = run(`f({ a: 'x' }) {"pass\\u0077ord=${OPAQUE}":null,"t":"password=${OPAQUE}"} end`)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("complete replacement stays a redaction", () => {
+    const cases: [unknown, Partial<AegisConfig>?][] = [
+      [[`password=${OPAQUE}`]], [[`login --password=${OPAQUE} now`]], [[`password='${OPAQUE}' token="${OPAQUE}"`]],
+      [[`line\npassword=${OPAQUE}\nnext`]], [[`mail a@example.com password=${OPAQUE}`]], [[`password=abc${OPAQUE}`], pattern("abc")],
+      [[`token=${OPAQUE}== end`]], [[`run "login --password=${OPAQUE}" now`]], [[`'password=${OPAQUE}'`]],
+      [[`password:${OPAQUE}`], pattern(OPAQUE)], [[`customer code: ${OPAQUE}`], pattern(OPAQUE)],
+      [[`customer code: ${OPAQUE}`], pattern(`customer code: ${OPAQUE}`)],
+      [{ [`password=${OPAQUE}`]: 1 }], [{ [`password=${OPAQUE}`]: 1 }, pattern("abc")], [{ password: `abc${OPAQUE}` }, pattern("abc")],
+    ]
+    for (const [value, config = {}] of cases) {
+      const result = run(`f({ a: 'x' }) ${JSON.stringify(value)} end`, config)
+      expect(result.decision).toBe("REDACT")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+})
+
 describe("Issue #27: comments inside a classified candidate", () => {
   test("whole-text patterns still cover comments and spans crossing them", () => {
     const opaque = { customPatterns: { p: { pattern: OPAQUE, category: "synthetic" } } }

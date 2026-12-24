@@ -36,8 +36,10 @@ export interface ScanRules {
 /** Text of a string value or member name inside a strict fragment. */
 export interface EmbeddedText {
   readonly original: string
-  /** The text after content scanning; undefined when it was not scanned yet. */
+  /** A string value after content scanning; undefined for a member name. */
   readonly inspected?: string
+  /** True when the JSON source that contains a name has character escapes. */
+  readonly escaped?: boolean
 }
 
 export interface InspectContext {

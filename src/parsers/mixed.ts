@@ -1041,10 +1041,9 @@ function irregularRuleNames(ctx: InspectContext): string[] {
  * a field. Names are read whole, then checked by the ordinary field rules.
  * Only separators inside `ranges` count, but a name is read from the complete
  * text: a strictly inspected fragment such as `["name"]` can itself be a key.
- * With `redacted`, a value that inspection already replaced is not a finding.
  */
 function hasSensitiveFieldName(
-  text: string, ranges: readonly TextRange[], irregular: readonly string[], ctx: InspectContext, redacted = false,
+  text: string, ranges: readonly TextRange[], irregular: readonly string[], ctx: InspectContext,
 ): boolean {
   accountWork(ctx, ranges.reduce((length, range) => length + range.end - range.start, 0))
   const longest = irregular.reduce((length, name) => Math.max(length, name.length + 1), 0)
@@ -1075,7 +1074,6 @@ function hasSensitiveFieldName(
     while (range < ranges.length && ranges[range].end <= match.index) range++
     if (range === ranges.length) break
     if (match.index < ranges[range].start) continue
-    if (redacted && text.startsWith(REDACTED, match.index + 1)) continue
     // Directly after another separator only a configured name can end.
     if (/[:=]/.test(text[match.index - 1] ?? "")) {
       if (endsWithRuleName(match.index)) return true
@@ -1106,29 +1104,104 @@ function unescapeOnce(text: string): string {
 /** The same check for a string or member name inside a strict fragment. */
 function embeddedFieldName(leaf: EmbeddedText, irregular: readonly string[], ctx: InspectContext): boolean {
   const { original } = leaf
-  const check = (text: string, redacted: boolean): boolean =>
-    hasSensitiveFieldName(text, [{ start: 0, end: text.length }], irregular, ctx, redacted)
-  let { inspected } = leaf
-  if (inspected === undefined) {
-    if (!check(original, false)) {
-      // Strings inside a name are not walked, so read their escaped quotes too.
-      // Each pass at least halves a run of backslashes.
-      for (let text = original; text.includes("\\");) {
-        const plain = unescapeOnce(text)
-        if (plain === text) break
-        if (check(plain, false)) return true
-        text = plain
-      }
-      return false
-    }
-    // The final whole-text scan reports these detections itself.
-    const recorded = ctx.detections.length
-    inspected = inspectShellText(original, ctx, { count: 0 })
-    ctx.detections.length = recorded
+  const check = (text: string, ranges: readonly TextRange[]): boolean =>
+    hasSensitiveFieldName(text, ranges, irregular, ctx)
+  if (check(original, [{ start: 0, end: original.length }])) return check(original, rangesNotReplaced(leaf, ctx))
+  if (leaf.inspected !== undefined) return false
+  // Strings inside a name are not walked, so read their escaped quotes too.
+  // Each pass at least halves a run of backslashes.
+  for (let text = original; text.includes("\\");) {
+    const plain = unescapeOnce(text)
+    if (plain === text) break
+    if (check(plain, [{ start: 0, end: plain.length }])) return true
+    text = plain
   }
-  // A quoted value with spaces or delimiters may be replaced only in part.
-  const partial = /[:=]\s*(["'\x60])(?![^\s"'\x60\\,;]*\1)/.test(original)
-  return check(inspected, inspected !== original && !original.includes(REDACTED) && !partial)
+  return false
+}
+
+/** Parts of the text whose replacement is not proven. A marker alone proves
+ * nothing, because a pattern can replace only a part of a value.
+ */
+function rangesNotReplaced(leaf: EmbeddedText, ctx: InspectContext): TextRange[] {
+  const { original, inspected } = leaf
+  const all = [{ start: 0, end: original.length }]
+  if (original.includes(REDACTED)) return all
+  if (inspected?.endsWith(REDACTED)) {
+    // Everything after the common start was replaced by one marker.
+    const kept = inspected.slice(0, -REDACTED.length)
+    if (original.startsWith(kept)) return [{ start: 0, end: kept.replace(/[:=]\s*$/, "").length }]
+  }
+  // A name is sent as JSON source, where an escape can hide it from the scan.
+  if (inspected === undefined && (leaf.escaped || /["\\\p{Cc}]/u.test(original))) return all
+
+  const recorded = ctx.detections.length
+  const scan = (text: string, context = ctx): string => {
+    accountWork(ctx, text.length)
+    return inspectShellText(text, context, { count: 0 })
+  }
+  const builtIn: InspectContext = { ...ctx, detections: [], rules: { ...ctx.rules, contentRules: [] } }
+  const assignments = new Map<string, boolean>()
+  const isAssignment = (word: string): boolean => {
+    const key = word.toLowerCase()
+    let known = assignments.get(key)
+    if (known === undefined) {
+      known = scan(`${word}=x`, builtIn) === `${word}=${REDACTED}`
+      if (assignments.size < 1024) assignments.set(key, known)
+    }
+    return known
+  }
+  const ranges: TextRange[] = []
+  let masked = ""
+  let start = 0
+  let maskedTo = 0
+  const total = quotes.map((quote) => countOf(original, quote, 0, original.length))
+  const passed = quotes.map(() => 0)
+  let counted = 0
+  const assignment = /(?<!\w)(\w{1,40})(?!\w)(\s*)=\s*(\S+)/g
+  for (let match = assignment.exec(original); match; match = assignment.exec(original)) {
+    checkDeadline(ctx)
+    const [found, word, space, value] = match
+    if (!isAssignment(word)) {
+      assignment.lastIndex = match.index + word.length
+      continue
+    }
+    const valueStart = match.index + found.length - value.length
+    const before = quotes.map((quote, i) => (passed[i] += countOf(original, quote, counted, valueStart)))
+    counted = valueStart
+    if (!isCompleteValue(value, before, total)) continue
+    masked += `${original.slice(maskedTo, match.index)}${word}=${REDACTED}`
+    ranges.push({ start, end: match.index + word.length + space.length })
+    maskedTo = match.index + found.length
+    // A value ending in a separator can itself name the text that follows.
+    start = maskedTo - (/[:=]\W*$/.exec(value)?.[0].length ?? 0)
+  }
+  masked += original.slice(maskedTo)
+  ranges.push({ start, end: original.length })
+  // The output must be the same without the values, so it cannot contain them.
+  const proven = scan(masked) === (inspected ?? scan(original))
+  ctx.detections.length = recorded
+  return proven ? ranges : all
+}
+
+const quotes = ["'", '"', "\x60"] as const
+
+function countOf(text: string, ch: string, start: number, end: number): number {
+  return text.slice(start, end).split(ch).length - 1
+}
+
+/** True when an unspaced value does not visibly continue after the space.
+ * `before` and `total` count each quote before the value and in the text.
+ */
+function isCompleteValue(value: string, before: readonly number[], total: readonly number[]): boolean {
+  if (/^[:=]|\\/.test(value)) return false
+  if ((value.match(/[([{]/g)?.length ?? 0) > (value.match(/[)\]}]/g)?.length ?? 0)) return false
+  return quotes.every((quote, i) => {
+    const inside = countOf(value, quote, 0, value.length)
+    // One quote at the end closes a quotation around the assignment, provided
+    // that all others pair up. Anywhere else it can open a longer value.
+    return inside % 2 === 0 || (inside === 1 && before[i] % 2 === 1 && total[i] % 2 === 0 &&
+      value.indexOf(quote) > 0 && !/\w/.test(value.slice(value.indexOf(quote))))
+  })
 }
 
 /**
@@ -1171,9 +1244,16 @@ export function inspectMixedText(
     appendPlain(start)
     const original = text.slice(start, end)
     const outer = ctx.embeddedText
+    const recorded = embedded.length
     ctx.embeddedText = embedded
     const value = inspect(original, format, start, evidence)
     ctx.embeddedText = outer
+    // Quotes and backslashes are the only escapes that nesting adds.
+    if (/\\[^"\\]/.test(value)) {
+      for (let i = recorded; i < embedded.length; i++) {
+        if (embedded[i].inspected === undefined) embedded[i] = { ...embedded[i], escaped: true }
+      }
+    }
     accountWork(ctx, Math.max(0, utf8ByteLength(value) - utf8ByteLength(original)))
     parts.push(value)
     cursor = end

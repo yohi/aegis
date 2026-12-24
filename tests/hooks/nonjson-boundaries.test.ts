@@ -154,6 +154,7 @@ for (const [title, key] of [
   ["a double-quoted computed key", '["password"]'],
   ["a field inside a JSON string value", `"c": 1 }) ${JSON.stringify({ text: `password: '${OPAQUE}'` })} y({ a, note`],
   ["a field inside a JSON member name", `"c": 1 }) ${JSON.stringify({ [`password: ${OPAQUE}`]: 1 })} y({ a, note`],
+  ["a member name whose redaction is lost in JSON", `"c": 1 }) ${JSON.stringify({ [`x\npassword=${OPAQUE}`]: 1 })} y({ a, note`],
 ] as const) describe(`Issue #27: ${title}`, () => {
   const text = `x({ a, b: ['x'], ${key}: '${key.includes(OPAQUE) ? "x" : OPAQUE}' })`
 

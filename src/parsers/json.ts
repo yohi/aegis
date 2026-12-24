@@ -150,7 +150,7 @@ function inspectStringLeaf(text: string, depth: number, findings: { count: numbe
  * Keep the text so the enclosing mixed text can check it if necessary.
  */
 function collectEmbedded(text: string, inspected: string, ctx: InspectContext): string {
-  if (ctx.embeddedText && /[:=]/.test(inspected)) ctx.embeddedText.push({ original: text, inspected })
+  if (ctx.embeddedText && /[:=]/.test(text)) ctx.embeddedText.push({ original: text, inspected })
   return inspected
 }
 
