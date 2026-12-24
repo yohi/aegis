@@ -867,24 +867,33 @@ const MAX_NAME_ENDS = 32
 const MAX_NAME_PARTS = 16
 const NAME_CHARACTER = /[\p{L}\p{M}\p{N}\p{Cf}\p{Cs}_$.\\-]/u
 
-/** Start of the name that ends at `end`, including `\\u{...}` escapes. */
-function fieldNameStart(text: string, end: number, floor: number): number {
+/** Start of the name that ends at `end`, including `\\u{...}` escapes.
+ * Undefined when the name can continue before `floor`.
+ */
+function fieldNameStart(text: string, end: number, floor: number): number | undefined {
   let index = end
   while (index > floor) {
     if (NAME_CHARACTER.test(text[index - 1])) index--
     else if (text[index - 1] === "}") {
-      const escape = /\\u\{[0-9a-fA-F]{0,64}\}$/.exec(text.slice(Math.max(floor, index - 70), index))
-      if (!escape) break
+      const tail = text.slice(Math.max(0, index - 70), index)
+      const escape = /\\u\{[0-9a-fA-F]{0,64}\}$/.exec(tail)
+      if (!escape) {
+        if (/[0-9a-fA-F]{65}\}$/.test(tail)) return undefined
+        break
+      }
       index -= escape[0].length
     } else break
   }
+  if (floor > 0 && (index < floor || (index === floor &&
+      (NAME_CHARACTER.test(text[floor - 1]) || text[floor - 1] === "}" || isQuote(text[floor - 1]))))) return undefined
   return index
 }
 
 /** Position before the string prefix, space and one `+` that can stand
- * between adjacent string literals.
+ * between adjacent string literals. Undefined when the gap or another literal
+ * can continue before `floor`.
  */
-function literalGapStart(text: string, open: number, floor: number): number {
+function literalGapStart(text: string, open: number, floor: number): number | undefined {
   let index = open
   while (index > floor && open - index < 2 && /[bruf]/i.test(text[index - 1])) index--
   const skipSpace = () => { while (index > floor && /\s/.test(text[index - 1])) index-- }
@@ -893,22 +902,26 @@ function literalGapStart(text: string, open: number, floor: number): number {
     index--
     skipSpace()
   }
+  if (floor > 0 && index === floor && /[\s+bruf"'\x60]/i.test(text[floor - 1])) return undefined
   return index
 }
 
 const isQuote = (ch: string | undefined): boolean => ch === "'" || ch === '"' || ch === "\x60"
 
 /** The unquoted name ending at `nameEnd`, alone and joined with each adjacent
- * string literal before it. Undefined when there are too many to check.
+ * string literal before it. Undefined when they cannot be read completely.
  */
 function plainNamesBefore(text: string, nameEnd: number, floor: number): string[] | undefined {
   let start = fieldNameStart(text, nameEnd, floor)
+  if (start === undefined) return undefined
   const names = [text.slice(start, nameEnd)]
   while (start > floor && isQuote(text[start - 1])) {
     const close = literalGapStart(text, start - 1, floor)
+    if (close === undefined) return undefined
     if (close <= floor || !isQuote(text[close - 1])) break
     const end = close - 1
     start = fieldNameStart(text, end, floor)
+    if (start === undefined) return undefined
     if (start === end) break
     if (names.length === MAX_NAME_PARTS) return undefined
     names.push(text.slice(start, end) + names[names.length - 1])
@@ -918,28 +931,40 @@ function plainNamesBefore(text: string, nameEnd: number, floor: number): string[
 
 /** Raw content of the string literal closing at `end`, alone and joined with
  * each adjacent literal before it. Reading backwards from the separator keeps
- * earlier syntax irrelevant. Undefined when there are too many to check.
+ * earlier syntax irrelevant. Undefined when they cannot be read completely.
  */
 function literalsBefore(text: string, end: number, floor: number): string[] | undefined {
   const contents: string[] = []
-  let close = end
+  let close: number | undefined = end
   while (close > floor && isQuote(text[close - 1])) {
     const quote = text[close - 1]
-    const delimiter = close - 3 >= floor && text.startsWith(quote.repeat(3), close - 3) ? quote.repeat(3) : quote
+    const delimiter = close >= 3 && text.startsWith(quote.repeat(3), close - 3) ? quote.repeat(3) : quote
     const window = text.slice(floor, close - delimiter.length)
     let open = window.lastIndexOf(delimiter)
-    while (open > 0 && isEscaped(window, open)) open = window.lastIndexOf(delimiter, open - 1)
-    if (open < 0) break
+    while (open >= 0) {
+      const escaped = isEscaped(text, floor + open, floor)
+      if (escaped === undefined) return undefined
+      if (!escaped) break
+      open = open > 0 ? window.lastIndexOf(delimiter, open - 1) : -1
+    }
+    if (open < 0) {
+      // The opening quote can stand before the part that was read.
+      if (floor > 0) return undefined
+      break
+    }
     if (contents.length === MAX_NAME_PARTS) return undefined
     contents.push(window.slice(open + delimiter.length) + (contents[contents.length - 1] ?? ""))
     close = literalGapStart(text, floor + open, floor)
+    if (close === undefined) return undefined
   }
   return contents
 }
 
-function isEscaped(text: string, index: number): boolean {
+/** Undefined when the backslashes can continue before `floor`. */
+function isEscaped(text: string, index: number, floor: number): boolean | undefined {
   let slashes = 0
-  while (index - slashes > 0 && text[index - slashes - 1] === "\\") slashes++
+  while (index - slashes > floor && text[index - slashes - 1] === "\\") slashes++
+  if (floor > 0 && index - slashes === floor && text[floor - 1] === "\\") return undefined
   return slashes % 2 === 1
 }
 

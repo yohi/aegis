@@ -294,6 +294,63 @@ describe("Issue #27: configured names that are not identifiers", () => {
   })
 })
 
+describe("Issue #27: names that reach the reading limit", () => {
+  const places: Record<string, (key: string) => string> = {
+    "after the candidate": (key) => `x({ a, b: ['x'], ${key}: '${OPAQUE}' })`,
+    "parent of a candidate": (key) => `f({ a: 'x' })\n${key}: ['${OPAQUE}']`,
+  }
+  const x = (count: number) => "x".repeat(count)
+  const escaped = (name: string, zeros: number) =>
+    [...name].map((ch) => `\\u{${"0".repeat(zeros)}${ch.charCodeAt(0).toString(16)}}`).join("")
+  const block = (name: string): Partial<AegisConfig> => ({ fieldRules: { [name]: "BLOCK" } })
+  const long = x(1_100)
+  const triple = "'".repeat(3)
+  const unread: [string, string, Partial<AegisConfig>][] = [
+    ["unquoted name", long, block(long)],
+    ["single-quoted name", `'${long}'`, block(long)],
+    ["double-quoted name", `"${long}"`, block(long)],
+    ["triple-quoted name", `${triple}${long}${triple}`, block(long)],
+    ["computed name", `['${long}']`, block(long)],
+    ["dotted name", `password.${long}`, {}],
+    ["escaped quote at the limit", `'a\\'${x(1_022)}'`, block(`a'${x(1_022)}`)],
+    ["escaped spelling", escaped("customercodevalues", 60), block("customercodevalues")],
+    ["escape crossing the limit", `password\\u{${"0".repeat(40)}61}${x(1_000)}`, block(`passworda${x(1_000)}`)],
+    ["escape with many digits", `pass\\u{${"0".repeat(70)}77}ord`, {}],
+    ["adjacent literals, wide gap", `'pass'${" ".repeat(1_100)}'word'`, {}],
+    ["joined literals, wide gap", `'pass' +${" ".repeat(1_100)}'word'`, {}],
+    ["adjacent literals, long part", `'customer ' '${long}'`, block(`customer ${long}`)],
+  ]
+  for (const [name, key, config] of unread) {
+    test(`blocks: ${name}`, () => {
+      for (const build of Object.values(places)) {
+        const result = run(build(key), config)
+        expect(result.decision).toBe("BLOCK")
+        expect(JSON.stringify(result)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  test("every length around the limit protects a configured name", () => {
+    for (let length = 1_015; length <= 1_030; length++) {
+      const name = `a${x(length - 1)}`
+      for (const key of [name, `'${name}'`, `'a' '${x(length - 1)}'`, `'a'${" ".repeat(length)}'b'`]) {
+        const config = block(key.endsWith("'b'") ? "ab" : name)
+        for (const build of Object.values(places)) expect(run(build(key), config).decision).toBe("BLOCK")
+      }
+    }
+  })
+
+  test("a name whose start is within the limit is still read normally", () => {
+    for (const key of [x(1_000), x(1_024), `'${x(1_000)}'`, `'${x(1_021)}'`, `'a' '${x(1_000)}'`]) {
+      for (const build of Object.values(places)) expect(run(build(key), block("customer code")).decision).toBe("ALLOW")
+    }
+    // The start of the input is a certain start, however little precedes it.
+    expect(run(`${x(1_024)}: f({ a: 'x' })`).decision).toBe("ALLOW")
+    // Long runs that are not directly before a separator are not names.
+    expect(run(`f({ a: 'x' }) ${x(5_000)} name: y, 'it' ${" ".repeat(3_000)} end`).decision).toBe("ALLOW")
+  })
+})
+
 describe("Issue #27: comments inside a classified candidate", () => {
   test("whole-text patterns still cover comments and spans crossing them", () => {
     const opaque = { customPatterns: { p: { pattern: OPAQUE, category: "synthetic" } } }

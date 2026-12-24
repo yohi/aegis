@@ -148,3 +148,24 @@ describe("Issue #27: Skill and subagent results", () => {
     })
   }
 })
+
+describe("Issue #27: a field name that is too long to read", () => {
+  const text = `x({ a, b: ['x'], password.${"x".repeat(1_100)}: '${OPAQUE}' })`
+
+  test("HTTP request blocks without exposing content", async () => {
+    const { records, error } = await send(JSON.stringify({ content: text }))
+    expect(error.code).toBe("NESTED_JSON_PARSE_FAILED")
+    expect(records.length).toBeGreaterThan(0)
+    for (const output of [JSON.stringify(error), JSON.stringify(records)]) expect(output).not.toContain(OPAQUE)
+  })
+
+  test("Tool Result blocks without exposing content", () => {
+    const { records, tool } = guards()
+    const event = { status: "completed" as const, tool: "skill", result: {
+      output: text as unknown, content: [{ type: "text", text }] as unknown, metadata: { title: "synthetic" } as unknown,
+    } }
+    tool(event)
+    expect(JSON.stringify(event.result)).toContain("NESTED_JSON_PARSE_FAILED")
+    for (const output of [JSON.stringify(event.result), JSON.stringify(records)]) expect(output).not.toContain(OPAQUE)
+  })
+})
