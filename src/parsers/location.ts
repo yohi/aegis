@@ -40,9 +40,12 @@ function isEnvelopeCall(trail: Trail, index: number, node: Record<string, unknow
     trail[2] === "tool_calls" && typeof trail[3] === "number" &&
     trail[4] === "function" && index === 4
   const definedFunction = toolDefinition && trail[2] === "function" && index === 2
+  const geminiFunction = trail[0] === "contents" && typeof trail[1] === "number" &&
+    trail[2] === "parts" && typeof trail[3] === "number" && index === 4 &&
+    (trail[4] === "functionCall" || trail[4] === "functionResponse")
 
   return (CALL_BLOCKS.has(node.type as string) && (messageBlock || responseInput)) ||
-    (CALL_KEYS.has(trail[index] as string) && (openAIFunction || definedFunction)) ||
+    (CALL_KEYS.has(trail[index] as string) && (openAIFunction || definedFunction || geminiFunction)) ||
     (toolDefinition && index === 1)
 }
 

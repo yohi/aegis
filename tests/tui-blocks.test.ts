@@ -35,6 +35,18 @@ test("locates a tool call after a large content array", () => {
   expect(describeLocation(root, ["messages", 1, "content"], () => true)?.tool).toBe("read")
 })
 
+test("locates Gemini function call and response names", () => {
+  const root = { contents: [{ parts: [
+    { functionCall: { name: "read", args: { path: "secret" } } },
+    { functionResponse: { name: "write", response: { ok: true } } },
+  ] }] }
+
+  expect(describeLocation(root, ["contents", 0, "parts", 0, "functionCall", "args"], () => true)?.tool)
+    .toBe("read")
+  expect(describeLocation(root, ["contents", 0, "parts", 1, "functionResponse", "response"], () => true)?.tool)
+    .toBe("write")
+})
+
 test("parses the message the HTTP guard really produces", async () => {
   const message = await httpBlockMessage(new PolicyEngine(defaultConfig()), createHttpGuard)
   const parsed = parseAegisHttpBlock(message)
