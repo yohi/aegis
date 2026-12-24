@@ -31,6 +31,32 @@ const TYPES = new Set([
 const CALL_BLOCKS = new Set(["tool_use", "function_call"])
 const CALL_KEYS = new Set(["function", "functionCall", "functionResponse"])
 
+function isEnvelopeCall(trail: Trail, index: number, node: Record<string, unknown>): boolean {
+  const messageBlock = trail[0] === "messages" && typeof trail[1] === "number" &&
+    trail[2] === "content" && typeof trail[3] === "number" && index === 3
+  const responseInput = trail[0] === "input" && typeof trail[1] === "number" && index === 1
+  const toolDefinition = trail[0] === "tools" && typeof trail[1] === "number"
+  const openAIFunction = trail[0] === "messages" && typeof trail[1] === "number" &&
+    trail[2] === "tool_calls" && typeof trail[3] === "number" &&
+    trail[4] === "function" && index === 4
+  const definedFunction = toolDefinition && trail[2] === "function" && index === 2
+
+  return (CALL_BLOCKS.has(node.type as string) && (messageBlock || responseInput)) ||
+    (CALL_KEYS.has(trail[index] as string) && (openAIFunction || definedFunction)) ||
+    (toolDefinition && index === 1)
+}
+
+function isEnvelopeCallResult(trail: Trail, index: number, node: Record<string, unknown>): boolean {
+  const toolMessage = trail[0] === "messages" && typeof trail[1] === "number" && index === 1 &&
+    node.role === "tool"
+  const messageBlock = trail[0] === "messages" && typeof trail[1] === "number" &&
+    trail[2] === "content" && typeof trail[3] === "number" && index === 3 &&
+    node.type === "tool_result"
+  const responseInput = trail[0] === "input" && typeof trail[1] === "number" && index === 1 &&
+    node.type === "function_call_output"
+  return toolMessage || messageBlock || responseInput
+}
+
 /** One index, or one name with the separator before it. */
 const SEGMENT = /\[(?:0|[1-9][0-9]{0,8})\]|\.?(\*|[A-Za-z_]+)/y
 
@@ -131,10 +157,12 @@ export function describeLocation(
     if (!node) continue
     role = word(node.role, ROLES) ?? role
     type = word(node.type, TYPES) ?? type
-    callID = node.tool_call_id ?? node.tool_use_id ?? node.call_id ?? callID
-    const namesACall = CALL_BLOCKS.has(node.type as string) ||
-      CALL_KEYS.has(trail[index] as string) || (first === "tools" && index === 1)
-    if (namesACall && node.name != null) found = { value: node.name, keys: [...keys, "name"] }
+    if (isEnvelopeCallResult(trail, index, node)) {
+      callID = node.tool_call_id ?? node.tool_use_id ?? node.call_id ?? callID
+    }
+    if (!found && isEnvelopeCall(trail, index, node) && node.name != null) {
+      found = { value: node.name, keys: [...keys, "name"] }
+    }
   }
   if (!found && body && typeof callID === "string") found = calledToolName(body, callID)
   const name = found?.value

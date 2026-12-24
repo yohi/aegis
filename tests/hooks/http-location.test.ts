@@ -76,6 +76,37 @@ describe("HTTP block location", () => {
     })
   })
 
+  test("does not expose a nested payload name as the tool", async () => {
+    const payloadName = "payload_private"
+    const { error, records } = await send({ messages: [{
+      role: "user",
+      content: [{ input: { type: "tool_use", name: payloadName, function: { name: payloadName }, output: BROKEN } }],
+    }] })
+
+    expect(error.location.path).toBe("messages[0].content[0].input.output")
+    expect(error.location.tool).toBeUndefined()
+    expect(records.at(-1)?.locationTool).toBeUndefined()
+    expect(JSON.stringify([error, records])).not.toContain(payloadName)
+  })
+
+  test("keeps the enclosing provider tool name when payloads contain call-like fields", async () => {
+    const payloadName = "payload_private"
+    const { error, records } = await send({ messages: [{
+      role: "assistant",
+      tool_calls: [{
+        type: "function",
+        function: {
+          name: "actual_tool",
+          arguments: { nested: { type: "function_call", name: payloadName, output: BROKEN } },
+        },
+      }],
+    }] })
+
+    expect(error.location.tool).toBe("actual_tool")
+    expect(records.at(-1)?.locationTool).toBe("actual_tool")
+    expect(JSON.stringify([error, records])).not.toContain(payloadName)
+  })
+
   test("masks unknown keys", async () => {
     const { error, records } = await send({ messages: [{ role: "user", "customer-4471": BROKEN }] })
     expect(error.location.path).toBe("messages[0].*")
