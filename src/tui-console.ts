@@ -202,7 +202,7 @@ export function createBlockConsole(context: Context): () => Promise<void> {
     try {
       await open(context, () => run === latest)
     } catch {
-      await alert(context, unreadable)
+      if (run === latest) await alert(context, unreadable)
     }
   }
 }

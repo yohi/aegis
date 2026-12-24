@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import AegisTuiPlugin from "../tui"
 import { httpMessage, toolBlockText, toolMessage } from "./helpers/transcript"
 
-type Choice = string | undefined | ((dialog: any) => string | undefined)
+type Choice = string | undefined | ((dialog: any) => string | undefined | Promise<string | undefined>)
 
 const messagesNewestFirst = [
   httpMessage("m2", "event-000002", { time: 20 }),
@@ -206,6 +206,26 @@ test("a newer run supersedes an older read", async () => {
   releases[0]!({ data: messagesNewestFirst, cursor: {} })
   await older
   expect(h.dialogs).toHaveLength(1)
+})
+
+test("a stale run does not alert after its dialog rejects", async () => {
+  let rejectDialog!: (reason: Error) => void
+  let markDialogStarted!: () => void
+  const dialogStarted = new Promise<void>((resolve) => { markDialogStarted = resolve })
+  const h = harness({ choices: [
+    () => new Promise<string | undefined>((_resolve, reject) => {
+      rejectDialog = reject
+      markDialogStarted()
+    }),
+    undefined,
+  ] })
+  const older = h.run()
+  await dialogStarted
+  const newer = h.run()
+  await newer
+  rejectDialog(new Error("synthetic"))
+  await older
+  expect(h.alerts).toEqual([])
 })
 
 test("clipboard failures report safely and return to the list", async () => {

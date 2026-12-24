@@ -23,6 +23,18 @@ test("parses every field of a formatted tool block", () => {
   })
 })
 
+test("locates a tool call after a large content array", () => {
+  const root = { messages: [
+    {
+      role: "assistant",
+      content: Array.from({ length: 1_000_000 }, () => null),
+      tool_calls: [{ id: "call_1", function: { name: "read" } }],
+    },
+    { role: "tool", tool_call_id: "call_1", content: "blocked" },
+  ] }
+  expect(describeLocation(root, ["messages", 1, "content"], () => true)?.tool).toBe("read")
+})
+
 test("parses the message the HTTP guard really produces", async () => {
   const message = await httpBlockMessage(new PolicyEngine(defaultConfig()), createHttpGuard)
   const parsed = parseAegisHttpBlock(message)

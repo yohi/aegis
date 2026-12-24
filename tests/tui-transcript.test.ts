@@ -64,3 +64,17 @@ test("a read that never settles times out", async () => {
   expect(await loadTranscript(list, "ses_current", 10)).toEqual({ kind: "unavailable" })
   expect(signal?.aborted).toBe(true)
 })
+
+test("does not fetch another page after an in-flight page times out", async () => {
+  let release!: (value: unknown) => void
+  const calls: unknown[] = []
+  const list: ListMessages = (input) => {
+    calls.push(input)
+    return new Promise((resolve) => { release = resolve })
+  }
+  expect(await loadTranscript(list, "ses_current", 10)).toEqual({ kind: "unavailable" })
+  release(page(50, 50, "next"))
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(calls).toHaveLength(1)
+})

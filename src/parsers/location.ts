@@ -91,7 +91,9 @@ function calledToolName(root: Record<string, unknown>, callID: string): FoundNam
       const calls: [unknown, string[]][] = [[entry, [key]]]
       for (const part of ["content", "tool_calls"]) {
         const values = entry[part]
-        if (Array.isArray(values)) calls.push(...values.map((value): [unknown, string[]] => [value, [key, part]]))
+        if (Array.isArray(values)) {
+          for (const value of values) calls.push([value, [key, part]])
+        }
       }
       for (const [value, keys] of calls) {
         const call = record(value)

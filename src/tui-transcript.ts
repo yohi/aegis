@@ -24,18 +24,21 @@ async function readPages(list: ListMessages, sessionID: string, signal: AbortSig
   const newestFirst: unknown[] = []
   let cursor: string | undefined
   let complete = false
-  for (let read = 0; read < MAX_PAGES && !complete; read += 1) {
+  for (let read = 0; read < MAX_PAGES && !complete && !signal.aborted; read += 1) {
     // The server rejects a cursor combined with an order.
-    const page = parsePage(await list(
+    const response = await list(
       { sessionID, limit: PAGE_LIMIT, ...(cursor === undefined ? { order: "desc" as const } : { cursor }) },
       { signal },
-    ))
+    )
+    if (signal.aborted) return { kind: "unavailable" }
+    const page = parsePage(response)
     if (!page) return { kind: "unavailable" }
     newestFirst.push(...page.data)
     cursor = page.next
     // A cursor is returned for every non-empty page, so a short page is the end.
     complete = page.data.length < PAGE_LIMIT || cursor === undefined
   }
+  if (signal.aborted) return { kind: "unavailable" }
   return { kind: "loaded", messages: newestFirst.reverse(), complete }
 }
 
