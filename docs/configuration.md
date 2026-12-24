@@ -138,7 +138,8 @@ For nested parsing failures, the HTTP BLOCK response also carries a `parser` obj
 For a JSON request body, `error.location` and the end of `error.message` also
 say which value failed: `path` (known envelope keys and array indices, any
 other key shown as `*`), and when available `items` (length of the top-level
-array), `role`, `type` and `tool`. Resource-limit, unparsable-body, JSONL and
+array), `role`, `type` and `tool`. `tool` is omitted when a field or path rule
+redacts or blocks the name or a field above it. Resource-limit, unparsable-body, JSONL and
 text failures have no location. Audit records carry the same values as
 `location`, `locationItems`, `locationRole`, `locationType` and
 `locationTool`. The message ends with `; event: <Event ID>`.

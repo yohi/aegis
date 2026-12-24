@@ -149,7 +149,7 @@ failing value and describes it with fixed words and numbers only:
 | `path` | `messages[12].content[0].content` | Known envelope keys and array indices; any other key is `*`; at most 16 segments |
 | `items` | length of the top-level array | Number |
 | `role`, `type` | innermost value on the route | Fixed vocabulary |
-| `tool` | tool named by the block, or by the call it answers | Identifier form, and no content pattern match |
+| `tool` | tool named by the block, or by the call it answers | Identifier form, no content pattern match, and no field or path rule that redacts or blocks the name or a field above it |
 
 No location is given for resource limits (size, work, deadline, cycle), for an
 unparsable outer body or for JSONL or text bodies.
@@ -265,7 +265,7 @@ candidate. A matching candidate is never audit evidence.
 | Value | Source | Validation |
 | --- | --- | --- |
 | Diagnostic fields | Entire tool-result text | Existing grammar: 1–1024 UTF-8 bytes, fixed lines, reason allowlist, parser vocabulary and offset range |
-| HTTP block | `error.message` of an assistant or failed compaction message | Full-string grammar of section 6a, at most 1,024 bytes |
+| HTTP block | `error.message` of an assistant or failed compaction message | Full-string grammar of section 6a, at most 1,024 bytes; path, role and type checked against the producer's own words and segment limit |
 | Tool name | `part.name` | `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`, else shown as `unknown`. It is what the model called |
 | Time | `part.time.completed`, else `created` | Finite and a valid JavaScript date |
 | Session | Current route only | `data.session.get(id).id` must equal it |

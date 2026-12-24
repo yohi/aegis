@@ -1,3 +1,5 @@
+import { isLocationPath, isLocationRole, isLocationType } from "./parsers/location"
+
 export type TranscriptLookup =
   | { kind: "ready"; messages: readonly unknown[]; revertMessageID?: string }
   | { kind: "unavailable" }
@@ -159,6 +161,10 @@ export function parseAegisHttpBlock(text: string): ParsedHttpBlock | undefined {
   const match = httpBlock.exec(text)
   if (!match || !reasons.has(match[1]!)) return undefined
   const [, reason, observed, limit, format, stage, failure, offset, location, items, role, type, tool, eventID] = match
+  // Location fields are fixed words and indices; anything else is not a candidate.
+  if ((location && !isLocationPath(location)) || (role && !isLocationRole(role)) || (type && !isLocationType(type))) {
+    return undefined
+  }
   return {
     eventID: eventID!,
     reason: reason!,

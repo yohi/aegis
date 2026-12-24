@@ -70,11 +70,26 @@ const UNLOCATED = new Set([
 function locate(root: unknown, trail: Trail, reason: string, ctx: InspectContext): SafeLocation | undefined {
   if (UNLOCATED.has(reason)) return undefined
   try {
-    return describeLocation(root, trail, (name) =>
+    return describeLocation(root, trail, (name, keys) => !isProtectedAt(keys, ctx) &&
       [...CONTENT_RULES, ...ctx.rules.contentRules].every((rule) => name.search(rule.pattern) < 0))
   } catch {
     return undefined
   }
+}
+
+/**
+ * True when a field or path rule redacts or blocks the value at these keys, or
+ * anything above it. The walk matches a path that repeats its last key, so both
+ * that form and the plain path count: a diagnostic may only withhold more.
+ */
+function isProtectedAt(keys: readonly string[], ctx: InspectContext): boolean {
+  return keys.some((key, index) => {
+    const parents = keys.slice(0, index)
+    return [parents, [...parents, key]].some((path) => {
+      const decision = surfaceDecision(key, path, ctx)
+      return decision === "BLOCK" || decision === "REDACT"
+    })
+  })
 }
 
 function walkJson(

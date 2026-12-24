@@ -235,3 +235,14 @@ test("does not compete with the latest-copy command in a palette search", () => 
   const { title, description } = harness().command()
   expect(`${title} ${description}`.toLowerCase()).not.toContain("copy")
 })
+
+test("a candidate with words outside the contract is neither shown nor copied", async () => {
+  const message = "Request blocked by Aegis inspection: POLICY_BLOCK; location: syntheticToken123; role: synthetic; event: event-000001"
+  const h = harness({ choices: ["all"], messages: [
+    { id: "m1", type: "assistant", content: [], error: { message }, time: { created: 1, completed: 2 } },
+  ] })
+  await h.run()
+  expect(h.dialogs).toEqual([])
+  expect(h.copies).toEqual([])
+  expect(JSON.stringify([h.alerts, h.toasts])).not.toContain("syntheticToken123")
+})

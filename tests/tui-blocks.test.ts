@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { defaultConfig } from "../src/config/schema"
 import { createGuardEvent, formatInlineBlock } from "../src/guard-event"
 import { createHttpGuard } from "../src/hooks/http"
+import { describeLocation } from "../src/parsers/location"
 import { PolicyEngine } from "../src/policies/engine"
 import { listAegisDiagnostics, parseAegisDiagnostic, parseAegisHttpBlock } from "../src/tui-diagnostic"
 import { httpBlockMessage, toolBlockText, toolMessage, httpMessage } from "./helpers/transcript"
@@ -114,4 +115,50 @@ test("tool formatter events stay parseable without reason or parser", () => {
     applicationStatus: "applied", action: "block", eventID: "event-000001",
   })
   expect(parseAegisDiagnostic(formatInlineBlock(event))).toEqual({ eventID: "event-000001", inspection: "complete" })
+})
+
+const located = (location: string, extra = "") =>
+  `Request blocked by Aegis inspection: POLICY_BLOCK; location: ${location}${extra}; event: event-000001`
+const segments = (count: number) => `messages${".content".repeat(count - 1)}`
+
+test("accepts only locations the server can produce", () => {
+  for (const good of [
+    "messages[12].content[0].text", "*", "[0].content", "messages[0].*", "input[1].output",
+    "tools[0].function.parameters.properties.*.description", segments(16), `${segments(16)}.*`,
+  ]) expect(parseAegisHttpBlock(located(good))?.location).toBe(good)
+})
+
+test("rejects words and shapes outside the location contract", () => {
+  for (const bad of [
+    "syntheticToken123", "messages[0].synthetic_value", "messages[0].**", "Messages[0]",
+    "messages..content", ".messages", "messages.", "messages[]", "messages[01]", "messages[0]content",
+    "messages]0[", "messages[0].content*", segments(17), `${segments(16)}.*.*`, `${segments(16)}[0]`,
+  ]) {
+    const message = located(bad)
+    expect(parseAegisHttpBlock(message)).toBeUndefined()
+    const list = listAegisDiagnostics({ messages: [
+      { id: "m1", type: "assistant", content: [], error: { message }, time: { created: 1, completed: 2 } },
+    ] })
+    expect(list).toEqual({ kind: "ready", entries: [], repeated: 0 })
+  }
+})
+
+test("rejects roles and types outside the fixed words", () => {
+  expect(parseAegisHttpBlock(located("messages[0]", "; role: tool; type: tool_result")))
+    .toMatchObject({ role: "tool", type: "tool_result" })
+  for (const extra of ["; role: synthetic", "; type: synthetic_value", "; role: tool; type: constructor"]) {
+    expect(parseAegisHttpBlock(located("messages[0]", extra))).toBeUndefined()
+  }
+})
+
+test("accepts a truncated location as the server writes it", () => {
+  let body: unknown = "leaf"
+  const trail: (string | number)[] = []
+  for (let depth = 0; depth < 20; depth += 1) {
+    body = { content: body }
+    trail.push("content")
+  }
+  const path = describeLocation(body, trail, () => true)!.path
+  expect(path.endsWith(".*")).toBe(true)
+  expect(parseAegisHttpBlock(located(path))?.location).toBe(path)
 })

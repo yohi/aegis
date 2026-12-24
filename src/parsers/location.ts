@@ -31,6 +31,33 @@ const TYPES = new Set([
 const CALL_BLOCKS = new Set(["tool_use", "function_call"])
 const CALL_KEYS = new Set(["function", "functionCall", "functionResponse"])
 
+/** One index, or one name with the separator before it. */
+const SEGMENT = /\[(?:0|[1-9][0-9]{0,8})\]|\.?(\*|[A-Za-z_]+)/y
+
+/** True only for a path that `renderPath` can write, including its truncation mark. */
+export function isLocationPath(path: string): boolean {
+  let position = 0
+  let count = 0
+  let last = ""
+  while (position < path.length) {
+    SEGMENT.lastIndex = position
+    const match = SEGMENT.exec(path)
+    if (!match) return false
+    const [segment, name] = match
+    // A name follows a dot everywhere except at the start.
+    if (name !== undefined && (segment.startsWith(".") !== position > 0 || (name !== "*" && !KEYS.has(name)))) {
+      return false
+    }
+    position += segment.length
+    count += 1
+    last = segment
+  }
+  return count > 0 && (count <= MAX_SEGMENTS || (count === MAX_SEGMENTS + 1 && last === ".*"))
+}
+
+export const isLocationRole = (value: string): boolean => ROLES.has(value)
+export const isLocationType = (value: string): boolean => TYPES.has(value)
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -50,21 +77,28 @@ function renderPath(trail: Trail): string {
   return trail.length > MAX_SEGMENTS ? `${path}.*` : path
 }
 
+/** A tool name as found in the body, with the keys that lead to it. */
+type FoundName = { readonly value: unknown; readonly keys: readonly string[] }
+
 /** Finds the name of the tool call that a tool result answers. */
-function calledToolName(root: Record<string, unknown>, callID: string): unknown {
-  for (const list of [root.messages, root.input]) {
+function calledToolName(root: Record<string, unknown>, callID: string): FoundName | undefined {
+  for (const key of ["messages", "input"]) {
+    const list = root[key]
     if (!Array.isArray(list)) continue
     for (const item of list) {
       const entry = record(item)
       if (!entry) continue
-      const calls = [entry,
-        ...(Array.isArray(entry.content) ? entry.content : []),
-        ...(Array.isArray(entry.tool_calls) ? entry.tool_calls : [])]
-      for (const value of calls) {
+      const calls: [unknown, string[]][] = [[entry, [key]]]
+      for (const part of ["content", "tool_calls"]) {
+        const values = entry[part]
+        if (Array.isArray(values)) calls.push(...values.map((value): [unknown, string[]] => [value, [key, part]]))
+      }
+      for (const [value, keys] of calls) {
         const call = record(value)
         if (!call || (call.id !== callID && call.call_id !== callID)) continue
-        const name = call.name ?? record(call.function)?.name
-        if (name !== undefined) return name
+        if (call.name != null) return { value: call.name, keys: [...keys, "name"] }
+        const name = record(call.function)?.name
+        if (name != null) return { value: name, keys: [...keys, "function", "name"] }
       }
     }
   }
@@ -74,7 +108,7 @@ function calledToolName(root: Record<string, unknown>, callID: string): unknown 
 export function describeLocation(
   root: unknown,
   trail: Trail,
-  isSafeName: (name: string) => boolean,
+  isSafeName: (name: string, keys: readonly string[]) => boolean,
 ): SafeLocation | undefined {
   if (trail.length === 0) return undefined
   const body = record(root)
@@ -83,11 +117,14 @@ export function describeLocation(
 
   let role: string | undefined
   let type: string | undefined
-  let name: unknown
+  let found: FoundName | undefined
+  const keys: string[] = []
   let callID: unknown
   let current: unknown = root
   for (let index = 0; index < trail.length; index++) {
-    current = (current as Record<string | number, unknown> | undefined)?.[trail[index]!]
+    const segment = trail[index]!
+    if (typeof segment === "string") keys.push(segment)
+    current = (current as Record<string | number, unknown> | undefined)?.[segment]
     const node = record(current)
     if (!node) continue
     role = word(node.role, ROLES) ?? role
@@ -95,10 +132,11 @@ export function describeLocation(
     callID = node.tool_call_id ?? node.tool_use_id ?? node.call_id ?? callID
     const namesACall = CALL_BLOCKS.has(node.type as string) ||
       CALL_KEYS.has(trail[index] as string) || (first === "tools" && index === 1)
-    if (namesACall) name = node.name ?? name
+    if (namesACall && node.name != null) found = { value: node.name, keys: [...keys, "name"] }
   }
-  if (name === undefined && body && typeof callID === "string") name = calledToolName(body, callID)
-  const tool = typeof name === "string" && TOOL_NAME.test(name) && isSafeName(name) ? name : undefined
+  if (!found && body && typeof callID === "string") found = calledToolName(body, callID)
+  const name = found?.value
+  const tool = typeof name === "string" && TOOL_NAME.test(name) && isSafeName(name, found!.keys) ? name : undefined
 
   return {
     path: renderPath(trail),

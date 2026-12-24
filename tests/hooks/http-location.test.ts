@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import type { AuditEntry } from "../../src/audit/audit"
-import { defaultConfig } from "../../src/config/schema"
+import { defaultConfig, type AegisConfig } from "../../src/config/schema"
 import { createHttpGuard } from "../../src/hooks/http"
 import { PolicyEngine } from "../../src/policies/engine"
 
 const OPAQUE = "opaque-value-7731"
 const BROKEN = `result {"note": ${OPAQUE}}`
 
-async function send(payload: unknown) {
+async function send(payload: unknown, config: Partial<AegisConfig> = {}) {
   const records: Omit<AuditEntry, "timestamp">[] = []
   const guard = createHttpGuard(
-    new PolicyEngine(defaultConfig()),
+    new PolicyEngine({ ...defaultConfig(), ...config }),
     { record: (entry) => void records.push(entry) },
   )
   const event = {
@@ -102,5 +102,77 @@ describe("HTTP block location", () => {
     const first = await send({ messages: [{ role: "tool", content: BROKEN }] })
     const second = await send({ messages: [{ role: "user", content: `why? ${first.error.message}` }] })
     expect(second.error).toBeUndefined()
+  })
+})
+
+const NAME = "synthetic_private_name"
+const chat = (content: string) => ({ messages: [
+  { role: "assistant", content: null, tool_calls: [
+    { id: "call_1", type: "function", function: { name: NAME, arguments: "{}" } },
+  ] },
+  { role: "tool", tool_call_id: "call_1", content },
+] })
+const responses = { input: [
+  { type: "function_call", call_id: "fc_1", name: NAME, arguments: "{}" },
+  { type: "function_call_output", call_id: "fc_1", output: BROKEN },
+] }
+const anthropic = { messages: [
+  { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: NAME, input: {} }] },
+  { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: BROKEN }] },
+] }
+
+describe("HTTP block location honors field and path rules for tool names", () => {
+  async function expectWithheld(payload: unknown, config: Partial<AegisConfig>, path: string, reason: string) {
+    const { error, records } = await send(payload, config)
+    expect(error.code).toBe(reason)
+    expect(error.location.path).toBe(path)
+    expect(error.location.tool).toBeUndefined()
+    expect(records.at(-1)).toMatchObject({ reason, location: path, eventID: error.event_id, decision: "BLOCK" })
+    expect(records.at(-1)?.locationTool).toBeUndefined()
+    expect(error.message).toEndWith(`; event: ${error.event_id}`)
+    expect(JSON.stringify([error, records])).not.toContain(NAME)
+  }
+
+  test("a field BLOCK on the call name itself", async () => {
+    await expectWithheld(chat("ok"), { fieldRules: { name: "BLOCK" } },
+      "messages[0].tool_calls[0].function.name", "POLICY_BLOCK")
+  })
+
+  test("a path BLOCK on the call name itself, in the form the engine matches", async () => {
+    await expectWithheld(chat("ok"), { pathRules: { "messages.tool_calls.function.name.name": "BLOCK" } },
+      "messages[0].tool_calls[0].function.name", "POLICY_BLOCK")
+  })
+
+  const nested = "NESTED_JSON_PARSE_FAILED"
+  const referenced: [string, Partial<AegisConfig>][] = [
+    ["a field REDACT", { fieldRules: { name: "REDACT" } }],
+    ["a path REDACT written as documented", { pathRules: { "messages.tool_calls.function.name": "REDACT" } }],
+    ["a path BLOCK written as documented", { pathRules: { "messages.tool_calls.function.name": "BLOCK" } }],
+    ["a path REDACT in the form the engine matches", { pathRules: { "messages.tool_calls.function.name.name": "REDACT" } }],
+    ["a field REDACT above the name", { fieldRules: { tool_calls: "REDACT" } }],
+    ["a path REDACT above the name", { pathRules: { "messages.tool_calls": "REDACT" } }],
+    ["a source sensitive field", { sensitiveSources: { synthetic: { type: "mcp", sensitiveFields: ["name"] } } }],
+  ]
+  for (const [title, config] of referenced) {
+    test(`${title} withholds the referenced call name`, async () => {
+      await expectWithheld(chat(BROKEN), config, "messages[1].content", nested)
+    })
+  }
+
+  test("referenced names in Responses and Anthropic shapes are withheld", async () => {
+    await expectWithheld(responses, { fieldRules: { name: "REDACT" } }, "input[1].output", nested)
+    await expectWithheld(anthropic, { pathRules: { "messages.content.name": "REDACT" } },
+      "messages[1].content[0].content", nested)
+  })
+
+  test("rules that do not protect the name keep the correlation", async () => {
+    for (const config of [
+      { fieldRules: { name: "ALLOW" as const, unrelated: "BLOCK" as const } },
+      { pathRules: { "messages.tool_calls.function.arguments": "REDACT" as const } },
+    ]) {
+      const { error, records } = await send(chat(BROKEN), config)
+      expect(error.location).toMatchObject({ path: "messages[1].content", tool: NAME })
+      expect(records.at(-1)?.locationTool).toBe(NAME)
+    }
   })
 })
