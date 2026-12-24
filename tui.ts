@@ -102,7 +102,7 @@ const AegisTuiPlugin: TuiPlugin.Definition = {
       }, {
         id: "aegis-block-console",
         title: "Aegis: session block console",
-        description: "List, inspect and copy this session's Aegis blocks.",
+        description: "Browse and inspect this session's Aegis blocks.",
         enabled: true,
         palette: true,
         // With `arguments`, the host keeps the whole "/aegis …" line local.

@@ -229,3 +229,9 @@ test("never renders or copies other transcript text", async () => {
   expect(h.copies).toHaveLength(2)
   expect(JSON.stringify([h.dialogs, h.alerts, h.toasts, h.copies])).not.toContain(canary)
 })
+
+test("does not compete with the latest-copy command in a palette search", () => {
+  // The host also searches descriptions, so "Copy Block" must not match this one.
+  const { title, description } = harness().command()
+  expect(`${title} ${description}`.toLowerCase()).not.toContain("copy")
+})
