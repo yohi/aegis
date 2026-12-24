@@ -23,6 +23,12 @@ export interface AuditEntry {
   readonly parserStage?: ParserDiagnostic["stage"]
   readonly parserFailure?: ParserDiagnostic["failure"]
   readonly parserOffset?: number
+  /** Route to the failing value of an HTTP request body; no body text. */
+  readonly location?: string
+  readonly locationItems?: number
+  readonly locationRole?: string
+  readonly locationType?: string
+  readonly locationTool?: string
   readonly eventID?: string
   readonly tool?: string
   readonly sessionID?: string

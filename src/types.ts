@@ -1,3 +1,5 @@
+import type { SafeLocation } from "./parsers/location"
+
 export type Decision = "ALLOW" | "REDACT" | "BLOCK"
 
 export const Decision = {
@@ -28,6 +30,8 @@ export interface ParserDiagnostic {
 export type ParserEvidence = "whole_text" | "explicit_fence" | "source_fence" | "inline"
 
 export interface Inspection<T = unknown> {
+  /** Where a structured request body failed; fixed words and indices only. */
+  readonly location?: SafeLocation
   readonly decision: Decision
   readonly value: T
   readonly findings: number
@@ -48,6 +52,7 @@ export interface Detection {
 }
 
 export interface DecisionResult {
+  readonly location?: SafeLocation
   readonly decision: Decision
   readonly value: unknown
   readonly findings: Detection[]

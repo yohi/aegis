@@ -6,6 +6,7 @@ import type { Format } from "../parsers/format"
 import { Decision, type InspectionAccountingSink, type InspectionObservation, type InspectionReason, type ParserDiagnostic, type ParserEvidence } from "../types"
 import { createGuardEvent, type GuardEventSink } from "../guard-event"
 import { auditTrace } from "../audit/trace"
+import type { SafeLocation } from "../parsers/location"
 
 const BLOCKED_BODY = "[AEGIS BLOCKED: inspection failed]"
 
@@ -33,7 +34,7 @@ function parserDetails(diagnostic?: ParserDiagnostic, evidence?: ParserEvidence)
 /** Fresh response per event; only fixed codes and numeric limits are exposed. */
 function makeBlockedResponse(
   reason: InspectionReason, observedBytes?: number, limitBytes?: number, eventID?: string,
-  parserDiagnostic?: ParserDiagnostic, parserEvidence?: ParserEvidence,
+  parserDiagnostic?: ParserDiagnostic, parserEvidence?: ParserEvidence, location?: SafeLocation,
 ): Response {
   const parser = parserDetails(parserDiagnostic, parserEvidence)
   const detail = observedBytes === undefined ? "" :
@@ -42,15 +43,24 @@ function makeBlockedResponse(
     `; http parser: ${parser.format} / ${parser.stage} / ${parser.failure}` +
     `${parser.candidate ? ` / ${parser.candidate} ${parser.evidence}` : ""}` +
     ` / offset ${parser.candidate_offset} in containing string`
+  const locationDetail = location === undefined ? "" :
+    `; location: ${location.path}` +
+    `${location.items === undefined ? "" : `; items: ${location.items}`}` +
+    `${location.role ? `; role: ${location.role}` : ""}` +
+    `${location.type ? `; type: ${location.type}` : ""}` +
+    `${location.tool ? `; tool: ${location.tool}` : ""}`
+  // The transcript keeps only the message, so the Event ID ends it.
+  const eventDetail = eventID ? `; event: ${eventID}` : ""
   return Response.json({
     error: {
-      message: `Request blocked by Aegis inspection: ${reason}${detail}${parserDetail}`,
+      message: `Request blocked by Aegis inspection: ${reason}${detail}${parserDetail}${locationDetail}${eventDetail}`,
       type: "aegis_blocked",
       code: reason,
       observed_bytes: observedBytes,
       limit_bytes: limitBytes,
       ...(eventID ? { event_id: eventID } : {}),
       ...(parser ? { parser } : {}),
+      ...(location ? { location } : {}),
     },
   }, { status: 400 })
 }
@@ -89,6 +99,7 @@ export function createHttpGuard(
       requestedApplicationReason?: "REDACT_APPLY_FAILED" | "REQUEST_APPLY_FAILED" | "OUTPUT_SIZE_LIMIT",
       parserDiagnostic?: ParserDiagnostic,
       parserEvidence?: ParserEvidence,
+      location?: SafeLocation,
     ): void => {
       // Install the authoritative BLOCK response before diagnostics. An audit
       // or evidence failure must not permit the original body to escape.
@@ -96,7 +107,7 @@ export function createHttpGuard(
       let responseStatus: "applied" | "failed" | "unknown" = "unknown"
       let requestStatus: "applied" | "failed" | "unknown" = "unknown"
       try {
-        const response = makeBlockedResponse(reason, observedBytes, limitBytes, eventID, parserDiagnostic, parserEvidence)
+        const response = makeBlockedResponse(reason, observedBytes, limitBytes, eventID, parserDiagnostic, parserEvidence, location)
         try {
           event.response = response
         } catch {
@@ -186,6 +197,13 @@ export function createHttpGuard(
           count: findings,
           observedBytes,
           limitBytes,
+          ...(location ? {
+            location: location.path,
+            locationItems: location.items,
+            locationRole: location.role,
+            locationType: location.type,
+            locationTool: location.tool,
+          } : {}),
           ...(parserDiagnostic ? {
             parserFormat: parserDiagnostic.format,
             parserStage: parserDiagnostic.stage,
@@ -275,6 +293,7 @@ export function createHttpGuard(
           undefined,
           result.parserDiagnostic,
           result.parserEvidence,
+          result.location,
         )
         return
       }
