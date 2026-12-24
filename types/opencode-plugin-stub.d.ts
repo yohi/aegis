@@ -120,12 +120,29 @@ declare module "@opencode/plugin/promise/tool" {
 }
 
 declare module "@opencode/plugin/tui" {
+  export type DialogSelectOption<Value> = {
+    readonly title: string
+    readonly value: Value
+    readonly description?: string
+  }
+
   export namespace Plugin {
     interface Context {
       readonly client: {
         rpc<Definition extends OpenCodePluginStub.PortableRpcDefinition>(
           definition: Definition,
         ): OpenCodePluginStub.RpcClient<Definition>
+        readonly message: {
+          list(
+            input: {
+              readonly sessionID: string
+              readonly limit?: number
+              readonly order?: "asc" | "desc"
+              readonly cursor?: string
+            },
+            options?: { readonly signal?: AbortSignal },
+          ): Promise<unknown>
+        }
       }
       readonly data: {
         readonly session: {
@@ -144,6 +161,7 @@ declare module "@opencode/plugin/tui" {
             readonly description: string
             readonly enabled: boolean
             readonly palette: true
+            readonly slash?: { readonly name: string; readonly arguments?: true }
             readonly run: (input?: string, event?: unknown) => void | Promise<void>
           }[]
         }): void
@@ -155,6 +173,26 @@ declare module "@opencode/plugin/tui" {
       readonly ui: {
         readonly router: {
           current(): { readonly type: string; readonly sessionID?: string }
+        }
+        readonly dialog: {
+          alert(options: { readonly title: string; readonly message: string }): Promise<void>
+          select<Value>(options: {
+            readonly title: string
+            readonly placeholder?: string
+            readonly options: readonly DialogSelectOption<Value>[]
+            readonly current?: Value
+            readonly search?: (
+              query: string,
+              options: readonly DialogSelectOption<Value>[],
+            ) => readonly DialogSelectOption<Value>[]
+            readonly actions?: readonly {
+              readonly bind: string
+              readonly title: string
+              readonly onTrigger: (value: Value) => void
+            }[]
+          }): Promise<Value | undefined>
+          set(options: { readonly size?: "medium" | "large" | "xlarge" }): void
+          clear(): void
         }
         readonly toast: {
           show(options: {

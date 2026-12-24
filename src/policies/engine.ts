@@ -118,6 +118,7 @@ export class PolicyEngine {
       failureReason?: string
       parserDiagnostic?: ParserDiagnostic
       parserEvidence?: ParserEvidence
+      location?: DecisionResult["location"]
     },
     detections: readonly Detection[],
   ): DecisionResult {
@@ -131,13 +132,12 @@ export class PolicyEngine {
         reasonFor(inspection.failureReason),
         !policyBlock,
       )
-      return inspection.parserDiagnostic
-        ? {
-            ...result,
-            parserDiagnostic: inspection.parserDiagnostic,
-            ...(inspection.parserEvidence ? { parserEvidence: inspection.parserEvidence } : {}),
-          }
-        : result
+      return {
+        ...result,
+        ...(inspection.parserDiagnostic ? { parserDiagnostic: inspection.parserDiagnostic } : {}),
+        ...(inspection.parserDiagnostic && inspection.parserEvidence ? { parserEvidence: inspection.parserEvidence } : {}),
+        ...(inspection.location ? { location: inspection.location } : {}),
+      }
     }
 
     // 2. Database allowlist enforcement on the fields actually observed.

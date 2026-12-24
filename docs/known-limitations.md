@@ -51,6 +51,26 @@ If Aegis is not loaded, no hooks are registered and no protection is applied. Fa
 
 Detection covers common field names and credential patterns. Obfuscated, split, encoded, or previously unknown secret formats may not be detected.
 
+## Block Console
+
+`/aegis` reads the newest 500 messages of the current session and lists text
+that has the exact form of an Aegis block diagnostic.
+
+- Entries are not authenticated and not checked against the audit log. A tool
+  that returns exactly such a text is listed.
+- Blocks of calls made inside Code Mode, blocked title requests, marker-only
+  fallback blocks and blocks in other sessions (including subagents) are not
+  listed.
+- An HTTP location names the failing value (for example
+  `messages[12].content`), not the characters inside it. When several values
+  would fail, only the first is reported.
+- Older plugin versions did not record the Event ID in the HTTP message, so
+  their HTTP blocks are not listed.
+- A successful copy means the OSC 52 request was sent; the terminal or
+  multiplexer may still drop it.
+- A client that does not load the TUI plugin sends `/aegis` to the model as
+  ordinary text.
+
 ## Restricted Mode
 
 Invalid configuration never weakens protection. Restricted Mode drops weakening values (disabled guards, `ALLOW` failure decisions, audit redirection), forces every guard on, and enforces `BLOCK` on inspection failures while keeping hooks registered.

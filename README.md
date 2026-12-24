@@ -67,6 +67,10 @@ All example values above are synthetic and should be replaced with your own sour
   `customPatterns` participate with a deterministic precedence
   (BLOCK > REDACT > ALLOW); custom patterns are compiled with ReDoS safety
   checks.
+- **Block Console**: in the TUI, `/aegis` lists this session's tool-result and
+  HTTP block candidates, shows where an HTTP request failed, and copies the
+  diagnostics without calling a model. Candidates are unauthenticated; see
+  [Known Limitations](docs/known-limitations.md#block-console).
 - **Guard Diagnostics**: REDACT and BLOCK outcomes produce bounded diagnostics
   on stderr and, when the host loads the package's TUI part, a session-attributed
   toast. ALLOW is silent. Diagnostics use fixed reason/category vocabularies

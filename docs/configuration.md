@@ -135,4 +135,13 @@ Mixed text is scanned for recognizable balanced JSON objects/arrays and explicit
 
 For nested parsing failures, the HTTP BLOCK response also carries a `parser` object with fixed codes: boundary, format, stage, failure, `candidate` (`strict` or `heuristic`), `evidence` (`whole_text`, `explicit_fence`, `source_fence` or `inline`) and `candidate_offset`. The offset counts UTF-16 code units within the containing string; it is unrelated to `observed_bytes`.
 
+For a JSON request body, `error.location` and the end of `error.message` also
+say which value failed: `path` (known envelope keys and array indices, any
+other key shown as `*`), and when available `items` (length of the top-level
+array), `role`, `type` and `tool`. `tool` is omitted when a field or path rule
+redacts or blocks the name or a field above it. Resource-limit, unparsable-body, JSONL and
+text failures have no location. Audit records carry the same values as
+`location`, `locationItems`, `locationRole`, `locationType` and
+`locationTool`. The message ends with `; event: <Event ID>`.
+
 The fixed reason codes distinguish outer-body and nested parsing failures; they never include the failed field, path, input value, or parser exception. The previous generic JSON_PARSE_FAILED is replaced by the more specific codes.
