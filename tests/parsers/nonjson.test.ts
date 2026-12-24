@@ -142,6 +142,41 @@ describe("Issue #27: unproven candidates keep failing closed", () => {
   })
 })
 
+describe("Issue #27: groups enclosing a classified candidate", () => {
+  const inner = ["['x']", "[{ id: 1 }]", "f({ a: 'x' })"]
+  const outer: Record<string, (value: string) => string> = {
+    "shorthand first": (value) => `x({ a, b: ${value}, password: '${OPAQUE}' })`,
+    "sensitive field before the candidate": (value) => `x({ a, password: '${OPAQUE}', b: ${value} })`,
+    "spread first": (value) => `x({ ...rest, b: ${value}, password: '${OPAQUE}' })`,
+    "comment first": (value) => `x({ /* n */ b: ${value}, password: '${OPAQUE}' })`,
+    "deeper nesting": (value) => `x({ a, b: { ...r, c: ${value} }, password: '${OPAQUE}' })`,
+    "brace inside a string": (value) => `x({ a, s: '}', b: ${value}, password: '${OPAQUE}' })`,
+    "unclosed group": (value) => `x({ a, b: ${value}, password: '${OPAQUE}'`,
+    "escaped key": (value) => `x({ a, b: ${value}, pass\\u0077ord: '${OPAQUE}' })`,
+    "function body": (value) => `function f() {\n  g(${value})\n  return { a, password: '${OPAQUE}' }\n}`,
+  }
+  for (const [name, build] of Object.entries(outer)) {
+    test(`${name} with a sensitive field stays blocked`, () => {
+      for (const value of inner) expect(run(`Intro ${build(value)}`).decision).toBe("BLOCK")
+    })
+  }
+  test("computed key first", () => {
+    expect(run(`x({ ['a']: 1, password: '${OPAQUE}' })`).decision).toBe("BLOCK")
+  })
+  test("custom rules and DOT attributes", () => {
+    const rules = { fieldRules: { code: "BLOCK" as const } }
+    expect(run(`x({ a, b: ['x'], code: '${OPAQUE}' })`, rules).decision).toBe("BLOCK")
+    expect(run(`digraph g { rankdir=TB; subgraph c { "A" -> "B"; } "C" [code="${OPAQUE}"]; }`, rules).decision).toBe("BLOCK")
+  })
+  test("benign groups and separate statements stay allowed", () => {
+    for (const text of [
+      "x({ a, b: ['x'], name: 'y' })",
+      "function f() {\n  const p = 'a/b' // don't stop\n  return g({ a: 'x' }) / 2\n}",
+      "f() { if [ \"$x\" = y ]; then echo /tmp; fi; }",
+    ]) expect(run(`Intro ${text}`).decision).toBe("ALLOW")
+  })
+})
+
 describe("Issue #27: configured policy applies to classified candidates", () => {
   const literal = `f({ outer: { code: '${OPAQUE}' } })`
   const policies: Record<string, Partial<AegisConfig>> = {

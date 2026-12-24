@@ -1,7 +1,7 @@
 import { fieldRuleForKey } from "../scanners/patterns"
 import { isBracketedText } from "./detect"
 import { inspectShellText } from "./text"
-import { matchNonJson } from "./nonjson"
+import { hasDotHeader, matchNonJson } from "./nonjson"
 import {
   accountWork, checkDeadline, columnRuleDecision, fieldRuleDecision,
   InspectionBlocked, utf8ByteLength, type InspectContext,
@@ -857,6 +857,76 @@ function inspectedNonJsonEnd(
 }
 
 /**
+ * Tracks the outermost brace group that the scan passes over as plain code.
+ * A classified candidate may sit inside a group whose own fields were never
+ * inspected. Such a group must not contain a sensitive field name; otherwise
+ * the inner candidate loses its classification and fails closed as before.
+ */
+class EnclosingGroup {
+  private depth = 0
+  private start = 0
+  private quoteEnd = 0
+  private classified: number | undefined
+
+  constructor(private readonly text: string, private readonly ctx: InspectContext) {}
+
+  classify(index: number): void {
+    if (this.depth > 0) this.classified ??= index
+  }
+
+  /** Observes one character that belongs to no inspected span. */
+  pass(index: number): void {
+    if (index < this.quoteEnd) return
+    const ch = this.text[index]
+    if (ch === "{") {
+      if (this.depth++ === 0) {
+        this.start = index
+        this.classified = undefined
+      }
+    } else if (this.depth === 0) return
+    else if (ch === "}") {
+      if (--this.depth === 0) this.verify(index + 1)
+    } else if (ch === '"' || ch === "'" || ch === "\x60") this.quoteEnd = this.quotedEnd(index)
+  }
+
+  finish(): void {
+    if (this.depth > 0) this.verify(this.text.length)
+  }
+
+  /** End of a string on the same line; an unpaired quote is ordinary text. */
+  private quotedEnd(start: number): number {
+    for (let index = start + 1; index < this.text.length && index - start <= 4096; index++) {
+      const ch = this.text[index]
+      if (ch === "\\") index++
+      else if (ch === "\n" || ch === "\r") break
+      else if (ch === this.text[start]) return index + 1
+    }
+    return start + 1
+  }
+
+  private verify(end: number): void {
+    if (this.classified === undefined) return
+    const { text, ctx, start } = this
+    let sensitive = sourceObjectHasSensitiveKey(text, start, ctx, end)
+    if (!sensitive && hasDotHeader(text, start)) {
+      const attribute = /([\w.-]{1,128})"?\s*=/g
+      for (const match of text.slice(start, end).matchAll(attribute)) {
+        checkDeadline(ctx)
+        if (isSensitiveName(match[1], ctx)) sensitive = true
+      }
+    }
+    if (sensitive) {
+      throw new InspectionBlocked("nested_json_parse_failed", {
+        format: "json",
+        stage: "strict_parse",
+        failure: "invalid_json",
+        offset: Math.min(this.classified, text.length),
+      }, "inline")
+    }
+  }
+}
+
+/**
  * Inspect strict structured islands in text, then run the ordinary content
  * scanner over the reconstructed text. Non-JSON code and prose are not
  * blindly reinterpreted as a complete JSON document. All passes share the
@@ -878,6 +948,7 @@ export function inspectMixedText(
   let cursor = 0
   let fenceIndex = 0
   let sourceFenceIndex = 0
+  const enclosing = new EnclosingGroup(text, ctx)
   const appendPlain = (end: number) => {
     const plain = text.slice(cursor, end)
     if (bracketed) rejectLooseFields(plain, ctx)
@@ -935,6 +1006,7 @@ export function inspectMixedText(
         : inspectedNonJsonEnd(text, index, nextBoundary(index, text.length, fence, sourceFence), ctx, depth, inspectValue)
       if (nonJsonEnd !== undefined) {
         // The span stays in the text for the final whole-text scan.
+        enclosing.classify(index)
         index = nonJsonEnd
         continue
       }
@@ -949,8 +1021,12 @@ export function inspectMixedText(
       }
       appendFragment(index, end, "json", "inline")
       index = end
-    } else index++
+    } else {
+      enclosing.pass(index)
+      index++
+    }
   }
+  enclosing.finish()
   appendPlain(text.length)
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),

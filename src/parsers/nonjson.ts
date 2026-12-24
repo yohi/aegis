@@ -308,12 +308,17 @@ function matchShellTest(text: string, start: number, limit: number): NonJsonMatc
   return undefined
 }
 
+/** True when a DOT graph header directly precedes the brace at start. */
+export function hasDotHeader(text: string, start: number): boolean {
+  const before = text.slice(Math.max(0, start - 256), start)
+  return /(?:^|[\s;{}])(?:(?:di)?graph|subgraph)(?:[\t ]+(?:[A-Za-z_]\w{0,127}|"[^"\\\r\n]{1,128}"))?\s*$/.test(before)
+}
+
 /** Statements of a DOT graph whose header directly precedes the brace. */
 function matchDotBody(
   text: string, start: number, limit: number, ctx: InspectContext, depth: number, decode: Decode,
 ): NonJsonMatch | undefined {
-  const before = text.slice(Math.max(0, start - 256), start)
-  if (!/(?:^|[\s;{}])(?:(?:di)?graph|subgraph)(?:[\t ]+(?:[A-Za-z_]\w{0,127}|"[^"\\\r\n]{1,128}"))?\s*$/.test(before)) return undefined
+  if (!hasDotHeader(text, start)) return undefined
   const cursor = new Cursor(text, start, limit, ctx, decode)
   const values: unknown[] = []
   const names: string[] = []
