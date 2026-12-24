@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.8.0](https://github.com/yohi/aegis/compare/v0.7.1...v0.8.0) (2026-12-24)
+
+
+### Features
+
+* HTTP Block に失敗位置と Event ID を記録 ([16ffadc](https://github.com/yohi/aegis/commit/16ffadcea4e56be2eed9af0113625ad618a99726))
+* HTTP Block の原因位置の記録と /aegis セッション Block コンソール ([ff300ca](https://github.com/yohi/aegis/commit/ff300cad3465cb98e909e9c17376c63918c41213))
+* **tui:** /aegis セッション Block コンソールを追加 ([a2b69c0](https://github.com/yohi/aegis/commit/a2b69c045e1d39f7ffea0a4e4d88f110bdad4b8c))
+* **tui:** Block 診断候補の一覧抽出と上限付き読み取りを追加 ([cffa8f7](https://github.com/yohi/aegis/commit/cffa8f750f9b27304e0e1b0db2bfc401c8f7cde4))
+
+
+### Bug Fixes
+
+* Gemini関数名を位置診断に反映 ([4172c56](https://github.com/yohi/aegis/commit/4172c568f17cf12a3cfb8592f0c46a976c1429b1))
+* HTTP Block の位置情報を固定語彙で検証し、保護対象の Tool 名を出力しない ([338227c](https://github.com/yohi/aegis/commit/338227c4935fee70b8ca02f9458e86239248654c))
+* pathRules と sensitivePaths を文書どおりのパスでも照合する ([e67795a](https://github.com/yohi/aegis/commit/e67795a8b17d29e574a3e30702124c6757a1a7c9))
+* pathRules と sensitivePaths を文書どおりのパスでも照合する ([3df8718](https://github.com/yohi/aegis/commit/3df8718266f4ce017c451a3f49270c3e1d98720c)), closes [#44](https://github.com/yohi/aegis/issues/44)
+* **tui:** コンソールの説明文が最新候補コピーの検索に干渉しないようにする ([66ec755](https://github.com/yohi/aegis/commit/66ec7550811f55f412c1974aa82cfd46d9184941))
+* **tui:** 起動中の TUI でツールエラーの診断を抽出できない不具合を修正 ([242bbad](https://github.com/yohi/aegis/commit/242bbad96e220bbf760b777b9587765b2174ad7d))
+* パスREDACT前に子孫を検査 ([9001cd6](https://github.com/yohi/aegis/commit/9001cd6fcd4d294ef9dfb4459132ed8e4bc51188))
+* 位置情報とツール名参照を制限 ([cc20feb](https://github.com/yohi/aegis/commit/cc20febea4fefccd6a2736d111bfd4a24bd5a429))
+* 診断位置のツール名をエンベロープに限定 ([7ccdc96](https://github.com/yohi/aegis/commit/7ccdc9628b0859df6a50d42e107bbf308a193f06))
+* 非同期処理と位置情報の境界条件を修正 ([60f3a5b](https://github.com/yohi/aegis/commit/60f3a5b05dae60cfc1eae688eaefe2b6e4a0cc33))
+
 ## [0.7.1](https://github.com/yohi/aegis/compare/v0.7.0...v0.7.1) (2026-12-24)
 
 
