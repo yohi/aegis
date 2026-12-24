@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.1](https://github.com/yohi/aegis/compare/v0.7.0...v0.7.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* JSON断片がキーになる場合の保護回帰を修正 ([636bba4](https://github.com/yohi/aegis/commit/636bba48bf4e2b1ce1bec0a13f31019ef6398795)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* JSON断片のキー名に残るフィールドを検査 ([78272cb](https://github.com/yohi/aegis/commit/78272cb9f09e7cab2dafb7d6da12a350fbe5a101)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* JSON断片の文字列値に残るフィールドを検査 ([56f00fe](https://github.com/yohi/aegis/commit/56f00febf56e25fb42c79014d210ff23594d9dc5)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* preserve inspection for non-JSON code in mixed content ([c8933bc](https://github.com/yohi/aegis/commit/c8933bc40cf2ced4c5c363ab96774d14c4c184c2)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* preserve inspection for non-JSON mixed content ([d946b3f](https://github.com/yohi/aegis/commit/d946b3f831487d94fba9f6c9720b7a93a9284ed1))
+* エスケープされた識別子キーを復号して機密判定する ([eafb573](https://github.com/yohi/aegis/commit/eafb573a3ed971481849f1c6758056949ed1cc8f)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* パーサーの機密フィールド検査を強化 ([33be3e4](https://github.com/yohi/aegis/commit/33be3e4939060859ff5f6e6fcb6fdc6e20ed1241))
+* 分類済み候補の外側にある機密フィールドを原文走査で拒否する ([f7404ab](https://github.com/yohi/aegis/commit/f7404abdebda863d1a526b0c0fc20b700a9e1e98)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* 分類済み候補を囲む未検査ブロックの機密フィールドを拒否する ([ecd0de8](https://github.com/yohi/aegis/commit/ecd0de8467e0c578fed44db7eaded47b1a1bd368)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* 複数の解釈が成り立つ項目名を安全側で判定する ([77264ed](https://github.com/yohi/aegis/commit/77264edd72488076e63a9dbe1298d8e143468864)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* 読み取り上限で切れた名前をBLOCKする ([4e7bc2d](https://github.com/yohi/aegis/commit/4e7bc2d666038f427cbf2e0fc88de1dce4213626)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* 識別子でないフィールド名の保護回帰を修正 ([486721b](https://github.com/yohi/aegis/commit/486721ba7bdc54c4124b686abff1130b871cfd79)), closes [#27](https://github.com/yohi/aegis/issues/27)
+* 部分置換された値を置換済みと誤認しない ([7dea2fd](https://github.com/yohi/aegis/commit/7dea2fdd59d295475758b7bbe9b6075d5bbaefa7)), closes [#27](https://github.com/yohi/aegis/issues/27)
+
 ## [0.7.0](https://github.com/yohi/aegis/compare/v0.6.0...v0.7.0) (2026-12-23)
 
 
