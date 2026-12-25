@@ -77,6 +77,18 @@ describe("unparseable text in tool call arguments", () => {
     })
   }
 
+  const REFUSED: Record<string, string> = {
+    "block comment": `'pass' /* c */ 'word'`,
+    "line comment": `'pass' # c\n 'word'`,
+  }
+  for (const [name, key] of Object.entries(REFUSED)) {
+    test(`a refused source object stays strict: key split by a ${name}`, () => {
+      const result = run(call(`x = {'on': True, ${key}: '${OPAQUE}'}`))
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
   test("a configured field rule still applies", () => {
     const result = run(call(`f({ internalCode: "${OPAQUE}", x: run() })`), { fieldRules: { internalcode: "REDACT" } })
     expect(result.decision).toBe("BLOCK")
@@ -125,6 +137,316 @@ describe("text outside tool call arguments stays strict", () => {
 
   test("tool boundary values are unaffected", () => {
     const result = new PolicyEngine(defaultConfig()).evaluateValue(call(broken), { boundary: "tool" })
+    expect(result.decision).toBe("BLOCK")
+  })
+})
+
+describe("keys built by an expression in source objects", () => {
+  const SOURCES: Record<string, (entry: string) => string> = {
+    "source fence": (entry) => `${F}python\n{ on: run(), ${entry} }\n${F}`,
+    "python assignment": (entry) => `x = {'on': True, ${entry}}`,
+    "returned object": (entry) => `import x from "y"\nexport function f() {\n  return { n: run(), ${entry} }\n}`,
+  }
+  const KEYS: Record<string, string> = {
+    "variable name": "[password]",
+    "member name": "[Keys.password]",
+    "joined literals": "['pass' + 'word']",
+    "three literals": "['pa' + 'ss' + 'word']",
+    "nested parentheses": "[('pa' + 'ss') + 'word']",
+    "comment between literals": "['pass' /* ] */ + 'word']",
+    "template expression": "[\x60pass${''}word\x60]",
+    "concat call": "['pass'.concat('word')]",
+    "join call": "[['pass', 'word'].join('')]",
+    "parenthesized strings": "('pass' 'word')",
+    "continued line": "'pass' \\\n 'word'",
+    "escaped variable name": "[\\u0070assword]",
+    "escaped member name": "[Keys.pass\\u0077ord]",
+    "braced escape name": "[\\u{70}assword]",
+    "escaped parenthesized name": "(\\u0070assword)",
+  }
+  for (const [source, wrap] of Object.entries(SOURCES)) {
+    for (const [name, key] of Object.entries(KEYS)) {
+      test(`${source}: does not expose a ${name}`, () => {
+        for (const body of [call(wrap(`${key}: '${OPAQUE}'`)),
+          { input: [{ type: "message", role: "user", content: wrap(`${key}: '${OPAQUE}'`) }] }]) {
+          const result = run(body)
+          expect(result.decision).not.toBe("ALLOW")
+          expect(String(result.value)).not.toContain(OPAQUE)
+        }
+      })
+    }
+  }
+
+  const PLAIN: Record<string, (entry: string) => string> = {
+    "call argument": (entry) => `f({ on: run(), ${entry} })`,
+    "heredoc": (entry) => `cat <<E\nd = dict(m={ on: run(), ${entry} })\nE`,
+    "quoted script": (entry) => `node -e "f({ on: run(), ${entry} })"`,
+  }
+  const SPLIT: Record<string, string> = {
+    ...KEYS,
+    "block comment": "'pass' /* c */ 'word'",
+    "line comment": "'pass' # c\n 'word'",
+    "prefixed strings": "b'pass' b'word'",
+  }
+  for (const [place, wrap] of Object.entries(PLAIN)) {
+    for (const [name, key] of Object.entries(SPLIT)) {
+      test(`${place}: does not expose a ${name}`, () => {
+        const result = run(call(wrap(`${key}: '${OPAQUE}'`)))
+        expect(result.decision).not.toBe("ALLOW")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      })
+    }
+  }
+
+  test("many key positions stay bounded", () => {
+    const started = performance.now()
+    run(call(`f({ x: run() ${",//".repeat(50000)}`))
+    run(call(`f({ x: run() ${",[".repeat(50000)}`))
+    expect(performance.now() - started).toBeLessThan(6000)
+  })
+
+  const BENIGN: Record<string, string> = {
+    "variable key": "[id]: 1",
+    "joined key": "['user' + 'Name']: 1",
+    "sensitive name in a value": "items: [password]",
+    "sensitive name in an index": "v: ok ? map[password] : 0",
+    "method signature": "login(password): void {}",
+    "escaped variable key": "[\\u0069d]: 1",
+  }
+  for (const [name, entry] of Object.entries(BENIGN)) {
+    test(`keeps a benign ${name}`, () => {
+      const body = call(`${F}ts\n{ on: 1, ${entry} }\n${F}`)
+      const result = run(body)
+      expect(result.decision).toBe("ALLOW")
+      expect(result.value).toBe(JSON.stringify(body))
+    })
+  }
+})
+
+describe("a computed key that opens an object", () => {
+  const bodies = (text: string) => [call(text),
+    { input: [{ type: "message", role: "user", content: text }] }]
+  const LEAKS: Record<string, string> = {
+    "variable name": `m={ [password]: '${OPAQUE}' }`,
+    "joined literals": `m={ ['pass' + 'word']: "${OPAQUE}" }`,
+    "parenthesized strings": `d = dict(m={ ('pass' 'word'): '${OPAQUE}' })`,
+    "split strings": `m={ 'pass' /* c */ 'word': '${OPAQUE}' }`,
+    "prefixed value": `m={ [password]: b'${OPAQUE}' }`,
+    "value after a comment": `m={ [password]: /* c */ '${OPAQUE}' }`,
+    "template value": `m={ [password]: \x60${OPAQUE}\x60 }`,
+    "escaped quoted value": `sh -c "m={ [password]: \\"${OPAQUE}\\" }"`,
+    "value far from the key": `m={ [password]:${" ".repeat(600)}'${OPAQUE}' }`,
+    "escaped first character": `m={ [\\u0074oken]: '${OPAQUE}' }`,
+    "escaped later character": `m={ [tok\\u0065n]: '${OPAQUE}' }`,
+    "braced escape": `m={ [\\u{0000074}oken]: '${OPAQUE}' }`,
+    "escaped name in a fence": `${F}ts\n{ on: 1, [\\u0074oken]: '${OPAQUE}' }\n${F}`,
+    "many escapes before the name": `m={ [${"\\u0061".repeat(100_000)} + password]: '${OPAQUE}' }`,
+  }
+  for (const [name, text] of Object.entries(LEAKS)) {
+    test(`does not expose a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).not.toBe("ALLOW")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  // A script inside a string keeps the extra backslashes that its shell removes.
+  const NESTED: Record<string, (slashes: string) => string> = {
+    "computed key": (s) => `[${s}u0074oken]`,
+    "braced escape": (s) => `[${s}u{74}oken]`,
+    "later escape": (s) => `[tok${s}u0065n]`,
+    "member name": (s) => `[Keys.${s}u0074oken]`,
+    "parenthesized key": (s) => `(${s}u0074oken)`,
+    "lone name": (s) => `${s}u0074oken`,
+    "escaped quotes": (s) => `[\\"${s}u0074oken\\"]`,
+    "escaped quotes without brackets": (s) => `\\"${s}u0074oken\\"`,
+    "deeply escaped quotes without brackets": (s) => `\\\\\\"${s}u0074oken\\\\\\"`,
+    "very deeply escaped quotes without brackets": (s) => `\\\\\\\\\\\\\\"${s}u0074oken\\\\\\\\\\\\\\"`,
+  }
+  for (const [name, key] of Object.entries(NESTED)) {
+    test(`does not expose a ${name} behind repeated backslashes`, () => {
+      for (const count of [2, 4, 8]) {
+        const entry = `${key("\\".repeat(count))}: '${OPAQUE}'`
+        for (const text of [`node -e "m={ ${entry} }"`, `node -e "f({ on: run(), ${entry} })"`,
+          `${F}sh\nnode -e "m={ on: 1, ${entry} }"\n${F}`]) {
+          for (const body of bodies(text)) {
+            const result = run(body)
+            expect(result.decision).not.toBe("ALLOW")
+            expect(String(result.value)).not.toContain(OPAQUE)
+          }
+        }
+      }
+    })
+  }
+
+  test("keeps benign names behind repeated backslashes", () => {
+    for (const body of bodies(`node -e "m={ \\\\u0069d: 'a', [\\\\u0069d]: 'b' }"`)) {
+      expect(run(body).decision).toBe("ALLOW")
+    }
+  })
+
+  test("a long run of backslashes stays bounded", () => {
+    const started = performance.now()
+    run({ input: [{ type: "message", role: "user", content: `m={ [${"\\".repeat(200_000)}]: '${OPAQUE}' }` }] })
+    expect(performance.now() - started).toBeLessThan(6000)
+  })
+
+  const PADDING: Record<string, string> = {
+    spaces: " ".repeat(600),
+    "a block comment": `/*${"x".repeat(600)}*/`,
+  }
+  const PADDED: Record<string, (pad: string) => string> = {
+    "computed key": (pad) => `[${pad}password]`,
+    "parenthesized key": (pad) => `(${pad}password)`,
+    "computed key padded before its closer": (pad) => `[password${pad}]`,
+    "split strings": (pad) => `'pass'${pad}'word'`,
+    "joined literals": (pad) => `['pass'${pad}+ 'word']`,
+  }
+  for (const [padding, pad] of Object.entries(PADDING)) {
+    for (const [name, key] of Object.entries(PADDED)) {
+      test(`does not expose a ${name} padded with ${padding}`, () => {
+        for (const text of [`m={ ${key(pad)}: '${OPAQUE}' }`, `${F}ts\n{ on: 1, ${key(pad)}: '${OPAQUE}' }\n${F}`]) {
+          for (const body of bodies(text)) {
+            const result = run(body)
+            expect(result.decision).not.toBe("ALLOW")
+            expect(String(result.value)).not.toContain(OPAQUE)
+          }
+        }
+      })
+    }
+  }
+
+  test("does not expose a key behind a long string that holds closers", () => {
+    for (const body of bodies(`m={ [("$)))${"x".repeat(600)}", password)]: '${OPAQUE}' }`)) {
+      const result = run(body)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("repeated scans use the work budget", () => {
+    const limits = { ...defaultConfig().limits, maxWorkBytes: 1024 * 1024 }
+    const result = run({ input: [{ type: "message", role: "user", content: `see ${",[".repeat(5_000)}` }] }, { limits })
+    expect(result.decision).toBe("BLOCK")
+  })
+
+  // Every unclosed group is read to the end, so one name is judged many times.
+  test("judging a name does not slow down with the number of path rules", () => {
+    const pathRules = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`zz.yy${i}`, "REDACT" as const]))
+    const content = `\x60 ${",(q".repeat(2_000)}`
+    const result = run({ input: [{ type: "message", role: "user", content }] }, { pathRules })
+    expect(result.decision).toBe("ALLOW")
+  }, 20_000)
+
+  test("a path rule segment marks a computed key as sensitive in any case", () => {
+    for (const body of bodies(`m={ [INTERNALCODE]: '${OPAQUE}' }`)) {
+      expect(run(body, { pathRules: { "a.internalCode": "REDACT" } }).decision).toBe("BLOCK")
+      expect(run(body, { pathRules: { "a.internalCode": "ALLOW" } }).decision).toBe("ALLOW")
+    }
+  })
+
+  const LONG_BENIGN: Record<string, string> = {
+    "long parenthesized prose": `see {x}, (${"word ".repeat(150)})`,
+    "long nested JSON in prose": `see ${JSON.stringify({ a: [[1], Array(400).fill("v")] })}`,
+    "long computed key": `m={ [${" ".repeat(600)}id]: 'abc' }`,
+  }
+  for (const [name, text] of Object.entries(LONG_BENIGN)) {
+    test(`keeps a ${name}`, () => {
+      for (const body of bodies(text)) expect(run(body).decision).toBe("ALLOW")
+    })
+  }
+
+  test("does not expose a numeric value", () => {
+    for (const body of bodies("m={ [password]: 73190245 }")) expect(run(body).decision).toBe("BLOCK")
+  })
+
+  const BENIGN: Record<string, string> = {
+    "destructuring": "const { [token]: removed, ...rest } = cache",
+    "variable value": "return { [token]: user }",
+    "index signature": "type T = { [password: string]: number }",
+    "called value": "m={ [password]: read() }",
+    "benign name": "m={ [id]: 'abc' }",
+  }
+  for (const [name, text] of Object.entries(BENIGN)) {
+    test(`keeps a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).toBe("ALLOW")
+        expect(result.value).toBe(JSON.stringify(body))
+      }
+    })
+  }
+})
+
+describe("key expressions in escaped scripts and type declarations", () => {
+  const BS = "\\"
+  const user = (text: string) => ({ input: [{ type: "message", role: "user", content: text }] })
+  const bodies = (text: string) => [call(text), user(text)]
+  const quoted = (script: string) => script.replaceAll('"', `${BS}"`)
+  const twiceQuoted = (script: string) => script.replaceAll('"', `${BS}${BS}"`)
+
+  const KEYS: Record<string, string> = {
+    "adjacent strings": `("tok" "en")`,
+    "computed concatenation": `["tok" + "en"]`,
+    "parenthesized concatenation": `("tok" + "en")`,
+    "bare adjacent strings": `"tok" "en"`,
+  }
+  const LEAKS: Record<string, string> = {
+    "python -c adjacent key": `python -c "d={(${BS}"api${BS}" ${BS}"_key${BS}"): ${BS}"${OPAQUE}${BS}"}"`,
+    "python -c bare adjacent key": `python -c "d={${BS}"api${BS}" ${BS}"_key${BS}": ${BS}"${OPAQUE}${BS}"}"`,
+    "call key after a written newline": `m={ok:1,${BS}n [f(token)]: '${OPAQUE}'}`,
+    "call key after a written tab": `m={ok:1,${BS}t[f(token)]: '${OPAQUE}'}`,
+    "nested Unicode escape in concatenation": `m={ok:1, ('tok' + '${BS}${BS}u0065n'): '${OPAQUE}' }`,
+    "nested Unicode escape in adjacent strings": `python -c "m={ok:1, ('tok' '${BS}${BS}u0065n'): '${OPAQUE}'}"`,
+    "bare concatenation after another key": `cfg = {'ok': True, 'tok' + 'en': '${OPAQUE}'}`,
+    "bare concatenation on its own line": `cfg = {\n  'ok': True,\n  'api' + '_key': '${OPAQUE}',\n}`,
+    "computed key that looks like a signature": `m={ [password]: "${OPAQUE}" }`,
+  }
+  for (const [name, key] of Object.entries(KEYS)) {
+    const script = `m={ok:1, ${key}: "${OPAQUE}"}`
+    LEAKS[`${name} escaped once`] = `node -e "${quoted(script)}"`
+    LEAKS[`${name} escaped twice`] = `sh -c 'x "${twiceQuoted(script)}"'`
+  }
+  for (const [name, text] of Object.entries(LEAKS)) {
+    test(`does not expose a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).not.toBe("ALLOW")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  const BENIGN: Record<string, string> = {
+    "string literal index signature": `type T = { [password: string]: "a" }`,
+    "numeric literal index signature": "type T = { [token: string]: 0 | 1 }",
+    "interface index signature": "interface T { [password : string]: 'on' | 'off' }",
+    "escaped index signature": `node -e "type T = { [password: string]: ${BS}"a${BS}" }"`,
+    "benign concatenation": "cfg = {'ok': True, 'us' + 'er': 'abc'}",
+  }
+  for (const [name, text] of Object.entries(BENIGN)) {
+    test(`keeps a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).toBe("ALLOW")
+        expect(result.value).toBe(JSON.stringify(body))
+      }
+    })
+  }
+
+  test("a key expression inside a redacted value does not block", () => {
+    const text = `see ${JSON.stringify({ password: "x={[token]: 'abc'}" })}`
+    for (const suffix of ["", " and awk '{p=1; x()}'"]) {
+      const result = run(call(text + suffix))
+      expect(result.decision).toBe("REDACT")
+      expect(String(result.value)).not.toContain("abc")
+    }
+  })
+
+  test("a key expression inside a kept value still blocks", () => {
+    const result = run(call(`see ${JSON.stringify({ note: "x={[token]: 'abc'}" })}`))
     expect(result.decision).toBe("BLOCK")
   })
 })

@@ -63,6 +63,8 @@ export interface InspectContext {
   requestEnvelope?: boolean
   /** True only while the walk is inside the arguments of a tool call. */
   toolArguments?: boolean
+  /** True while inspecting a value that a path rule then drops as a whole. */
+  discardedValue?: boolean
   /** Collector for strings and names, set only while mixed text inspects a fragment. */
   embeddedText?: EmbeddedText[]
 }

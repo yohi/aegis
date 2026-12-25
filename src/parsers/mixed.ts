@@ -519,12 +519,155 @@ function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
   return end > start ? { name, end } : undefined
 }
 
+// A Unicode escape, with the extra backslashes of a script nested in strings.
+// Their number is bounded so that a long run of backslashes stays cheap.
+const UNICODE_ESCAPE = String.raw`\\{1,64}u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})`
+
+// Comment, identifier, escape, quote, opener, closer, other. An identifier may
+// hold Unicode escapes, so it is tried before a lone escape. The repetition is
+// per escape, not per character, to stay cheap on a very long name.
+const KEY_TOKEN = new RegExp(String.raw`\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|` +
+  String.raw`((?:[$A-Z_a-z]|${UNICODE_ESCAPE})[\w$]*(?:${UNICODE_ESCAPE}[\w$]*)*)|` +
+  String.raw`\\[^]|(['"\x60])|([([{])|([)\]}])|[^]`, "y")
+
+/** The name a script reads after its shell or string removes extra backslashes. */
+function unnestedKey(raw: string): string {
+  const single = raw.replace(/(?<!\\)\\+$/, "").replace(/(?<!\\)\\+(?=u)/g, "\\")
+  return decodeSourceKey(single) ?? raw
+}
+
+// `[name:` opens an index signature of a type declaration. It is not a computed
+// key in a language that runs.
+const INDEX_SIGNATURE = /\s*[$A-Z_a-z][\w$]*\s*:(?!:)/y
+
+// A quoted or numeric literal, possibly prefixed or escaped inside a string.
+const LITERAL_VALUE = /(?:[bBrRuUfF]{0,2}\\*['"\x60]|-?\.?\d)/y
+
+/** The offset of the quote that closes the one at `start`, or -1. A loop,
+ * because a regular expression gives up on a very long string.
+ */
+function closingQuote(text: string, start: number): number {
+  for (let index = start + 1; index < text.length; index++) {
+    if (text[index] === "\\") index++
+    else if (text[index] === text[start]) return index
+  }
+  return -1
+}
+
+/** The offset of the `:` when the key at `start` is one computed `[...]` or
+ * parenthesized `(...)` group, or adjacent strings, that can build a sensitive
+ * name: by an identifier inside the group, or by the joined string literals.
+ * A single plain name is left to the ordinary field checks, unless it is written
+ * with Unicode escapes.
+ */
+function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): number | undefined {
+  let depth = 0
+  let groups = 0
+  let strings = 0
+  let joined = ""
+  let sensitive = false
+  // A lone name behind repeated backslashes, which the field checks cannot read.
+  let escapedName = false
+  let steps = 0
+  // The scan has no length limit, so padding cannot push a key out of sight.
+  // It is repeated for the next opener, so it must use the budget.
+  for (let index = start; index < text.length;) {
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
+    KEY_TOKEN.lastIndex = index
+    const match = KEY_TOKEN.exec(text)!
+    const [token, identifier, quote, opener, closer] = match
+    const close = quote ? closingQuote(text, index) : -1
+    // An unterminated quote was searched to the end of the text.
+    let consumed = token.length
+    if (quote) consumed = (close < 0 ? text.length : close + 1) - index
+    accountWork(ctx, consumed)
+    index = close < 0 ? index + token.length : close + 1
+    // Spaces, comments, line continuations and escaped quotes or backslashes do
+    // not end a key.
+    if (/^(?:\s|\\(?:[\r\n'"]|\\$)|\/[/*]|#)/.test(token)) continue
+    if (opener) {
+      if (depth === 0 && (opener === "{" || groups > 0 || strings > 0 || escapedName)) return undefined
+      if (depth === 0) {
+        groups++
+        INDEX_SIGNATURE.lastIndex = index
+        if (opener === "[" && INDEX_SIGNATURE.test(text)) {
+          accountWork(ctx, INDEX_SIGNATURE.lastIndex - index)
+          return undefined
+        }
+      }
+      depth++
+    } else if (closer) {
+      if (depth-- === 0) return undefined
+    } else if (close >= 0) {
+      if (depth === 0 && groups > 0) return undefined
+      // A template expression that holds one literal is part of the name.
+      const body = text.slice(match.index + 1, close)
+      const source = quote === "\x60" ? body.replace(/\$\{\s*(['"])([^'"]*)\1\s*\}/g, "$2") : body
+      const literal = decodeSourceKey(source)
+      if (literal === undefined) continue
+      strings++
+      joined += literal
+      sensitive ||= depth > 0 && isSensitiveName(literal, ctx)
+      if (source.includes(String.raw`\\u`) && isSensitiveName(unnestedKey(source), ctx)) {
+        if (depth > 0) sensitive = true
+        else escapedName = true
+      }
+    } else if (identifier) {
+      if (depth > 0) sensitive ||= isSensitiveName(unnestedKey(identifier), ctx)
+      else if (identifier.includes("\\")) {
+        if (groups > 0 || strings > 0 || !isSensitiveName(unnestedKey(identifier), ctx)) return undefined
+        escapedName = true
+      } else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return undefined
+    } else if (depth === 0) {
+      // Strings joined without parentheses build one name as well.
+      if (token === "+" && groups === 0 && strings > 0) continue
+      if (token !== ":" || (!escapedName && groups === 0 && strings < 2)) return undefined
+      return escapedName || sensitive || isSensitiveName(joined, ctx) ? match.index : undefined
+    }
+  }
+  return undefined
+}
+
+/** Reads a key after every `{` or `,`, without regard to the surrounding
+ * quoting, so that a script inside a string cannot hide it. With `literalOnly`,
+ * the key counts only when a literal value follows it: that is where a secret is
+ * written out, while destructuring and type declarations are ordinary code.
+ * A script nested in strings carries extra backslashes, so the text is also read
+ * with each level of them removed. Every pass at least halves a run of them.
+ */
+function hasSensitiveKeyExpression(text: string, ctx: InspectContext, literalOnly = false): boolean {
+  for (let current = text; ;) {
+    if (scanKeyExpressions(current, ctx, literalOnly)) return true
+    if (!current.includes("\\")) return false
+    accountWork(ctx, current.length)
+    checkDeadline(ctx)
+    const plain = unescapeOnce(current)
+    if (plain === current) return false
+    current = plain
+  }
+}
+
+function scanKeyExpressions(text: string, ctx: InspectContext, literalOnly: boolean): boolean {
+  let steps = 0
+  for (const { index } of text.matchAll(/[{,]/g)) {
+    if ((steps++ & 255) === 0) checkDeadline(ctx)
+    const colon = sensitiveKeyColon(text, index + 1, ctx)
+    if (colon === undefined) continue
+    if (!literalOnly) return true
+    LITERAL_VALUE.lastIndex = skipSourceComments(text, colon + 1)
+    accountWork(ctx, LITERAL_VALUE.lastIndex - colon)
+    if (LITERAL_VALUE.test(text)) return true
+  }
+  return false
+}
+
 function sourceObjectHasSensitiveKey(
   text: string, start: number, ctx: InspectContext, end = sourceObjectEnd(text, start, ctx),
 ): boolean {
   if (end === undefined) return true
   const candidate = text.slice(start, end)
   accountWork(ctx, candidate.length)
+  if (hasSensitiveKeyExpression(candidate, ctx)) return true
   const state: SourceKeyContext = {
     canStartKey: true, modes: [], triple: false, escaped: false, lineComment: false, blockComment: false,
   }
@@ -825,15 +968,46 @@ function rejectLooseFields(text: string, ctx: InspectContext): void {
   }
 }
 
+interface NameJudgements {
+  /** Lower-cased segments of the path rules that do not allow. */
+  readonly segments: ReadonlySet<string>
+  readonly anyName: boolean
+  readonly judged: Map<string, boolean>
+}
+
+// Rules are built for one inspection and do not change during it.
+const nameJudgements = new WeakMap<InspectContext["rules"], NameJudgements>()
+
+function judgementsFor(rules: InspectContext["rules"]): NameJudgements {
+  let cached = nameJudgements.get(rules)
+  if (cached) return cached
+  const segments = new Set<string>()
+  let anyName = false
+  for (const rule of [...rules.pathRules, ...rules.sensitivePaths]) {
+    if (rule.decision === "ALLOW") continue
+    for (const segment of rule.segments) segments.add(segment.toLowerCase())
+    anyName ||= rule.segments.length === 1 && ["*", "**"].includes(rule.segments[0])
+  }
+  cached = { segments, anyName, judged: new Map() }
+  nameJudgements.set(rules, cached)
+  return cached
+}
+
+/** One name is judged many times, because scans repeat, and the work budget
+ * counts only the characters read. So a judgement must not get slower with the
+ * number of rules, and is made once for each name.
+ */
 function isSensitiveName(name: string, ctx: InspectContext): boolean {
-  const field = fieldRuleDecision(name, ctx)
-  const column = columnRuleDecision(name, ctx)
-  const lc = name.toLowerCase()
-  const configuredPath = [...ctx.rules.pathRules, ...ctx.rules.sensitivePaths].some((rule) =>
-    rule.decision !== "ALLOW" && (rule.segments.some((segment) => segment.toLowerCase() === lc) ||
-      (rule.segments.length === 1 && ["*", "**"].includes(rule.segments[0]))))
-  return configuredPath || field === "BLOCK" || field === "REDACT" ||
-    column === "BLOCK" || column === "REDACT" || Boolean(fieldRuleForKey(name))
+  const { segments, anyName, judged } = judgementsFor(ctx.rules)
+  let sensitive = judged.get(name)
+  if (sensitive === undefined) {
+    const field = fieldRuleDecision(name, ctx)
+    const column = columnRuleDecision(name, ctx)
+    sensitive = anyName || segments.has(name.toLowerCase()) || field === "BLOCK" || field === "REDACT" ||
+      column === "BLOCK" || column === "REDACT" || Boolean(fieldRuleForKey(name))
+    judged.set(name, sensitive)
+  }
+  return sensitive
 }
 
 /** The nearest fence edge that a candidate starting at index must not cross. */
@@ -863,8 +1037,8 @@ function isUnparseable(
     accountWork(ctx, (diagnostic?.failure === "mismatched_closer" ? diagnostic.offset : text.length) - start)
     return true
   }
-  if (fenceStart !== undefined && end > fenceStart) return true
   accountWork(ctx, end - start)
+  if (fenceStart !== undefined && end > fenceStart) return true
   try {
     JSON.parse(text.slice(start, end))
     return false
@@ -1439,7 +1613,7 @@ export function inspectMixedText(
         index = nonJsonEnd
         continue
       }
-      if (textFallback && isUnparseable(text, index, fence?.start, ctx, depth)) {
+      if (textFallback && sourceObjectEndIndex !== false && isUnparseable(text, index, fence?.start, ctx, depth)) {
         // Like a classified span: the text stays for the final scans, and
         // candidates inside it are still inspected.
         classified ??= index
@@ -1464,7 +1638,12 @@ export function inspectMixedText(
   // thereby also protected fields around it that no parser had interpreted,
   // including those described inside the string values of strict fragments.
   const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
+  // Key expressions are read in what is sent: values are already replaced there,
+  // and a value that is dropped as a whole is not sent at all.
+  const output = parts.join("")
+  const sent = !ctx.discardedValue
   if (classified !== undefined && (hasSensitiveFieldName(text, plainRanges, irregular, ctx) ||
+      (sent && hasSensitiveKeyExpression(output, ctx)) ||
       embedded.slice(embeddedStart).some((leaf) => embeddedFieldName(leaf, irregular, ctx)))) {
     throw new InspectionBlocked("nested_json_parse_failed", {
       format: "json",
@@ -1473,8 +1652,13 @@ export function inspectMixedText(
       offset: Math.min(classified, text.length),
     }, "inline")
   }
+  // An object that opens with a computed key is not a JSON candidate, so no
+  // check above reads it. A classified text was already read more strictly.
+  if (sent && classified === undefined && hasSensitiveKeyExpression(output, ctx, true)) {
+    throw new InspectionBlocked("ambiguous_mixed_fields")
+  }
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),
   // rather than scanning fragments only and dropping cross-span matches.
-  return inspectShellText(parts.join(""), ctx, findings)
+  return inspectShellText(output, ctx, findings)
 }
