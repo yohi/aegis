@@ -466,6 +466,12 @@ describe("an escaped pipe at the end of the line under a trailing pipe header", 
     })
   }
 
+  // The line matches the header only by counting the escaped pipe, so the
+  // layout stays ambiguous. The outer pipes play no part in this.
+  test("a line that matches a two column header by that count blocks", () => {
+    expect(run("report\nuser | pwd |\ntype a \\|").decision).toBe("BLOCK")
+  })
+
   test("a row whose last cell ends with an escaped pipe is redacted", () => {
     const result = run(`report\nuser | pwd |\nalice | ${OPAQUE}\\|`)
     expect(result.decision).toBe("REDACT")
