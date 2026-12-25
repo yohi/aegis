@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.9.0](https://github.com/yohi/aegis/compare/v0.8.0...v0.9.0) (2026-12-25)
+
+
+### Features
+
+* 保護対象ファイルの直接読み取りを実行前に拒否する ([10ac5d8](https://github.com/yohi/aegis/commit/10ac5d86cd2799477e42d88cac2eec4a053f9147))
+* 保護対象ファイルの直接読み取りを実行前に拒否する ([8284ceb](https://github.com/yohi/aegis/commit/8284ceb44b562a3dff3898715634e93890038129))
+
+
+### Bug Fixes
+
+* ディレクトリ grep の結果から保護対象ファイルを除外する ([8494cb5](https://github.com/yohi/aegis/commit/8494cb52930cb1aa4581591dd7ef75db3c1b7968))
+* パス規則の絶対・相対の意味を区別する ([57b0127](https://github.com/yohi/aegis/commit/57b01278ea0a6291adfe8fa35986892e469e1a1f))
+* 型スタブの ToolHooks に execute.before を追加する ([be3b6e4](https://github.com/yohi/aegis/commit/be3b6e410f5497d759063d5b55d828f0c3c12ade))
+* 外部設定ファイルの JSON 文字列を設定として解釈しない ([e906dee](https://github.com/yohi/aegis/commit/e906dee4b5863fac396edcd2b1cef694763641ff))
+* 既存ディレクトリへの grep は名前だけで拒否しない ([e721c74](https://github.com/yohi/aegis/commit/e721c7459849721c4b0fcb76a00ed023714a0fa3))
+* 明示した拒否規則が取得前拒否で失われないようにする ([785b663](https://github.com/yohi/aegis/commit/785b663695d4b7d1ffa918e22f4adc3fff3ef575))
+* 明示した設定を読めない場合は直接読み取りを拒否する ([5aeb4ea](https://github.com/yohi/aegis/commit/5aeb4ea0bbbbb0ae430825f1173ec64f9491f5cc))
+* 未知のトップレベルキーがある場合は直接読み取りを拒否する ([29c412a](https://github.com/yohi/aegis/commit/29c412a569c04755208f7f5bd9dd46fdc0fe2a28))
+* 未解決パスは存在する祖先のリンクをたどって保護規則と照合する ([900fdad](https://github.com/yohi/aegis/commit/900fdad7e240e888f7d92f46bac92b788bf81a75))
+
 ## [0.8.0](https://github.com/yohi/aegis/compare/v0.7.1...v0.8.0) (2026-12-24)
 
 
