@@ -97,8 +97,14 @@ function hasCommaInEveryRow(lines: readonly string[]): boolean {
  * (sentences, markdown with occasional commas) fails these checks.
  */
 function looksLikeCsv(lines: readonly string[]): boolean {
-  const header = lines[0]
-  const headerCells = header.split(",")
+  // The header goes on over the next lines while a quoted cell is open.
+  let header = lines[0]
+  let used = 1
+  for (let open = scanCsvLine(header, false).open; open && used < lines.length; used++) {
+    open = scanCsvLine(lines[used], open).open
+    header += `\n${lines[used]}`
+  }
+  const headerCells = used === 1 ? header.split(",") : scanCsvLine(header, false).cells
   if (headerCells.length < 2) return false
   for (const cell of headerCells) {
     const trimmedCell = cell.trim()
@@ -109,7 +115,7 @@ function looksLikeCsv(lines: readonly string[]): boolean {
   // Later lines must mention the delimiter; the strict parser decides whether
   // the row layout is consistent. Prose without a short-cell header already
   // failed the header check above.
-  const rows = lines.slice(1)
+  const rows = lines.slice(used)
   return rows.every((line) => line.includes(",")) || hasCommaInEveryRow(rows)
 }
 

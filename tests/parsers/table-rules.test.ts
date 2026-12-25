@@ -221,7 +221,7 @@ describe("Markdown tables that follow prose", () => {
 
   for (const [name, text] of Object.entries({
     "a line without outer pipes": `${PROSE}\n| user | password |\nsee a | b | c`,
-    "a matching row after the block ends": `${PROSE}\nid,pwd\n1,x,extra\ndone\n2,x`,
+    "a matching row after the block ends": `${PROSE}\nid,pwd\n1, x, extra\ndone\n2,x`,
     "a matching row after a line without the delimiter": `${PROSE}\nid,pwd\ndone\n2,x`,
   })) {
     test(`${name} does not prove a table`, () => {
@@ -306,4 +306,106 @@ describe("quoted cells and outer pipes in tables", () => {
   test("a rule applies to a quoted header with a comma", () => {
     expectHidden(`${PROSE}\n"last, first",id\n"${OPAQUE}",1`, { columnRules: { "last, first": "REDACT" } })
   })
+})
+
+describe("headers with line breaks and framed whole-text tables", () => {
+  function expectHidden(text: string, config: Partial<AegisConfig> = {}) {
+    const result = run(text, config)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  }
+
+  for (const [name, text] of Object.entries({
+    "after prose": `report\n"user\nname",pwd\nbob,${OPAQUE}`,
+    "with CRLF": `report\r\n"user\r\nname",pwd\r\nbob,${OPAQUE}`,
+    "of three lines": `report\n"a\n\nb",pwd\nbob,${OPAQUE}`,
+    "after the column": `report\npwd,"user\nname"\n${OPAQUE},bob`,
+    "without prose": `"user\nname",pwd\nbob,${OPAQUE}`,
+    "without prose, beside a header of several words": `"user\nname",User Data,pwd\nbob,x,${OPAQUE}`,
+  })) {
+    test(`a header with a line break ${name} keeps the table`, () => expectHidden(text))
+  }
+
+  test("a rule applies to a header with a line break", () => {
+    expectHidden(`report\n"internal\ncode",id\n${OPAQUE},1`, { columnRules: { "internal\ncode": "REDACT" } })
+  })
+
+  test("quoted prose before a table does not hide it", () => {
+    expectHidden(`"a saying\nof two lines"\nuser,pwd\nbob,${OPAQUE}`)
+  })
+
+  for (const [name, table] of Object.entries({
+    "trailing pipes": (cell: string) => `user | pwd |\n--- | --- |\nalice |${cell}|`,
+    "outer pipes": (cell: string) => `| user | pwd |\n|---|---|\n| alice |${cell}|`,
+    "leading pipes": (cell: string) => `| user | pwd\n|---|---\n| alice |${cell}`,
+  })) {
+    test(`a whole-text table with ${name} is redacted in place`, () => {
+      const result = run(table(` ${OPAQUE} `))
+      expect(result.decision).toBe("REDACT")
+      expect(JSON.parse(String(result.value)).input[0].content).toBe(table(REDACTED))
+    })
+  }
+
+  test("a whole-text framed table keeps an escaped pipe", () => {
+    expectHidden(`| note | pwd |\n|---|---|\n| a \\| b | ${OPAQUE} |`)
+  })
+
+  for (const [name, text] of Object.entries({
+    "an extra cell": `| user | pwd |\n| alice | x | ${OPAQUE} |`,
+    "an unnamed column": `|| pwd |\n|| ${OPAQUE} |`,
+  })) {
+    test(`a whole-text framed table with ${name} blocks`, () => {
+      expect(run(text).decision).toBe("BLOCK")
+    })
+  }
+})
+
+describe("a first row with another column count and no other proof of a table", () => {
+  const PROSE = "the report follows"
+
+  for (const [name, table] of Object.entries({
+    "with an extra cell": `id,pwd\n1,x,${OPAQUE}`,
+    "with a missing cell": `id,user,pwd\n1,${OPAQUE}`,
+    "with a quoted value": `user,pwd\n"Doe, Jane",x,${OPAQUE}`,
+    "with a line break in a quoted value": `user,pwd\n"bob\njones",${OPAQUE},extra`,
+    "in a pipe table": `user | pwd\nalice | x | ${OPAQUE}`,
+    "under a framed header": `| user | pwd |\nalice | x | ${OPAQUE}`,
+    "after a separator row of another width": `user | pwd\n---|---|---\nalice | ${OPAQUE}`,
+  })) {
+    test(`a row of values ${name} blocks`, () => {
+      expect(run(`${PROSE}\n${table}`).decision).toBe("BLOCK")
+    })
+  }
+
+  for (const [name, table] of Object.entries({
+    "a spaced list": "email, password\nfirst, second, third",
+    "a sentence with a comma": "email,password\nclick the link,then wait,ok",
+    "quoted words in a spaced list": `user,pwd\n"a", "b", "c"`,
+    "a sentence with pipes": "user | pwd\nsee a | b | c",
+  })) {
+    test(`${name} does not prove a table`, () => {
+      expect(run(`${PROSE}\n${table}`).decision).toBe("ALLOW")
+    })
+  }
+})
+
+describe("framed whole text with more than one table", () => {
+  const first = "| id | name |\n|---|---|\n| 1 | alice |"
+  const second = `| user | pwd |\n|---|---|\n| bob | ${OPAQUE} |`
+
+  test("each table after a blank line is read by its own header", () => {
+    const result = run(`${first}\n\n${second}`)
+    expect(result.decision).toBe("REDACT")
+    expect(JSON.parse(String(result.value)).input[0].content).toBe(`${first}\n\n${second.replace(` ${OPAQUE} `, REDACTED)}`)
+  })
+
+  for (const [name, text] of Object.entries({
+    "a second table without a blank line": `${first}\n${second}`,
+    "a second block without a separator row": `${first}\n\n| user | pwd |\n| bob | ${OPAQUE} |`,
+    "rows after a blank line": `| user | pwd |\n|---|---|\n| a | x |\n\n| b | ${OPAQUE} |`,
+  })) {
+    test(`${name} blocks`, () => {
+      expect(run(text).decision).toBe("BLOCK")
+    })
+  }
 })

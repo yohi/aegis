@@ -185,7 +185,9 @@ Aegis without `fileAccess` treat the key as unknown and start in Restricted Mode
   header cell is one word, a quoted CSV cell or a configured name, one of them
   is protected, and the next row has as many cells. A quoted CSV cell may
   contain commas and line breaks. A Markdown table with a separator row may
-  have header cells of several words.
+  have header cells of several words. A next row with another column count blocks
+  when it reads as values: no unquoted cell contains a space, and a CSV row has
+  no space around its commas.
 - `allowlist`: per-source allowlist of permitted column/field names.
 - `customPatterns`: map of named regex patterns with a category.
 
