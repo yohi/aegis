@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises"
-import { isAbsolute, join, relative, resolve } from "node:path"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { FileAccessConfig } from "../config/schema"
 
 /** Names that are commonly credential files. A name outside this list is not evidence that a file is safe. */
@@ -40,15 +40,18 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
 
   function matches(absolute: string, roots: readonly string[]): boolean {
     const full = segments(absolute)
-    const candidates = [full]
+    const inLocation: string[][] = []
     for (const base of roots) {
       const inside = relative(base, absolute)
-      if (inside && !inside.startsWith("..") && !isAbsolute(inside)) candidates.push(segments(inside))
+      // Only a leading `..` segment leaves the location; a name such as `..cache` does not.
+      if (inside && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) inLocation.push(segments(inside))
     }
     const hit = (rule: Rule) =>
-      rule.basenameOnly
+      rule.scope === "name"
         ? matchSegment(rule.segments[0]!, full[full.length - 1] ?? "")
-        : candidates.some((candidate) => matchSegments(rule.segments, candidate))
+        : rule.scope === "location"
+          ? inLocation.some((candidate) => matchSegments(rule.segments, candidate))
+          : matchSegments(rule.segments, full)
     // User exception, then user deny, then built-in exception, then built-in deny.
     if (userAllow.some(hit)) return false
     return userDeny.some(hit) || (builtinDeny.some(hit) && !builtinAllow.some(hit))
@@ -93,12 +96,14 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
 
 interface Rule {
   readonly segments: readonly string[]
-  readonly basenameOnly: boolean
+  /** `name`: any directory. `location`: below the project location only. `absolute`: the whole path. */
+  readonly scope: "name" | "location" | "absolute"
 }
 
 function compile(pattern: string): Rule {
-  const parts = segments(pattern)
-  return { segments: parts, basenameOnly: !pattern.includes("/") }
+  // A leading `/` is an absolute path and a leading `**/` means anywhere; both are matched against the whole path.
+  const scope = !pattern.includes("/") ? "name" : pattern.startsWith("/") || pattern.startsWith("**/") ? "absolute" : "location"
+  return { segments: segments(pattern), scope }
 }
 
 /** The same folding OpenCode's `read` applies when it recovers a missing filename, plus case. */

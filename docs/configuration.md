@@ -126,8 +126,11 @@ exception for those you need to read.
 Pattern rules:
 
 - A pattern without `/` matches the file name in any directory.
-- A pattern with `/` matches the path relative to the project location, or the
-  absolute path. `*` and `?` stay within one segment; `**` spans segments.
+- A pattern starting with `/` matches the absolute path only.
+- A pattern starting with `**/` matches anywhere.
+- Any other pattern with `/` (such as `secrets/**` or `./certs/ca.pem`) matches
+  only below the project location.
+- `*` and `?` stay within one segment; `**` spans segments.
 - Matching ignores case.
 - Precedence, highest first: your `allow`, your `deny`, the built-in
   exceptions, the built-in patterns.

@@ -348,3 +348,49 @@ describe("platform support warning", () => {
     expect(fileAccessWarnings(config, "linux").join(" ")).toContain("direct reads are refused")
   })
 })
+
+describe("path rule meaning (F-047-01)", () => {
+  beforeAll(() => {
+    mkdirSync(join(root, "config"), { recursive: true })
+    mkdirSync(join(root, "..hidden"), { recursive: true })
+    writeFileSync(join(root, "config", ".env"), "synthetic\n")
+    writeFileSync(join(root, "..hidden", "data.txt"), "synthetic\n")
+  })
+
+  test("an absolute exception does not open the project file of the same name", async () => {
+    const raw = { fileAccess: { allow: ["/config/.env"] } }
+    expect(await denied("read", { path: "config/.env" }, raw)).toBe(true)
+    expect(await denied("read", { path: "/config/.env" }, raw)).toBe(false)
+  })
+
+  test("a project-relative exception does not open the filesystem file of the same name", async () => {
+    const raw = { fileAccess: { allow: ["config/.env", "./.env"] } }
+    expect(await denied("read", { path: "/config/.env" }, raw)).toBe(true)
+    expect(await denied("read", { path: "/.env" }, raw)).toBe(true)
+    expect(await denied("read", { path: "config/.env" }, raw)).toBe(false)
+    expect(await denied("read", { path: join(root, "config", ".env") }, raw)).toBe(false)
+    expect(await denied("read", { path: ".env" }, raw)).toBe(false)
+  })
+
+  test("a directory whose name starts with dots is inside the project", async () => {
+    const raw = { fileAccess: { deny: ["..hidden/**"] } }
+    expect(await denied("read", { path: "..hidden/data.txt" }, raw)).toBe(true)
+    expect(await denied("read", { path: join(root, "..hidden", "data.txt") }, raw)).toBe(true)
+  })
+
+  test("a path outside the project does not satisfy a project-relative rule", async () => {
+    const raw = { fileAccess: { allow: ["**/.env.local", "certs/ca.pem"] } }
+    expect(await denied("read", { path: "../certs/ca.pem" }, raw)).toBe(true)
+    // A leading ** means anywhere, and a bare name means that name in any directory.
+    expect(await denied("read", { path: "/elsewhere/.env.local" }, raw)).toBe(false)
+  })
+
+  test("absolute, anywhere and name rules keep applying as written", async () => {
+    const raw = { fileAccess: { deny: ["/elsewhere/keys/**", "**/private/*", "*.vault"] } }
+    expect(await denied("read", { path: "/elsewhere/keys/a.txt" }, raw)).toBe(true)
+    expect(await denied("read", { path: "private/a.txt" }, raw)).toBe(true)
+    expect(await denied("read", { path: "/elsewhere/private/a.txt" }, raw)).toBe(true)
+    expect(await denied("read", { path: "/elsewhere/a.vault" }, raw)).toBe(true)
+    expect(await denied("read", { path: "keys/a.txt" }, raw)).toBe(false)
+  })
+})
