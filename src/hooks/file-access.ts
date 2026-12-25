@@ -63,6 +63,8 @@ export function createFileAccessGuard(options: FileAccessOptions) {
     if (config.fileAccess.denyIncomplete) return true
     if (path === undefined && event.tool === "grep") return false
     if (typeof path !== "string") return true
+    // A directory search is covered by the result filter; its own name says nothing about the files in it.
+    if (event.tool === "grep" && (await policy.isDirectory(path))) return false
     return policy.isDenied(path)
   }
 

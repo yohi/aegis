@@ -129,7 +129,8 @@ exception for those you need to read.
 
 Pattern rules:
 
-- A pattern without `/` matches the file name in any directory.
+- A pattern without `/` matches the file name in any directory. It does not
+  protect the contents of a directory with that name; use `name/**` for that.
 - A pattern starting with `/` matches the absolute path only.
 - A pattern starting with `**/` matches anywhere.
 - Any other pattern with `/` (such as `secrets/**` or `./certs/ca.pem`) matches

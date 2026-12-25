@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises"
+import { realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { FileAccessConfig } from "../config/schema"
 
@@ -29,6 +29,8 @@ const ENVIRONMENT_PATH = /^([A-Za-z0-9_-]{2,}):((?:\/(?!\/)|~|\\|[A-Za-z]:[\\/])
 
 export interface FileAccessPolicy {
   readonly isDenied: (path: string) => Promise<boolean>
+  /** True only for a path confirmed to be a directory on this machine. */
+  readonly isDirectory: (path: string) => Promise<boolean>
 }
 
 export function createFileAccessPolicy(config: FileAccessConfig, directory: string, home: string): FileAccessPolicy {
@@ -70,6 +72,15 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
   }
 
   return {
+    isDirectory: async (input) => {
+      const prefixed = ENVIRONMENT_PATH.exec(input)
+      if (prefixed && prefixed[1] !== "local") return false
+      try {
+        return (await stat(resolve(root, expandHome(prefixed?.[2] ?? input, home)))).isDirectory()
+      } catch {
+        return false
+      }
+    },
     isDenied: async (input) => {
       if (input.length > MAX_PATH_LENGTH || input.includes("\0")) return true
       // Each reading of the path: as written, and without an environment prefix.

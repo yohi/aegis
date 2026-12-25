@@ -129,6 +129,22 @@ describe("file access pre-deny", () => {
     expect(await denied("grep", { pattern: "x", path: "sub" })).toBe(false)
   })
 
+  test("lets a grep over an existing directory run even when its name is protected", async () => {
+    mkdirSync(join(root, "certs.pem"), { recursive: true })
+    mkdirSync(join(home, "keys.key"), { recursive: true })
+    symlinkSync(join(root, "certs.pem"), join(root, "sub", ".env.dir"))
+    for (const path of ["venv/.env", "certs.pem", join(root, "certs.pem"), "local:" + join(root, "certs.pem"), "~/keys.key", "sub/.env.dir"]) {
+      expect(await denied("grep", { pattern: "x", path })).toBe(false)
+    }
+    expect(await denied("grep", { pattern: "x", path: "secrets" }, { fileAccess: { deny: ["secrets/**"] } })).toBe(false)
+  })
+
+  test("still judges a grep by name when the target is not a known local directory", async () => {
+    expect(await denied("grep", { pattern: "x", path: "gpu:" + join(root, "venv", ".env") })).toBe(true)
+    expect(await denied("grep", { pattern: "x", path: "not-created-yet/.env" })).toBe(true)
+    expect(await denied("read", { path: "venv/.env" })).toBe(true)
+  })
+
   test("leaves other tools alone", async () => {
     expect(await denied("bash", { command: "cat .env" })).toBe(false)
     expect(await denied("write", { path: ".env", content: "x" })).toBe(false)
