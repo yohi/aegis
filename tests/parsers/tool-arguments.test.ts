@@ -379,3 +379,74 @@ describe("a computed key that opens an object", () => {
     })
   }
 })
+
+describe("key expressions in escaped scripts and type declarations", () => {
+  const BS = "\\"
+  const user = (text: string) => ({ input: [{ type: "message", role: "user", content: text }] })
+  const bodies = (text: string) => [call(text), user(text)]
+  const quoted = (script: string) => script.replaceAll('"', `${BS}"`)
+  const twiceQuoted = (script: string) => script.replaceAll('"', `${BS}${BS}"`)
+
+  const KEYS: Record<string, string> = {
+    "adjacent strings": `("tok" "en")`,
+    "computed concatenation": `["tok" + "en"]`,
+    "parenthesized concatenation": `("tok" + "en")`,
+    "bare adjacent strings": `"tok" "en"`,
+  }
+  const LEAKS: Record<string, string> = {
+    "python -c adjacent key": `python -c "d={(${BS}"api${BS}" ${BS}"_key${BS}"): ${BS}"${OPAQUE}${BS}"}"`,
+    "python -c bare adjacent key": `python -c "d={${BS}"api${BS}" ${BS}"_key${BS}": ${BS}"${OPAQUE}${BS}"}"`,
+    "call key after a written newline": `m={ok:1,${BS}n [f(token)]: '${OPAQUE}'}`,
+    "call key after a written tab": `m={ok:1,${BS}t[f(token)]: '${OPAQUE}'}`,
+    "nested Unicode escape in concatenation": `m={ok:1, ('tok' + '${BS}${BS}u0065n'): '${OPAQUE}' }`,
+    "nested Unicode escape in adjacent strings": `python -c "m={ok:1, ('tok' '${BS}${BS}u0065n'): '${OPAQUE}'}"`,
+    "bare concatenation after another key": `cfg = {'ok': True, 'tok' + 'en': '${OPAQUE}'}`,
+    "bare concatenation on its own line": `cfg = {\n  'ok': True,\n  'api' + '_key': '${OPAQUE}',\n}`,
+    "computed key that looks like a signature": `m={ [password]: "${OPAQUE}" }`,
+  }
+  for (const [name, key] of Object.entries(KEYS)) {
+    const script = `m={ok:1, ${key}: "${OPAQUE}"}`
+    LEAKS[`${name} escaped once`] = `node -e "${quoted(script)}"`
+    LEAKS[`${name} escaped twice`] = `sh -c 'x "${twiceQuoted(script)}"'`
+  }
+  for (const [name, text] of Object.entries(LEAKS)) {
+    test(`does not expose a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).not.toBe("ALLOW")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  const BENIGN: Record<string, string> = {
+    "string literal index signature": `type T = { [password: string]: "a" }`,
+    "numeric literal index signature": "type T = { [token: string]: 0 | 1 }",
+    "interface index signature": "interface T { [password : string]: 'on' | 'off' }",
+    "escaped index signature": `node -e "type T = { [password: string]: ${BS}"a${BS}" }"`,
+    "benign concatenation": "cfg = {'ok': True, 'us' + 'er': 'abc'}",
+  }
+  for (const [name, text] of Object.entries(BENIGN)) {
+    test(`keeps a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).toBe("ALLOW")
+        expect(result.value).toBe(JSON.stringify(body))
+      }
+    })
+  }
+
+  test("a key expression inside a redacted value does not block", () => {
+    const text = `see ${JSON.stringify({ password: "x={[token]: 'abc'}" })}`
+    for (const suffix of ["", " and awk '{p=1; x()}'"]) {
+      const result = run(call(text + suffix))
+      expect(result.decision).toBe("REDACT")
+      expect(String(result.value)).not.toContain("abc")
+    }
+  })
+
+  test("a key expression inside a kept value still blocks", () => {
+    const result = run(call(`see ${JSON.stringify({ note: "x={[token]: 'abc'}" })}`))
+    expect(result.decision).toBe("BLOCK")
+  })
+})

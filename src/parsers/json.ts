@@ -119,7 +119,10 @@ function walkJson(
         // names still apply. Then drop the whole value as one finding.
         const count = findings.count
         const recorded = ctx.detections.length
+        const enclosing = ctx.discardedValue
+        ctx.discardedValue = true
         walkContent(value, key, path, depth, findings, ctx, seen, trail)
+        ctx.discardedValue = enclosing
         findings.count = count
         ctx.detections.length = recorded
         return redactField(key, findings, ctx)

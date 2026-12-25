@@ -73,7 +73,8 @@ All example values above are synthetic and should be replaced with your own sour
   being blocked; structural rules such as path rules do not apply to it. A
   source-code object with a sensitive or unverifiable key, or with no
   determinable end, stays strict. A computed, parenthesized or split key is
-  matched by the identifiers and joined string literals in it; a name that is
+  matched by the identifiers and joined string literals in it, including in a
+  script whose quotes and backslashes are escaped inside strings; a name that is
   only built at run time is not detected. In other text, such a key blocks only
   when a quoted or numeric literal follows it.
 - **Secret Detection**: Field names, paths, column names, and credential

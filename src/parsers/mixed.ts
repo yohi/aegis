@@ -536,6 +536,10 @@ function unnestedKey(raw: string): string {
   return decodeSourceKey(single) ?? raw
 }
 
+// `[name:` opens an index signature of a type declaration. It is not a computed
+// key in a language that runs.
+const INDEX_SIGNATURE = /\s*[$A-Z_a-z][\w$]*\s*:(?!:)/y
+
 // A quoted or numeric literal, possibly prefixed or escaped inside a string.
 const LITERAL_VALUE = /(?:[bBrRuUfF]{0,2}\\*['"\x60]|-?\.?\d)/y
 
@@ -583,7 +587,14 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
     if (/^(?:\s|\\(?:[\r\n'"]|\\$)|\/[/*]|#)/.test(token)) continue
     if (opener) {
       if (depth === 0 && (opener === "{" || groups > 0 || strings > 0 || escapedName)) return undefined
-      if (depth === 0) groups++
+      if (depth === 0) {
+        groups++
+        INDEX_SIGNATURE.lastIndex = index
+        if (opener === "[" && INDEX_SIGNATURE.test(text)) {
+          accountWork(ctx, INDEX_SIGNATURE.lastIndex - index)
+          return undefined
+        }
+      }
       depth++
     } else if (closer) {
       if (depth-- === 0) return undefined
@@ -608,6 +619,8 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
         escapedName = true
       } else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return undefined
     } else if (depth === 0) {
+      // Strings joined without parentheses build one name as well.
+      if (token === "+" && groups === 0 && strings > 0) continue
       if (token !== ":" || (!escapedName && groups === 0 && strings < 2)) return undefined
       return escapedName || sensitive || isSensitiveName(joined, ctx) ? match.index : undefined
     }
@@ -619,8 +632,22 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
  * quoting, so that a script inside a string cannot hide it. With `literalOnly`,
  * the key counts only when a literal value follows it: that is where a secret is
  * written out, while destructuring and type declarations are ordinary code.
+ * A script nested in strings carries extra backslashes, so the text is also read
+ * with each level of them removed. Every pass at least halves a run of them.
  */
 function hasSensitiveKeyExpression(text: string, ctx: InspectContext, literalOnly = false): boolean {
+  for (let current = text; ;) {
+    if (scanKeyExpressions(current, ctx, literalOnly)) return true
+    if (!current.includes("\\")) return false
+    accountWork(ctx, current.length)
+    checkDeadline(ctx)
+    const plain = unescapeOnce(current)
+    if (plain === current) return false
+    current = plain
+  }
+}
+
+function scanKeyExpressions(text: string, ctx: InspectContext, literalOnly: boolean): boolean {
   let steps = 0
   for (const { index } of text.matchAll(/[{,]/g)) {
     if ((steps++ & 255) === 0) checkDeadline(ctx)
@@ -1010,8 +1037,8 @@ function isUnparseable(
     accountWork(ctx, (diagnostic?.failure === "mismatched_closer" ? diagnostic.offset : text.length) - start)
     return true
   }
-  if (fenceStart !== undefined && end > fenceStart) return true
   accountWork(ctx, end - start)
+  if (fenceStart !== undefined && end > fenceStart) return true
   try {
     JSON.parse(text.slice(start, end))
     return false
@@ -1611,8 +1638,12 @@ export function inspectMixedText(
   // thereby also protected fields around it that no parser had interpreted,
   // including those described inside the string values of strict fragments.
   const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
+  // Key expressions are read in what is sent: values are already replaced there,
+  // and a value that is dropped as a whole is not sent at all.
+  const output = parts.join("")
+  const sent = !ctx.discardedValue
   if (classified !== undefined && (hasSensitiveFieldName(text, plainRanges, irregular, ctx) ||
-      hasSensitiveKeyExpression(text, ctx) ||
+      (sent && hasSensitiveKeyExpression(output, ctx)) ||
       embedded.slice(embeddedStart).some((leaf) => embeddedFieldName(leaf, irregular, ctx)))) {
     throw new InspectionBlocked("nested_json_parse_failed", {
       format: "json",
@@ -1622,10 +1653,12 @@ export function inspectMixedText(
     }, "inline")
   }
   // An object that opens with a computed key is not a JSON candidate, so no
-  // check above reads it.
-  if (hasSensitiveKeyExpression(text, ctx, true)) throw new InspectionBlocked("ambiguous_mixed_fields")
+  // check above reads it. A classified text was already read more strictly.
+  if (sent && classified === undefined && hasSensitiveKeyExpression(output, ctx, true)) {
+    throw new InspectionBlocked("ambiguous_mixed_fields")
+  }
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),
   // rather than scanning fragments only and dropping cross-span matches.
-  return inspectShellText(parts.join(""), ctx, findings)
+  return inspectShellText(output, ctx, findings)
 }
