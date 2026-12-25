@@ -90,8 +90,9 @@ function parseDelimited(input: string, delimiter: string, respectQuotes: boolean
       continue
     }
     if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && input[i + 1] === "\n") i++
       endCell(i)
+      // The line feed of a CRLF belongs to the break, not to the last cell.
+      if (ch === "\r" && input[i + 1] === "\n") i++
       i++
       cellStart = i
       endRow()
@@ -172,21 +173,6 @@ function isColumnLabel(name: string, quoted: boolean, ctx: InspectContext): bool
 
 function isSeparatorRow(row: readonly Cell[]): boolean {
   return row.every((cell) => SEPARATOR_CELL.test(cell.raw))
-}
-
-/** True for a row that names a column to protect and reads as a header: a
- * separator row follows it, or each cell is a column label.
- */
-function isLaterHeader(
-  row: readonly Cell[],
-  next: readonly Cell[] | undefined,
-  delimiter: "," | "|",
-  ctx: InspectContext,
-): boolean {
-  if (!row.some((cell) => tableColumnDecision(headerName(cell), ctx) !== undefined)) return false
-  if (delimiter === "|" && next && isSeparatorRow(next)) return true
-  return row.every((cell) =>
-    isColumnLabel(headerName(cell), delimiter === "," && /^".*"$/s.test(cell.raw.trim()), ctx))
 }
 
 function cellCount(line: string, delimiter: "," | "|"): number {
@@ -628,7 +614,9 @@ function inspectCells(
     }
     if (delimiter === "|" && isSeparatorRow(row)) continue
     for (const [col, name] of later) redactCell(row[col], name)
-    if (afterBlank && isLaterHeader(row, parsed.rows[index + 1], delimiter, ctx)) {
+    // Every row has the same cell count here, so the structure cannot tell a
+    // header from a data row. Any row that names a protected column counts.
+    if (afterBlank && row.some((cell) => tableColumnDecision(headerName(cell), ctx) !== undefined)) {
       for (const [col, cell] of row.entries()) {
         const name = headerName(cell)
         observe(ctx, name)

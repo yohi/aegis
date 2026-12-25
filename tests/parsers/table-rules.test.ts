@@ -428,6 +428,31 @@ describe("whole text with a second table after a blank line", () => {
     })
   }
 
+  for (const [name, table] of Object.entries({
+    "CSV": (cell: string) => `id,name\n1,alice\n\nFirst Name,pwd\nbob,${cell}`,
+    "pipe": (cell: string) => `id|name\n1|alice\n\nFirst Name|pwd\nbob|${cell}`,
+  })) {
+    test(`a later ${name} header with a spaced column name protects its columns`, () => {
+      expect(content(table(OPAQUE))).toEqual({ decision: "REDACT", text: table(REDACTED) })
+    })
+  }
+
+  test("a BLOCK rule of a later header with a spaced column name blocks", () => {
+    const text = `id,name\n1,alice\n\nFirst Name,internalCode\n2,${OPAQUE}`
+    expect(run(text, { fieldRules: { internalcode: "BLOCK" } }).decision).toBe("BLOCK")
+  })
+
+  for (const [name, table] of Object.entries({
+    "CSV": (cell: string) => `id,pwd\r\n1,${cell}\r\n2,${cell}\r\n`,
+    "pipe": (cell: string) => `id|pwd\r\n1|${cell}\r\n2|${cell}\r\n`,
+    "framed pipe": (cell: string) => `| id | pwd |\r\n|---|---|\r\n| 1 |${cell}|\r\n| 2 |${cell}|`,
+    "CSV after prose": (cell: string) => `report\r\nid,pwd\r\n1,${cell}\r\n2,${cell}\r\n`,
+  })) {
+    test(`redacting the last column of a ${name} table keeps CRLF`, () => {
+      expect(content(table(OPAQUE))).toEqual({ decision: "REDACT", text: table(REDACTED) })
+    })
+  }
+
   test("a second header that swaps the columns protects both layouts", () => {
     const result = content(`user,pwd\nbob,${OPAQUE}\n\npwd,user\n${OPAQUE},carol`)
     expect(result.decision).toBe("REDACT")
