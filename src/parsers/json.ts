@@ -223,13 +223,17 @@ function inspectStringLeaf(text: string, depth: number, findings: { count: numbe
   accountBytes(ctx, text)
   checkDeadline(ctx)
   const format = detectFormat(text)
-  if (format === "json" || format === "mcp" || format === "jsonl" || format === "csv" || format === "sql-table") {
-    if ((format === "csv" || format === "sql-table") && isMistakenTable(text, format === "csv" ? "," : "|", ctx)) {
-      return collectEmbedded(text, inspectMixedContent(text, ctx, findings, depth), ctx)
+  // The strings of nested JSON are collected on their own.
+  if (format === "json" || format === "mcp" || format === "jsonl") {
+    return inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
+  }
+  if (format === "csv" || format === "sql-table") {
+    const delimiter = format === "csv" ? "," : "|"
+    try {
+      return collectEmbedded(text, inspectTableCells(text, delimiter, ctx, findings), ctx)
+    } catch (error) {
+      if (!isMistakenTable(error, text, delimiter, ctx)) throw error
     }
-    const inspected = inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
-    // The strings of nested JSON are collected on their own.
-    return format === "csv" || format === "sql-table" ? collectEmbedded(text, inspected, ctx) : inspected
   }
   return collectEmbedded(text, inspectMixedContent(text, ctx, findings, depth), ctx)
 }
@@ -240,21 +244,13 @@ const LAYOUT_FAILURES = new Set([
 
 /** In tool call arguments, a command with a delimiter on every line looks like a
  * table. It is text when its layout does not parse and no cell names a column
- * that the table inspection protects.
+ * to protect. A layout failure is thrown before the table inspection records
+ * anything, so the text inspection can follow it.
  */
-function isMistakenTable(text: string, delimiter: "," | "|", ctx: InspectContext): boolean {
+function isMistakenTable(error: unknown, text: string, delimiter: "," | "|", ctx: InspectContext): boolean {
   if (ctx.toolArguments !== true || ctx.databaseSource) return false
-  const detections = ctx.detections.length
-  try {
-    // This pass only asks whether the layout parses, so its findings are dropped.
-    inspectTableCells(text, delimiter, ctx, { count: 0 })
-    return false
-  } catch (error) {
-    if (!(error instanceof InspectionBlocked) || !LAYOUT_FAILURES.has(error.message)) throw error
-    return !hasSensitiveColumnName(text, delimiter, ctx)
-  } finally {
-    ctx.detections.length = detections
-  }
+  if (!(error instanceof InspectionBlocked) || !LAYOUT_FAILURES.has(error.message)) return false
+  return !hasSensitiveColumnName(text, delimiter, ctx)
 }
 
 /** Strict parsing proves the string, not the fields its text may describe.

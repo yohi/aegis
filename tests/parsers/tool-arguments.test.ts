@@ -530,4 +530,18 @@ describe("text mistaken for a table in tool call arguments", () => {
     })
     expect(result.decision).toBe("BLOCK")
   })
+
+  // One inspection of these tables fits the budget, two do not.
+  const limits = { ...defaultConfig().limits, maxWorkBytes: 400_000 }
+  const ROWS = "1,2\n".repeat(2000)
+
+  test("a well formed table is inspected only once", () => {
+    expect(run(call(`a,b\n${ROWS}`), { limits }).decision).toBe("ALLOW")
+  })
+
+  test("a malformed sensitive table reports its layout, not the budget", () => {
+    const result = run(call(`id,password\n${ROWS}1,2,3\n`), { limits })
+    expect(result.decision).toBe("BLOCK")
+    expect(result.reason).toBe("TABLE_PARSE_FAILED")
+  })
 })
