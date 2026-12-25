@@ -4,7 +4,7 @@ import { REDACTED, BLOCKED } from "./markers"
 import { detectFormat, isBracketedText } from "./detect"
 import { describeLocation, type SafeLocation, type Trail, isToolArguments } from "./location"
 import { hasSensitiveEmbeddedField, inspectMixedText, type StructuredFormat } from "./mixed"
-import { inspectTableCells } from "./table"
+import { inspectTableCells, hasSensitiveColumnName } from "./table"
 import {
   fieldRuleDecision,
   pathDecision,
@@ -221,11 +221,37 @@ function inspectStringLeaf(text: string, depth: number, findings: { count: numbe
   checkDeadline(ctx)
   const format = detectFormat(text)
   if (format === "json" || format === "mcp" || format === "jsonl" || format === "csv" || format === "sql-table") {
+    if ((format === "csv" || format === "sql-table") && isMistakenTable(text, format === "csv" ? "," : "|", ctx)) {
+      return collectEmbedded(text, inspectMixedContent(text, ctx, findings, depth), ctx)
+    }
     const inspected = inspectStructuredText(text, format === "mcp" ? "json" : format, depth, findings, ctx)
     // The strings of nested JSON are collected on their own.
     return format === "csv" || format === "sql-table" ? collectEmbedded(text, inspected, ctx) : inspected
   }
   return collectEmbedded(text, inspectMixedContent(text, ctx, findings, depth), ctx)
+}
+
+const LAYOUT_FAILURES = new Set([
+  "invalid_table_quoting", "unnamed_table_columns", "duplicate_table_headers", "table_column_count_mismatch",
+])
+
+/** In tool call arguments, a command with a delimiter on every line looks like a
+ * table. It is text when its layout does not parse and no cell names a column
+ * that the table inspection protects.
+ */
+function isMistakenTable(text: string, delimiter: "," | "|", ctx: InspectContext): boolean {
+  if (ctx.toolArguments !== true || ctx.databaseSource) return false
+  const detections = ctx.detections.length
+  try {
+    // This pass only asks whether the layout parses, so its findings are dropped.
+    inspectTableCells(text, delimiter, ctx, { count: 0 })
+    return false
+  } catch (error) {
+    if (!(error instanceof InspectionBlocked) || !LAYOUT_FAILURES.has(error.message)) throw error
+    return !hasSensitiveColumnName(text, delimiter, ctx)
+  } finally {
+    ctx.detections.length = detections
+  }
 }
 
 /** Strict parsing proves the string, not the fields its text may describe.

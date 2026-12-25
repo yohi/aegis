@@ -128,3 +128,57 @@ describe("text outside tool call arguments stays strict", () => {
     expect(result.decision).toBe("BLOCK")
   })
 })
+
+/** Lines that all hold a delimiter look like a table, but their widths differ. */
+const PSEUDO_TABLES: Record<string, string> = {
+  "sed and awk pipes": "sed -i 's/| a | unknown |/| a | none |/' report.md\nawk '/^not ok|^# tests/ {print}' out.tap",
+  "awk pattern naming pass": "sed -i 's/| a | b |/| a | c |/' r.md\nawk '/^not ok|^# pass|^# fail/ {print}' out.tap",
+  "comma separated code": "print(a, b)\nrun(x, y, z, w)",
+  "Markdown table being written": "cat <<'E' > r.md\n| a | b |\n|---|---|\nE\necho x | cat",
+}
+
+describe("text mistaken for a table in tool call arguments", () => {
+  for (const [envelope, wrap] of Object.entries(ENVELOPES)) {
+    for (const [name, command] of Object.entries(PSEUDO_TABLES)) {
+      test(`${envelope}: ${name} stays unchanged`, () => {
+        const body = wrap(command)
+        const result = run(body)
+        expect(result.decision).toBe("ALLOW")
+        expect(result.value).toBe(JSON.stringify(body))
+      })
+    }
+  }
+
+  test("content patterns still redact", () => {
+    const result = run(call(`${PSEUDO_TABLES["comma separated code"]}, ${CANARY}`))
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(CANARY)
+  })
+
+  test("a well formed table is still redacted by column", () => {
+    const result = run(call(`id|password\n1|${OPAQUE}`))
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  const MALFORMED: Record<string, string> = {
+    "pipe table": `id|password\n1|${OPAQUE}|extra`,
+    "quoted CSV header": `"id","password"\n1,${OPAQUE},extra`,
+    "table after a command line": `psql -c q | cat | wc\nid|token\n1|${OPAQUE}`,
+  }
+  for (const [name, text] of Object.entries(MALFORMED)) {
+    test(`a malformed ${name} with a sensitive column stays blocked`, () => {
+      expect(run(call(text)).decision).toBe("BLOCK")
+    })
+  }
+
+  test("a configured column keeps the table strict", () => {
+    const result = run(call(`id|internalCode\n1|${OPAQUE}|extra`), { columnRules: { internalcode: "REDACT" } })
+    expect(result.decision).toBe("BLOCK")
+  })
+
+  test("a malformed table outside tool arguments stays blocked", () => {
+    const body = { input: [{ type: "message", role: "user", content: PSEUDO_TABLES["sed and awk pipes"] }] }
+    expect(run(body).decision).toBe("BLOCK")
+  })
+})

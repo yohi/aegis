@@ -2,6 +2,7 @@ import { fieldRuleForKey } from "../scanners/patterns"
 import { REDACTED } from "./markers"
 import {
   columnRuleDecision,
+  fieldRuleDecision,
   observe,
   scanContent,
   checkDeadline,
@@ -107,6 +108,22 @@ function parseDelimited(input: string, delimiter: string, respectQuotes: boolean
 
 function headerName(cell: Cell): string {
   return cell.raw.trim().replace(/^"(.*)"$/s, "$1").trim()
+}
+
+/** True when any cell names a column that the table inspection would redact or
+ * block. A layout that does not parse gives no header row to rely on.
+ */
+export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: InspectContext): boolean {
+  return text.split(/\r?\n/).some((line) => {
+    checkDeadline(ctx)
+    return line.split(delimiter).some((cell) => {
+      const name = cell.trim().replace(/^["']+|["']+$/g, "").trim()
+      // These characters mark a command or a pattern, not a column label.
+      if (name === "" || /[\^\\;&<>]/.test(name)) return false
+      const decision = columnRuleDecision(name, ctx) ?? fieldRuleDecision(name, ctx)
+      return decision === undefined ? fieldRuleForKey(name) !== undefined : decision !== "ALLOW"
+    })
+  })
 }
 
 /**
