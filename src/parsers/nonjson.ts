@@ -38,11 +38,25 @@ export function matchNonJson(
     const line = matchWikiLink(text, start, limit) ?? matchShellTest(text, start, limit)
     if (line) return line
   } else {
+    const expansion = matchDefaultExpansion(text, start, limit)
+    if (expansion) return expansion
     const graph = matchDotBody(text, start, limit, ctx, depth, decode)
     if (graph) return graph
   }
   return matchLiteral(text, start, limit, ctx, depth, decode) ??
     (text[start] === "{" ? matchTypeBody(text, start, limit, ctx, depth, decode) : undefined)
+}
+
+/** `${NAME:-default}` or `{env:NAME:-default}` on one line. A default that
+ * opens a quote or a nested structure does not match. The name acts as the field
+ * name of the default.
+ */
+function matchDefaultExpansion(text: string, start: number, limit: number): NonJsonMatch | undefined {
+  const line = text.slice(start, Math.min(limit, start + MAX_LINE))
+  const match = /^\{(env:)?([A-Za-z_]\w{0,127}):-([^{}[\]"'\x60\\\r\n]*)\}/.exec(line)
+  if (!match || (!match[1] && text[start - 1] !== "$")) return undefined
+  const [found, , name, fallback] = match
+  return { end: start + found.length, value: { [name]: fallback }, names: [name] }
 }
 
 /** The current line up to index, with its line break. Bounded, so candidates on
