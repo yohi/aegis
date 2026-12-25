@@ -1439,7 +1439,7 @@ export function inspectMixedText(
         index = nonJsonEnd
         continue
       }
-      if (textFallback && isUnparseable(text, index, fence?.start, ctx, depth)) {
+      if (textFallback && sourceObjectEndIndex !== false && isUnparseable(text, index, fence?.start, ctx, depth)) {
         // Like a classified span: the text stays for the final scans, and
         // candidates inside it are still inspected.
         classified ??= index

@@ -77,6 +77,18 @@ describe("unparseable text in tool call arguments", () => {
     })
   }
 
+  const REFUSED: Record<string, string> = {
+    "block comment": `'pass' /* c */ 'word'`,
+    "line comment": `'pass' # c\n 'word'`,
+  }
+  for (const [name, key] of Object.entries(REFUSED)) {
+    test(`a refused source object stays strict: key split by a ${name}`, () => {
+      const result = run(call(`x = {'on': True, ${key}: '${OPAQUE}'}`))
+      expect(result.decision).toBe("BLOCK")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
   test("a configured field rule still applies", () => {
     const result = run(call(`f({ internalCode: "${OPAQUE}", x: run() })`), { fieldRules: { internalcode: "REDACT" } })
     expect(result.decision).toBe("BLOCK")

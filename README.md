@@ -70,7 +70,9 @@ All example values above are synthetic and should be replaced with your own sour
   (quote/row inconsistencies) fail closed. In the arguments of a past tool call
   inside an HTTP request, embedded JSON-like text that cannot be parsed is
   inspected as text (credential patterns and sensitive field names) instead of
-  being blocked; structural rules such as path rules do not apply to it.
+  being blocked; structural rules such as path rules do not apply to it. A
+  source-code object with a sensitive or unverifiable key, or with no
+  determinable end, stays strict.
 - **Secret Detection**: Field names, paths, column names, and credential
   patterns including passwords, tokens, API keys, AWS keys, GitHub tokens, and
   JWTs. Configured `fieldRules`, `pathRules`, `columnRules`, and
