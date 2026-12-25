@@ -188,6 +188,8 @@ Aegis without `fileAccess` treat the key as unknown and start in Restricted Mode
   have header cells of several words. A next row with another column count blocks
   when it reads as values: no unquoted cell contains a space, and a CSV row has
   no space around its commas.
+  In text that is a table as a whole, a header after a blank line also protects
+  its columns in the rows below it.
 - `allowlist`: per-source allowlist of permitted column/field names.
 - `customPatterns`: map of named regex patterns with a category.
 

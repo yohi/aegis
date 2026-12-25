@@ -409,3 +409,49 @@ describe("framed whole text with more than one table", () => {
     })
   }
 })
+
+describe("whole text with a second table after a blank line", () => {
+  function content(text: string, config: Partial<AegisConfig> = {}) {
+    const result = run(text, config)
+    return { decision: result.decision, text: JSON.parse(String(result.value)).input[0].content as string }
+  }
+
+  for (const [name, table] of Object.entries({
+    "CSV": (cell: string) => `id,name\n1,alice\n\nuser,pwd\nbob,${cell}`,
+    "CSV with CRLF": (cell: string) => `id,name\r\n1,alice\r\n\r\nuser,pwd\r\nbob,${cell}`,
+    "pipe": (cell: string) => `id|name\n1|alice\n\nuser|pwd\nbob|${cell}`,
+    "pipe with a separator row": (cell: string) => `id|name\n1|alice\n\nUser Name|pwd\n---|---\nbob|${cell}`,
+    "fenced CSV": (cell: string) => `\x60\x60\x60csv\nid,name\n1,alice\n\nuser,pwd\nbob,${cell}\n\x60\x60\x60`,
+  })) {
+    test(`a ${name} table is redacted by its own header`, () => {
+      expect(content(table(OPAQUE))).toEqual({ decision: "REDACT", text: table(REDACTED) })
+    })
+  }
+
+  test("a second header that swaps the columns protects both layouts", () => {
+    const result = content(`user,pwd\nbob,${OPAQUE}\n\npwd,user\n${OPAQUE},carol`)
+    expect(result.decision).toBe("REDACT")
+    expect(result.text).not.toContain(OPAQUE)
+  })
+
+  test("rows after another blank line stay protected", () => {
+    const result = content(`id,name\n1,alice\n\nuser,pwd\nbob,x\n\ncarol,${OPAQUE}`)
+    expect(result.decision).toBe("REDACT")
+    expect(result.text).not.toContain(OPAQUE)
+  })
+
+  test("a data row that names a column does not end the first protection", () => {
+    const result = content(`id,pwd\n1,x\n\n2,token\n3,${OPAQUE}`)
+    expect(result.decision).toBe("REDACT")
+    expect(result.text).not.toContain(OPAQUE)
+  })
+
+  test("a BLOCK rule of the second table blocks", () => {
+    const text = `id,name\n1,alice\n\nid,internalCode\n2,${OPAQUE}`
+    expect(run(text, { fieldRules: { internalcode: "BLOCK" } }).decision).toBe("BLOCK")
+  })
+
+  test("rows after a blank line without a second header stay as they are", () => {
+    expect(run(`id,name\n1,alice\n\n2,${OPAQUE}`).decision).toBe("ALLOW")
+  })
+})

@@ -170,6 +170,25 @@ function isColumnLabel(name: string, quoted: boolean, ctx: InspectContext): bool
     columnRuleDecision(name, ctx) !== undefined || fieldRuleDecision(name, ctx) !== undefined
 }
 
+function isSeparatorRow(row: readonly Cell[]): boolean {
+  return row.every((cell) => SEPARATOR_CELL.test(cell.raw))
+}
+
+/** True for a row that names a column to protect and reads as a header: a
+ * separator row follows it, or each cell is a column label.
+ */
+function isLaterHeader(
+  row: readonly Cell[],
+  next: readonly Cell[] | undefined,
+  delimiter: "," | "|",
+  ctx: InspectContext,
+): boolean {
+  if (!row.some((cell) => tableColumnDecision(headerName(cell), ctx) !== undefined)) return false
+  if (delimiter === "|" && next && isSeparatorRow(next)) return true
+  return row.every((cell) =>
+    isColumnLabel(headerName(cell), delimiter === "," && /^".*"$/s.test(cell.raw.trim()), ctx))
+}
+
 function cellCount(line: string, delimiter: "," | "|"): number {
   // A delimiter inside quotes is data.
   return (delimiter === "," ? line.replace(/"[^"]*"/g, "") : line).split(delimiter).length
@@ -473,6 +492,7 @@ export function inspectProseTables(text: string, ctx: InspectContext, findings: 
  *   and heuristically detected tables fail closed.
  * - The outer pipes of a Markdown table are its frame, not empty cells. Tables
  *   after blank lines are read one by one, each by its own header.
+ * - A header after a blank line also protects its columns in the rows below it.
  */
 export function inspectTableCells(
   text: string,
@@ -568,12 +588,21 @@ function inspectCells(
   for (const name of headerNames) observe(ctx, name)
 
   // The row under a Markdown header holds no values.
-  const separatorRow = delimiter === "|" && dataRows[0]?.every((cell) => SEPARATOR_CELL.test(cell.raw))
+  const separatorRow = delimiter === "|" && dataRows[0] && isSeparatorRow(dataRows[0])
     ? dataRows[0]
     : undefined
 
   const replaced = new Set<number>()
   const replacements: Array<{ start: number; end: number; text: string }> = []
+
+  const redactCell = (cell: Cell | undefined, name: string): void => {
+    // A fenced table is already redacted when the joined text is read again.
+    if (!cell || cell.raw.trim() === "" || cell.raw.trim() === REDACTED || replaced.has(cell.start)) return
+    replacements.push({ start: cell.start, end: cell.end, text: REDACTED })
+    replaced.add(cell.start)
+    findings.count++
+    recordDetection(ctx, { category: "column-rule", ruleId: `column:${name}` })
+  }
 
   for (let col = 0; col < headerNames.length; col++) {
     checkDeadline(ctx)
@@ -582,15 +611,33 @@ function inspectCells(
     if (decision === "BLOCK") throw new InspectionBlocked(`column_rule_block:${name}`)
     if (decision === undefined) continue
     for (const row of dataRows) {
-      if (row === separatorRow) continue
-      const cell = row[col]
-      // A fenced table is already redacted when the joined text is read again.
-      if (!cell || cell.raw.trim() === "" || cell.raw.trim() === REDACTED) continue
-      replacements.push({ start: cell.start, end: cell.end, text: REDACTED })
-      replaced.add(cell.start)
-      findings.count++
-      recordDetection(ctx, { category: "column-rule", ruleId: `column:${name}` })
+      if (row !== separatorRow) redactCell(row[col], name)
     }
+  }
+
+  // Another table may start after a blank line. Its header adds protection and
+  // never removes any, because a data row can read as a header.
+  const later = new Map<number, string>()
+  let afterBlank = false
+  for (let index = 0; index < parsed.rows.length; index++) {
+    if ((index & 1023) === 0) checkDeadline(ctx)
+    const row = parsed.rows[index]
+    if (row.length === 1 && row[0].raw.trim() === "") {
+      afterBlank = true
+      continue
+    }
+    if (delimiter === "|" && isSeparatorRow(row)) continue
+    for (const [col, name] of later) redactCell(row[col], name)
+    if (afterBlank && isLaterHeader(row, parsed.rows[index + 1], delimiter, ctx)) {
+      for (const [col, cell] of row.entries()) {
+        const name = headerName(cell)
+        observe(ctx, name)
+        const decision = tableColumnDecision(name, ctx)
+        if (decision === "BLOCK") throw new InspectionBlocked(`column_rule_block:${name}`)
+        if (decision === "REDACT") later.set(col, name)
+      }
+    }
+    afterBlank = false
   }
 
   for (const row of dataRows) {
