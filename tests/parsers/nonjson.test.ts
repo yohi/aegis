@@ -808,3 +808,53 @@ describe("Issue #27: shared budgets", () => {
     expect(performance.now() - started).toBeLessThan(3_000)
   })
 })
+
+describe("shell parameter expansions with a default value", () => {
+  const ORDINARY_EXPANSIONS = [
+    "native `{env:NAME}` form on its own; `${env:VAR:-default}` defaults are not converted",
+    "Use ${PORT:-3000} or {env:PORT:-3000}.",
+    'echo "${XDG_CONFIG_HOME:-$HOME/.config}/app"',
+    "curl ${BASE_URL:-http://localhost:8080}/health",
+    "dir=${OUT:-}",
+  ]
+
+  for (const text of ORDINARY_EXPANSIONS) {
+    test(`stays unchanged: ${text}`, () => {
+      const result = run(text)
+      expect(result.decision).toBe("ALLOW")
+      expect(result.value).toBe(text)
+      expect(new PolicyEngine(defaultConfig()).evaluate(text, { boundary: "http" }).decision).toBe("ALLOW")
+    })
+  }
+
+  const UNSAFE: Record<string, string> = {
+    "sensitive variable name": `\${PASSWORD:-${OPAQUE}}`,
+    "sensitive variable name in env form": `{env:PASSWORD:-${OPAQUE}}`,
+    "secret as the default": `\${MODE:-${CANARY}}`,
+    "sensitive assignment in the default": `\${MODE:-password=${OPAQUE}}`,
+    "sensitive field in the default": `\${MODE:-password: ${OPAQUE}}`,
+    "sensitive field after an expansion": `\${PORT:-3000}\npassword: ${OPAQUE}`,
+  }
+
+  for (const [name, text] of Object.entries(UNSAFE)) {
+    test(`does not expose a ${name}`, () => {
+      const result = run(text)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+      expect(String(result.value)).not.toContain(CANARY)
+    })
+  }
+
+  const STRICT: Record<string, string> = {
+    "no dollar sign and no env prefix": "{PORT:-3000}",
+    "nested braces": "${A:-{b}}",
+    "quoted default": '${A:-"x"}',
+    "multi-line default": "${A:-x\ny}",
+  }
+
+  for (const [name, text] of Object.entries(STRICT)) {
+    test(`keeps the strict path for ${name}`, () => {
+      expect(run(text).decision).toBe("BLOCK")
+    })
+  }
+})
