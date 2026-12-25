@@ -7,6 +7,7 @@ import {
   accountWork, checkDeadline, columnRuleDecision, fieldRuleDecision,
   InspectionBlocked, utf8ByteLength, type EmbeddedText, type InspectContext,
 } from "./context"
+import { inspectProseTables } from "./table"
 import type { ParserEvidence } from "../types"
 
 export type StructuredFormat = "json" | "jsonl" | "csv" | "sql-table"
@@ -1525,7 +1526,7 @@ export function inspectMixedText(
   inspect: (fragment: string, format: StructuredFormat, baseOffset: number, evidence: ParserEvidence) => string,
   inspectValue: (value: unknown) => boolean,
 ): string {
-  if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
+  if (!/[[{\x60~]/.test(text)) return inspectShellText(inspectProseTables(text, ctx, findings), ctx, findings)
   const bracketed = isBracketedText(text)
   // A tool call's arguments are commands and code that the model wrote. A
   // candidate that cannot be parsed there is inspected as text, not blocked.
@@ -1662,5 +1663,6 @@ export function inspectMixedText(
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),
   // rather than scanning fragments only and dropping cross-span matches.
-  return inspectShellText(output, ctx, findings)
+  // A table can have a fragment in a cell, so it is read in the joined text.
+  return inspectShellText(inspectProseTables(output, ctx, findings), ctx, findings)
 }

@@ -63,3 +63,88 @@ describe("tables with bare carriage returns", () => {
     expect(run(`[report] follows\rid,pwd\r1,${OPAQUE}`).decision).toBe("BLOCK")
   })
 })
+
+describe("tables that follow prose", () => {
+  const PROSE = "the report follows"
+
+  function expectRedacted(content: string, config: Partial<AegisConfig> = {}) {
+    const result = run(content, config)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  }
+
+  for (const [name, content] of Object.entries({
+    "CSV": `${PROSE}\nid,pwd\n1,${OPAQUE}`,
+    "pipe": `${PROSE}\nid|pwd\n1|${OPAQUE}`,
+    "bare CR": `${PROSE}\rid,pwd\r1,${OPAQUE}`,
+    "quoted cell": `${PROSE}\n"id","pwd"\n"a,b","${OPAQUE}"`,
+    "brace in the prose": `the {report} follows\nid,pwd\n1,${OPAQUE}`,
+    "later row": `${PROSE}\nid,pwd\n1,\n2,${OPAQUE}\n\ndone, thanks, bye`,
+  })) {
+    test(`a ${name} table is redacted by column`, () => expectRedacted(content))
+  }
+
+  for (const [name, content] of Object.entries({
+    "JSON cell before the column": `${PROSE}\nid,note,pwd\n1,{},${OPAQUE}\n2,x,${OPAQUE}`,
+    "JSON cell after the column": `${PROSE}\nid,pwd,note\n1,a,{}\n2,${OPAQUE},x`,
+    "array cell": `${PROSE}\nid,pwd\n1,[1]\n2,${OPAQUE}`,
+  })) {
+    test(`a table with a ${name} is redacted to the end`, () => expectRedacted(content))
+  }
+
+  test("a fenced table is counted once", () => {
+    const fence = "\x60\x60\x60"
+    const result = run(`${PROSE}\n${fence}csv\nid,pwd\n1,${OPAQUE}\n${fence}`)
+    expect(result.findings).toHaveLength(1)
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  test("only the sensitive column and the prose are kept as they are", () => {
+    const result = run(`${PROSE}, as asked\nid,pwd\n7,${OPAQUE}\n\nthe end`)
+    const content = JSON.parse(String(result.value)).input[0].content as string
+    expect(content.startsWith(`${PROSE}, as asked\nid,pwd\n7,`)).toBe(true)
+    expect(content.endsWith("\n\nthe end")).toBe(true)
+    expect(content).not.toContain(OPAQUE)
+  })
+
+  test("a configured column name with a space is recognized", () => {
+    expectRedacted(`${PROSE}\nid,customer code\n1,${OPAQUE}`, { columnRules: { "customer code": "REDACT" } })
+  })
+
+  test("a BLOCK rule blocks", () => {
+    const result = run(`${PROSE}\n${TABLE}`, { fieldRules: { internalcode: "BLOCK" } })
+    expect(result.decision).toBe("BLOCK")
+  })
+
+  test("a row with another column count after a matching row blocks", () => {
+    expect(run(`${PROSE}\nid,pwd\n1,x\n2,${OPAQUE},extra`).decision).toBe("BLOCK")
+  })
+
+  for (const [name, content] of Object.entries({
+    "sentences with commas": "Hello\nPlease enter your email, password\nThen press enter, and wait",
+    "header without rows": `${PROSE}\nid,pwd`,
+    "row with another column count": `${PROSE}\nemail, password\nfirst, second, third`,
+    "function signature": "Example\nfunction login(user, password)\n  return check(user, password)",
+    "import list": "import {\n  token,\n  session,\n} from './auth'",
+    "no sensitive column": `${PROSE}\nid,name\n1,alice`,
+  })) {
+    test(`${name} stays unchanged`, () => {
+      expect(run(content).decision).toBe("ALLOW")
+    })
+  }
+
+  test("a column ALLOW is kept", () => {
+    const content = `${PROSE}\nid,pwd\n1,${OPAQUE}`
+    expect(run(content, { columnRules: { pwd: "ALLOW" }, fieldRules: {} }).decision).toBe("ALLOW")
+  })
+
+  test("a database source does not take column names from prose", () => {
+    const config: AegisConfig = {
+      ...defaultConfig(),
+      sensitiveSources: { users: { type: "database", allowlist: ["id", "pwd"] } },
+    }
+    const result = new PolicyEngine(config)
+      .evaluateValue({ id: 1, note: `${PROSE}\nid,pwd\n1,${OPAQUE}` }, { sourceId: "users" })
+    expect(result.decision).toBe("BLOCK")
+  })
+})

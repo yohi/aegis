@@ -137,6 +137,58 @@ export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: 
   })
 }
 
+/** A header cell in prose is one word, or a name that a rule configures. */
+function isColumnLabel(name: string, ctx: InspectContext): boolean {
+  return /^[\p{L}\p{N}_.-]{1,64}$/u.test(name) ||
+    columnRuleDecision(name, ctx) !== undefined || fieldRuleDecision(name, ctx) !== undefined
+}
+
+function cellCount(line: string, delimiter: "," | "|"): number {
+  // A delimiter inside quotes is data.
+  return (delimiter === "," ? line.replace(/"[^"]*"/g, "") : line).split(delimiter).length
+}
+
+/** The delimiter of a table that starts at this header line. The header must
+ * name a column to protect, and the next line must have as many cells.
+ */
+function proseTableDelimiter(header: string, next: string, ctx: InspectContext): "," | "|" | undefined {
+  for (const delimiter of [",", "|"] as const) {
+    if (!header.includes(delimiter)) continue
+    const names = header.split(delimiter).map((cell) => cell.trim().replace(/^"(.*)"$/, "$1").trim())
+    if (!names.every((name) => isColumnLabel(name, ctx))) continue
+    if (!names.some((name) => tableColumnDecision(name, ctx) !== undefined)) continue
+    if (cellCount(next, delimiter) === names.length) return delimiter
+  }
+  return undefined
+}
+
+/**
+ * Inspects the tables that follow prose, where the text as a whole is not a
+ * table. A table ends at a blank line or a line without its delimiter, so a row
+ * with another column count fails closed. Column names in prose are no
+ * allowlist proof for a database source.
+ */
+export function inspectProseTables(text: string, ctx: InspectContext, findings: { count: number }): string {
+  checkDeadline(ctx)
+  // Odd entries are the line breaks, so joining restores the text.
+  const parts = text.split(/(\r\n|\r|\n)/)
+  let output = ""
+  let copied = 0
+  for (let i = 0; i + 2 < parts.length; i += 2) {
+    if ((i & 1023) === 0) checkDeadline(ctx)
+    const delimiter = proseTableDelimiter(parts[i], parts[i + 2], ctx)
+    if (!delimiter) continue
+    if (ctx.databaseSource) throw new InspectionBlocked("database_mixed_content_unverifiable")
+    let last = i + 2
+    while (last + 2 < parts.length && parts[last + 2].includes(delimiter)) last += 2
+    output += parts.slice(copied, i).join("") +
+      inspectTableCells(parts.slice(i, last + 1).join(""), delimiter, ctx, findings)
+    copied = last + 1
+    i = last
+  }
+  return copied === 0 ? text : output + parts.slice(copied).join("")
+}
+
 /**
  * Strict-by-default delimited table inspection. Returns the inspected text;
  * findings are recorded into the shared counter and the decision is derived by
@@ -201,7 +253,8 @@ export function inspectTableCells(
     if (decision === undefined) continue
     for (const row of dataRows) {
       const cell = row[col]
-      if (!cell || cell.raw.trim() === "") continue
+      // A fenced table is already redacted when the joined text is read again.
+      if (!cell || cell.raw.trim() === "" || cell.raw.trim() === REDACTED) continue
       replacements.push({ start: cell.start, end: cell.end, text: REDACTED })
       replaced.add(cell.start)
       findings.count++

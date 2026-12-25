@@ -181,6 +181,9 @@ Aegis without `fileAccess` treat the key as unknown and start in Restricted Mode
   `fieldRules` also apply to columns: `BLOCK` wins over `REDACT`, and either
   wins over `ALLOW`. To let a column through, neither map may redact or block
   its name; the default `fieldRules` redact names such as `password`.
+  The same applies to a comma or pipe table that follows other text, when every
+  header cell is one word or a configured name, one of them is protected, and
+  the next line has as many cells.
 - `allowlist`: per-source allowlist of permitted column/field names.
 - `customPatterns`: map of named regex patterns with a category.
 
