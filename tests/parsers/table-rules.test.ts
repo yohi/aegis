@@ -183,6 +183,28 @@ describe("Markdown tables that follow prose", () => {
     })
   }
 
+  // Without a separator row, the first data row is what proves the table.
+  for (const [name, table] of Object.entries({
+    "in the protected cell": (cell: string) => `user | password\nalice |${cell}`,
+    "in a framed protected cell": (cell: string) => `| user | password |\n| alice |${cell}|`,
+    "in another cell": (cell: string) => `| user | password |\n| a\\|b |${cell}|`,
+  })) {
+    test(`redacts a table without a separator row with an escaped pipe ${name}`, () => {
+      const text = (cell: string) => `${PROSE}\n${table(cell)}`
+      expect(content(text(" p\\|ss "))).toEqual({ decision: "REDACT", text: text(REDACTED) })
+    })
+  }
+
+  test("a BLOCK rule blocks without a separator row with an escaped pipe", () => {
+    const text = `${PROSE}\n| user | internalCode |\n| a\\|b | ${OPAQUE} |`
+    expect(run(text, { fieldRules: { internalcode: "BLOCK" } }).decision).toBe("BLOCK")
+  })
+
+  // The row is one cell, so the layout stays ambiguous and fails closed.
+  test("a first row that only matches by counting an escaped pipe blocks", () => {
+    expect(run(`${PROSE}\nuser | password\nalice \\| ${OPAQUE}`).decision).toBe("BLOCK")
+  })
+
   test("a BLOCK rule blocks", () => {
     const text = `${PROSE}\n| id | internalCode |\n|---|---|\n| 1 | ${OPAQUE} |`
     expect(run(text, { fieldRules: { internalcode: "BLOCK" } }).decision).toBe("BLOCK")

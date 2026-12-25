@@ -209,7 +209,10 @@ function proseTable(header: string, next: string, ctx: InspectContext): ProseTab
     const separator = delimiter === "|" && cells(next).every((cell) => SEPARATOR_CELL.test(cell))
     if (!separator && !names.every((name) => isColumnLabel(name, ctx))) continue
     if (!names.some((name) => tableColumnDecision(name, ctx) !== undefined)) continue
-    if (cellCount(framed ? splitFrame(next)[1] : next, delimiter) === names.length) return { delimiter, framed }
+    // An escaped pipe is data, so count the cells without it. A row that matches
+    // only by counting it is still a table: the inspection then fails closed.
+    if ((delimiter === "|" && cells(next).length === names.length) ||
+      cellCount(framed ? splitFrame(next)[1] : next, delimiter) === names.length) return { delimiter, framed }
   }
   return undefined
 }
