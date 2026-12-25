@@ -26,7 +26,9 @@ export function readExternalConfig(): ExternalConfigResult {
   const env = process.env.AEGIS_CONFIG_PATH
   if (!env) return { kind: "unset" }
   try {
-    return { kind: "loaded", value: JSON.parse(readFileSync(env, "utf8")) }
+    const value: unknown = JSON.parse(readFileSync(env, "utf8"))
+    // Only plugin options may arrive as a JSON string. Decoding one from a file again would accept it as an object.
+    return typeof value === "string" ? { kind: "unreadable" } : { kind: "loaded", value }
   } catch {
     return { kind: "unreadable" }
   }

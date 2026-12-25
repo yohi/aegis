@@ -43,7 +43,11 @@ describe("native plugin entrypoint", () => {
 
   async function preDeny(
     config: unknown,
-    run: (before: (tool: string, input: unknown) => unknown, hooks: string[]) => Promise<void>,
+    run: (
+      before: (tool: string, input: unknown) => unknown,
+      hooks: string[],
+      http: (event: unknown) => unknown,
+    ) => Promise<void>,
     external?: string,
   ) {
     const location = mkdtempSync(join(tmpdir(), "aegis-entry-"))
@@ -52,7 +56,7 @@ describe("native plugin entrypoint", () => {
     console.error = () => {}
     const previous = process.env.AEGIS_CONFIG_PATH
     delete process.env.AEGIS_CONFIG_PATH
-    const sessionHooks: string[] = []
+    const sessionHooks = new Map<string, (event: unknown) => unknown>()
     try {
       if (external !== undefined) {
         process.env.AEGIS_CONFIG_PATH = join(location, "external.json")
@@ -65,11 +69,12 @@ describe("native plugin entrypoint", () => {
         options: { config },
         location: { directory: location },
         tool: { hook: async (name: string, callback: (event: unknown) => unknown) => toolHooks.set(name, callback) },
-        session: { hook: async (name: string) => sessionHooks.push(name) },
+        session: { hook: async (name: string, callback: (event: unknown) => unknown) => sessionHooks.set(name, callback) },
       } as any)
       await run(
         (tool, input) => toolHooks.get("execute.before")!({ tool, input, sessionID: "ses_0123456789abcdef" }),
-        [...toolHooks.keys(), ...sessionHooks],
+        [...toolHooks.keys(), ...sessionHooks.keys()],
+        (event) => sessionHooks.get("http.request")!(event),
       )
     } finally {
       console.error = originalError
@@ -128,6 +133,44 @@ describe("native plugin entrypoint", () => {
     await preDeny(undefined, async (before) => {
       await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
     })
+  })
+
+  // The file must hold the object itself; unlike a plugin option, a JSON string inside it is not decoded.
+  const wrapped: [string, object][] = [
+    ["deny rules", { fileAccess: { deny: ["secrets/**"] } }],
+    ["the pre-deny switched off", { fileAccess: { enabled: false } }],
+    ["the plugin switched off", { enabled: false }],
+  ]
+
+  test.each(wrapped)("treats an external file holding a string of %s as unreadable (F-047-02-R1)", async (_name, inner) => {
+    await preDeny(undefined, async (before, hooks, http) => {
+      expect(hooks).toEqual(["execute.before", "execute.after", "http.request"])
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+      await expect(Promise.resolve(before("grep", { pattern: "x", path: "app.ts" }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+
+      const event: any = {
+        request: new Request("http://127.0.0.1/v1/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: '{"prompt":"synthetic"}',
+        }),
+      }
+      await http(event)
+      expect(((await event.response?.json()) as { error: { code: string } } | undefined)?.error.code).toBe("AUDIT_WRITE_FAILED")
+    }, JSON.stringify(JSON.stringify(inner)))
+  })
+
+  const supplied: [string, unknown, string][] = [
+    ["a direct external object", undefined, '{"fileAccess":{"deny":["secrets/**"]}}'],
+    ["an options object over a wrapped external file", { fileAccess: { deny: ["secrets/**"] } }, '"{}"'],
+    ["an options JSON string over a wrapped external file", '{"fileAccess":{"deny":["secrets/**"]}}', '"{}"'],
+  ]
+
+  test.each(supplied)("applies the rules of %s (F-047-02-R1)", async (_name, config, external) => {
+    await preDeny(config, async (before) => {
+      await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow(FILE_ACCESS_DENIED_MESSAGE)
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    }, external)
   })
 
   test("registers enforcement hooks without exposing unscoped event RPC", async () => {
