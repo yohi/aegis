@@ -91,6 +91,14 @@ declare module "@opencode/plugin/promise/session" {
 
 declare module "@opencode/plugin/promise/tool" {
   export interface ToolHooks {
+    readonly "execute.before": {
+      tool: string
+      readonly sessionID?: string
+      readonly agent?: string
+      readonly messageID?: string
+      readonly id?: string
+      input: unknown
+    }
     readonly "execute.after":
       | {
           readonly status: "completed"
