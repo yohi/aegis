@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.9.2](https://github.com/yohi/aegis/compare/v0.9.1...v0.9.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* Unicode エスケープで書いた計算キーの値を送信しない ([9ce634e](https://github.com/yohi/aegis/commit/9ce634e214dbbb82607e3d4dc3c4606dc7b750f0))
+* エスケープしたパイプで終わる行を外枠付きの行とみなさない ([ea3dbc7](https://github.com/yohi/aegis/commit/ea3dbc749c90cfbe3f1de8f611248f4328fd0ace))
+* エスケープしたパイプを含む表の機密列を伏せる ([38dfb7a](https://github.com/yohi/aegis/commit/38dfb7a599d7dfd6ae6fff5886a2ef07717edc07))
+* エスケープや連結で書いた機密キーの送信を防ぎ、誤ブロックを直す ([524deb1](https://github.com/yohi/aegis/commit/524deb1099e6b19cdaff8f42b6ee26a38900b628))
+* ツール呼び出し引数の表に見える本文を誤ってブロックしない ([4c85dd0](https://github.com/yohi/aegis/commit/4c85dd0c5b346677ff61a2643c217ea3ffcb4d4f))
+* ツール呼び出し引数の表に見える本文を誤ってブロックしない ([7bd1c55](https://github.com/yohi/aegis/commit/7bd1c553b65bbcdc50953fb742f5b48831c1ac8d))
+* ツール呼び出し引数の解析できない箇所をブロックせず本文として検査する ([b2d2d84](https://github.com/yohi/aegis/commit/b2d2d84e4f4fe39f42341e6adda44a1990c76074))
+* ツール呼び出し引数の解析できない箇所をブロックせず本文として検査する ([d062a53](https://github.com/yohi/aegis/commit/d062a53bd570d045770c2c711b757537a310a85d))
+* ツール引数内の表を一度だけ検査する ([6b21ace](https://github.com/yohi/aegis/commit/6b21ace88433a039aa03a5b9ad5afbafde1eed6d))
+* ヘッダーの改行と列数の合わない表の抜けを塞ぐ ([5f6c4ad](https://github.com/yohi/aegis/commit/5f6c4ad88b9d68799c850f989dcfc98a2ab9cafe))
+* 入れ子のバックスラッシュで書いた機密キーの値を送信しない ([520e203](https://github.com/yohi/aegis/commit/520e2032d6d93243457d5855e3e03d85caac870b))
+* 最初の行の列数が合わない表もブロックする ([3dd2379](https://github.com/yohi/aegis/commit/3dd237954780fd00d9959853d3aa856eb3be2cb7))
+* 単独の CR で改行した表を検出する ([05ddb6e](https://github.com/yohi/aegis/commit/05ddb6e9b0803329a603d87dbfb8d0ae249b35e6))
+* 壊れた表で機密列を見落としてテキスト扱いにしない ([817995a](https://github.com/yohi/aegis/commit/817995a069471f4985a7ba1128b1aa9d814da801))
+* 式や分割で組み立てた機密キーの値を送信しない ([0234ccd](https://github.com/yohi/aegis/commit/0234ccd39ec7b69aa8b65babd31c717f7f464de5))
+* 引用符内の改行や末尾パイプを含む表の機密列を伏せる ([3d0bfc0](https://github.com/yohi/aegis/commit/3d0bfc059dbbefa126cb2ebeaefdc499afce72b3))
+* 後続ヘッダーの漏洩とCRLFの欠落を修正する ([0c2770a](https://github.com/yohi/aegis/commit/0c2770a17ebc0672bc123d874a39ed4134e10c48))
+* 拒否済みのソースオブジェクトは厳格な検査を維持する ([35220ba](https://github.com/yohi/aegis/commit/35220ba59138fdb03493a4784a445ae486131638))
+* 機密名の判定をルール数に依存させず期限超過を防ぐ ([d5370d6](https://github.com/yohi/aegis/commit/d5370d602986a22544e5738bcb819dc16d5bb4ae))
+* 空行の後に続く表の機密列も伏せる ([fab0075](https://github.com/yohi/aegis/commit/fab007573a15490f6d2faea71d7a817df4655c55))
+* 表の列にも fieldRules を適用する ([5d1cb84](https://github.com/yohi/aegis/commit/5d1cb84a97ff2aec5e357aebdd0edbd12d7741db))
+* 表フォールバック走査の予算と期限を適用 ([d64eba2](https://github.com/yohi/aegis/commit/d64eba2a164b2b89f1b7a67450a9cae6969c3554))
+* 計算キーで始まるオブジェクトの値を送信しない ([282509b](https://github.com/yohi/aegis/commit/282509b68441a7c00387e407d628636327e4a38e))
+* 説明文の後に続く Markdown の表の機密列を伏せる ([c91bcfa](https://github.com/yohi/aegis/commit/c91bcfa313f103d26ad926f8bde99e51813ac887))
+* 説明文の後に続く表の機密列を伏せる ([dd85388](https://github.com/yohi/aegis/commit/dd85388f95e4355163234fa29781e1609bedc54f))
+* 長い詰め物で隠した機密キーの値を送信しない ([e582feb](https://github.com/yohi/aegis/commit/e582feb3e6bb162044d6996ad5feab978c9136b3))
+
 ## [0.9.1](https://github.com/yohi/aegis/compare/v0.9.0...v0.9.1) (2026-12-25)
 
 
