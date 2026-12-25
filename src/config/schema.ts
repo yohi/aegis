@@ -251,7 +251,7 @@ const MAX_FILE_PATTERN_LENGTH = 512
  */
 function isSupportedFilePattern(pattern: unknown): pattern is string {
   if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > MAX_FILE_PATTERN_LENGTH) return false
-  if (pattern.startsWith("~") || pattern.startsWith("!") || pattern.endsWith("/") || /[\\{}\0]/.test(pattern)) return false
+  if (pattern.startsWith("~") || pattern.startsWith("!") || pattern.endsWith("/") || /[\\{}[\]\0]/.test(pattern)) return false
   const parts = pattern.split("/")
   return !parts.includes("..") && parts.some((part) => part !== "" && part !== ".")
 }

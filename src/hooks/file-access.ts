@@ -1,4 +1,5 @@
 import { homedir } from "node:os"
+import { resolve } from "node:path"
 import type { Audit } from "../audit/audit"
 import type { AegisConfig } from "../config/schema"
 import { createGuardEvent, type GuardEventSink } from "../guard-event"
@@ -41,13 +42,15 @@ interface ToolExecuteBeforeEvent {
   readonly agent?: string
 }
 
-export function createFileAccessGuard(options: {
+interface FileAccessOptions {
   readonly config: AegisConfig
   readonly directory: string
   readonly home?: string
   readonly audit: Audit
   readonly notify?: GuardEventSink
-}) {
+}
+
+export function createFileAccessGuard(options: FileAccessOptions) {
   const { config, audit, notify } = options
   const policy = createFileAccessPolicy(config.fileAccess, options.directory, options.home ?? homedir())
 
@@ -56,8 +59,10 @@ export function createFileAccessGuard(options: {
     const input = event.input
     if (typeof input !== "object" || input === null) return true
     const path = (input as { path?: unknown }).path
+    // What an incomplete deny list protects is unknown, so a directory search is refused as well.
+    if (config.fileAccess.denyIncomplete) return true
     if (path === undefined && event.tool === "grep") return false
-    if (typeof path !== "string" || config.fileAccess.denyIncomplete) return true
+    if (typeof path !== "string") return true
     return policy.isDenied(path)
   }
 
@@ -107,6 +112,167 @@ export function createFileAccessGuard(options: {
       }
       if (guardEvent) notify?.(guardEvent)
       recordEvidence("tool.execute.before", "block")
+    } catch {
+      // Diagnostics never change the decision.
+    }
+  }
+}
+
+interface GrepResultEvent {
+  readonly status: string
+  readonly tool: string
+  readonly sessionID?: string
+  result?: { output?: unknown; content?: unknown; metadata?: unknown }
+}
+
+interface GrepMatch {
+  readonly entry: { readonly path: string }
+  readonly line: number
+  readonly text: string
+}
+
+const WITHHELD = "[AEGIS BLOCKED: sensitive data removed]"
+
+function isGrepMatch(value: unknown): value is GrepMatch {
+  const match = value as Partial<GrepMatch> | null | undefined
+  return typeof match?.entry?.path === "string" && typeof match.line === "number" && typeof match.text === "string"
+}
+
+function contentText(content: unknown): string | undefined {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return undefined
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
+}
+
+/** The layout of OpenCode 2.5.1 `grep` content. */
+function renderMatches(directory: string, matches: readonly GrepMatch[], truncated: boolean): string {
+  const lines = [matches.length === 0 ? "No matches found" : `Found ${matches.length} matches`]
+  let current: string | undefined
+  for (const match of matches) {
+    const path = resolve(directory, match.entry.path)
+    if (current !== path) {
+      if (current !== undefined) lines.push("")
+      lines.push(`${path}:`)
+      current = path
+    }
+    lines.push(`  Line ${match.line}: ${match.text}`)
+  }
+  if (truncated) {
+    lines.push(
+      "",
+      `(Results are truncated: showing first ${matches.length} results. Consider using a more specific path or pattern.)`,
+    )
+  }
+  return lines.join("\n")
+}
+
+/**
+ * The host may have shown fewer matches than `output` holds to keep the content within its byte limit, so the
+ * filtered content never exceeds the size of the original one.
+ */
+function formatMatches(directory: string, matches: readonly GrepMatch[], truncated: boolean, maxBytes: number) {
+  const format = (shown: number) => {
+    const cut = truncated || shown < matches.length
+    return { text: renderMatches(directory, matches.slice(0, shown), cut), shown, truncated: cut }
+  }
+  const fits = (text: string) => Buffer.byteLength(text) <= maxBytes
+  const all = format(matches.length)
+  if (fits(all.text)) return all
+  // Size grows with the number of matches, so search for the largest count that fits.
+  let low = 0
+  let high = matches.length - 1
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (fits(format(middle).text)) low = middle
+    else high = middle - 1
+  }
+  return format(low)
+}
+
+/**
+ * A directory `grep` reads every file below its root, so the pre-execution check cannot cover it. Lines of
+ * protected files are removed from the result before the model sees it. The model is told nothing about the
+ * removal: a notice would report whether a protected file matched the pattern.
+ */
+export function createFileAccessResultFilter(options: FileAccessOptions) {
+  const { config, audit, notify } = options
+  const root = resolve(options.directory)
+  const policy = createFileAccessPolicy(config.fileAccess, root, options.home ?? homedir())
+
+  async function filter(event: GrepResultEvent): Promise<boolean> {
+    const result = event.result
+    const output = result?.output
+    if (!result || !Array.isArray(output) || !output.every(isGrepMatch)) throw new Error("unrecognized grep result")
+    const verdicts = new Map<string, Promise<boolean>>()
+    const isDenied = (path: string) => {
+      let verdict = verdicts.get(path)
+      if (!verdict) verdicts.set(path, (verdict = policy.isDenied(resolve(root, path))))
+      return verdict
+    }
+    const denied = await Promise.all(output.map((match) => isDenied(match.entry.path)))
+    if (!denied.includes(true)) return false
+    const kept = output.filter((_, index) => !denied[index])
+    const metadata = typeof result.metadata === "object" && result.metadata !== null ? result.metadata : {}
+    const original = contentText(result.content)
+    const formatted = formatMatches(
+      root,
+      kept,
+      (metadata as { truncated?: unknown }).truncated === true,
+      original === undefined ? Number.POSITIVE_INFINITY : Buffer.byteLength(original),
+    )
+    event.result = {
+      output: kept.slice(0, formatted.shown),
+      content: typeof result.content === "string" ? formatted.text : [{ type: "text", text: formatted.text }],
+      metadata: { ...metadata, matches: formatted.shown, truncated: formatted.truncated },
+    }
+    return true
+  }
+
+  return async function fileAccessResultFilter(event: GrepResultEvent): Promise<void> {
+    if (!config.enabled || !config.fileAccess.enabled) return
+    if (event.tool !== "grep" || event.status !== "completed") return
+    try {
+      if (await filter(event)) report(event, Decision.REDACT, "redact", "file-access-deny")
+    } catch {
+      // A result that cannot be checked is withheld.
+      event.result = {
+        output: { aegis: "BLOCKED" },
+        content: [{ type: "text", text: WITHHELD }],
+        metadata: { aegis: "BLOCKED" },
+      }
+      report(event, Decision.BLOCK, "block", "file-access-result-unverified")
+    }
+  }
+
+  function report(event: GrepResultEvent, decision: Decision, action: "redact" | "block", ruleId: string): void {
+    try {
+      const guardEvent = createGuardEvent({
+        boundary: "tool",
+        inspectionStatus: "not_inspected",
+        decision,
+        applicationStatus: "applied",
+        action,
+        category: "policy",
+        ...(event.sessionID ? { sessionID: event.sessionID } : {}),
+        tool: event.tool,
+      })
+      try {
+        audit.record({
+          boundary: "tool",
+          decision,
+          action,
+          category: "policy",
+          ruleId,
+          tool: event.tool,
+          sourceId: event.tool,
+          ...(guardEvent?.eventID ? { eventID: guardEvent.eventID } : {}),
+          ...(guardEvent?.sessionID ? { sessionID: guardEvent.sessionID } : {}),
+        })
+      } catch {
+        // The removal does not depend on the audit sink.
+      }
+      if (guardEvent) notify?.(guardEvent)
+      recordEvidence("tool.execute.after", action)
     } catch {
       // Diagnostics never change the decision.
     }

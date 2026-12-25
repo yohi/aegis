@@ -6,7 +6,7 @@ import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
 import { createToolGuard } from "./hooks/tool"
 import { createHttpGuard } from "./hooks/http"
-import { createFileAccessGuard, fileAccessWarnings } from "./hooks/file-access"
+import { createFileAccessGuard, createFileAccessResultFilter, fileAccessWarnings } from "./hooks/file-access"
 import { createGuardHistory } from "./guard-history"
 
 export type ExternalConfigResult =
@@ -156,16 +156,20 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
         // Warning delivery is best-effort; enforcement does not depend on it.
       }
     }
-    const fileAccessGuard = createFileAccessGuard({
+    const fileAccessOptions = {
       config,
       directory: ctx.location?.directory ?? process.cwd(),
       audit,
       notify: recordEvent,
-    })
+    }
+    const fileAccessGuard = createFileAccessGuard(fileAccessOptions)
+    const fileAccessResultFilter = createFileAccessResultFilter(fileAccessOptions)
     await ctx.tool.hook("execute.before", async (event: unknown) => {
       await fileAccessGuard(event as Parameters<typeof fileAccessGuard>[0])
     })
     await ctx.tool.hook("execute.after", async (event: unknown) => {
+      // Protected files are removed first, so their lines are never inspected, traced or reported.
+      await fileAccessResultFilter(event as Parameters<typeof fileAccessResultFilter>[0])
       const guard = createToolGuard(engine, audit, recordEvent, recordInspection)
       await guard(event as any)
     })

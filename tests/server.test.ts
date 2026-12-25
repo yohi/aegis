@@ -47,6 +47,7 @@ describe("native plugin entrypoint", () => {
       before: (tool: string, input: unknown) => unknown,
       hooks: string[],
       http: (event: unknown) => unknown,
+      after: (event: unknown) => unknown,
     ) => Promise<void>,
     external?: string,
   ) {
@@ -75,6 +76,7 @@ describe("native plugin entrypoint", () => {
         (tool, input) => toolHooks.get("execute.before")!({ tool, input, sessionID: "ses_0123456789abcdef" }),
         [...toolHooks.keys(), ...sessionHooks.keys()],
         (event) => sessionHooks.get("http.request")!(event),
+        (event) => toolHooks.get("execute.after")!(event),
       )
     } finally {
       console.error = originalError
@@ -83,6 +85,24 @@ describe("native plugin entrypoint", () => {
       rmSync(location, { recursive: true, force: true })
     }
   }
+
+  test("the registered post-execution hook removes protected files from a directory grep", async () => {
+    await preDeny({}, async (_before, _hooks, _http, after) => {
+      const event = {
+        status: "completed",
+        tool: "grep",
+        sessionID: "ses_0123456789abcdef",
+        input: { pattern: "x" },
+        result: {
+          output: [{ entry: { path: ".env", type: "file" }, line: 1, offset: 0, text: "DB_PASSWORD=hunter2", submatches: [] }],
+          content: "Found 1 matches\n.env:\n  Line 1: DB_PASSWORD=hunter2",
+          metadata: { matches: 1, truncated: false },
+        },
+      }
+      await after(event)
+      expect(JSON.stringify(event.result)).not.toContain("hunter2")
+    })
+  })
 
   test("the registered pre-execution hook rejects protected reads and lets ordinary ones run", async () => {
     await preDeny({}, async (before) => {

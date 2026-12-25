@@ -99,6 +99,10 @@ output cannot be replayed by this script.
 A direct `read`, or a `grep` whose `path` names the file, is rejected before the
 file is opened when it matches a protected pattern.
 
+A `grep` over a directory still runs. Lines from protected files are removed
+from its result before the model sees it, without a notice, and recorded as
+`REDACT`. A result whose matches cannot be read is withheld entirely.
+
 **Supported on Linux.** It has not been verified on a macOS machine. It is **not
 supported on Windows**: backslash paths are not matched. Aegis writes a startup
 warning to the plugin's standard error there, but OpenCode may not show it.
@@ -139,9 +143,9 @@ Pattern rules:
 - A path that cannot be resolved for a reason other than not existing is
   rejected.
 - Not supported, and reported as a configuration error: a leading `~` or `!`, a
-  trailing `/` (use `dir/**`), `..` segments, backslashes, `{a,b}` braces, and a
-  pattern with no name in it. `[` and `]` are ordinary characters, not a
-  character class.
+  trailing `/` (use `dir/**`), `..` segments, backslashes, `{a,b}` braces,
+  `[` and `]` (character classes are not available; write `?` to match a literal
+  bracket in a name such as `app/?id?/key`), and a pattern with no name in it.
 
 ### Invalid `fileAccess`
 
@@ -150,7 +154,7 @@ request that passes the HTTP hook is blocked (`AUDIT_WRITE_FAILED`), so a
 configuration error usually surfaces there first. In addition, when part of `deny`
 cannot be read (an unsupported or over-limit entry, a non-array, a non-object
 `fileAccess`, or an unknown key under it), Aegis cannot know what you meant to
-protect. **Every direct `read`, and every `grep` naming a path, is refused** until
+protect. **Every direct `read` and every `grep` is refused** until
 it is fixed, which also covers transports that bypass the HTTP hook. The refusal
 says that the configuration is invalid and never includes the value.
 

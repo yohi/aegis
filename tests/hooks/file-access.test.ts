@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   createFileAccessGuard,
+  createFileAccessResultFilter,
   fileAccessWarnings,
   FILE_ACCESS_CONFIG_INVALID_MESSAGE,
   FILE_ACCESS_DENIED_MESSAGE,
@@ -297,7 +298,7 @@ describe("invalid fileAccess configuration", () => {
     expect(await refusal(raw, "read", { path: "secrets/db.yaml" })).toBe(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
     expect(await refusal(raw, "read", { path: "app.ts" })).toBe(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
     expect(await refusal(raw, "grep", { pattern: "x", path: "app.ts" })).toBe(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
-    expect(await refusal(raw, "grep", { pattern: "x" })).toBeUndefined()
+    expect(await refusal(raw, "grep", { pattern: "x" })).toBe(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
     expect(await refusal(raw, "bash", { command: "true" })).toBeUndefined()
   })
 
@@ -327,7 +328,7 @@ describe("invalid fileAccess configuration", () => {
     },
   )
 
-  test.each(["secrets/**", "./secrets/*", "/srv/keys/**", "*.vault", "app/[id].secret", "**/token?"])(
+  test.each(["secrets/**", "./secrets/*", "/srv/keys/**", "*.vault", "app/?id?.secret", "**/token?"])(
     "accepts the supported pattern %s",
     (pattern) => {
       expect(loadConfig({ fileAccess: { deny: [pattern], allow: [pattern] } }).restricted).toBe(false)
@@ -392,5 +393,134 @@ describe("path rule meaning (F-047-01)", () => {
     expect(await denied("read", { path: "/elsewhere/private/a.txt" }, raw)).toBe(true)
     expect(await denied("read", { path: "/elsewhere/a.vault" }, raw)).toBe(true)
     expect(await denied("read", { path: "keys/a.txt" }, raw)).toBe(false)
+  })
+})
+
+describe("directory grep results", () => {
+  const match = (path: string, text: string, line = 1) => ({
+    entry: { path, type: "file" },
+    line,
+    offset: 0,
+    text,
+    submatches: [],
+  })
+
+  function grepEvent(matches: unknown, options: { truncated?: boolean; asParts?: boolean } = {}) {
+    const listed = Array.isArray(matches) ? matches : []
+    const text = [
+      `Found ${listed.length} matches`,
+      ...listed.map((item: any) => `${join(root, item?.entry?.path ?? "")}:\n  Line ${item?.line}: ${item?.text}`),
+    ].join("\n")
+    return {
+      status: "completed" as const,
+      tool: "grep",
+      sessionID: "ses_abcdefgh12345678",
+      input: { pattern: "x" },
+      result: {
+        output: matches,
+        content: options.asParts ? [{ type: "text", text }] : text,
+        metadata: { matches: listed.length, truncated: options.truncated ?? false },
+      } as { output?: unknown; content?: unknown; metadata?: unknown },
+    }
+  }
+
+  async function filtered<T extends ReturnType<typeof grepEvent>>(
+    event: T,
+    raw: unknown = {},
+    sink: { audit: any[]; events: GuardEvent[] } = { audit: [], events: [] },
+  ) {
+    const { config } = loadConfig(raw)
+    await createFileAccessResultFilter({
+      config,
+      directory: root,
+      home,
+      audit: { record: (entry) => { sink.audit.push(entry) } },
+      notify: (item) => sink.events.push(item),
+    })(event)
+    return event.result
+  }
+
+  test("removes the lines of protected files and keeps the others", async () => {
+    const result = await filtered(grepEvent([
+      match(".env", "DB_PASSWORD=hunter2\n"),
+      match("app.ts", "const x = 1\n", 3),
+      match("innocent.txt", "LINKED=hunter2\n"),
+    ]))
+    expect(result.content).toBe(`Found 1 matches\n${join(root, "app.ts")}:\n  Line 3: const x = 1\n`)
+    expect(result.output).toEqual([match("app.ts", "const x = 1\n", 3)])
+    expect(result.metadata).toEqual({ matches: 1, truncated: false })
+    expect(JSON.stringify(result)).not.toContain("hunter2")
+  })
+
+  test("applies configured deny rules and keeps the content shape", async () => {
+    const result = await filtered(
+      grepEvent([match("secrets/db.yaml", "password: hunter2\n")], { asParts: true }),
+      { fileAccess: { deny: ["secrets/**"] } },
+    )
+    expect(result.content).toEqual([{ type: "text", text: "No matches found" }])
+    expect(result.output).toEqual([])
+  })
+
+  test("leaves a result without protected files untouched", async () => {
+    const event = grepEvent([match("app.ts", "const x = 1\n"), match(".env.example", "A=\n")])
+    const before = event.result
+    expect(await filtered(event)).toBe(before)
+  })
+
+  test("records the removal without naming the file", async () => {
+    const sink = { audit: [] as any[], events: [] as GuardEvent[] }
+    await filtered(grepEvent([match(".env", "A=1\n")]), {}, sink)
+    expect(sink.audit[0]).toMatchObject({ boundary: "tool", decision: "REDACT", action: "redact", ruleId: "file-access-deny", tool: "grep" })
+    expect(sink.events[0]).toMatchObject({ decision: "REDACT", action: "redact", applicationStatus: "applied", tool: "grep" })
+    expect(JSON.stringify(sink)).not.toContain(".env")
+  })
+
+  test("keeps every allowed line when the host content is small", async () => {
+    const result = await filtered(grepEvent([match(".env", "A=1\n"), match("app.ts", "ok\n")]))
+    expect(result.content).toBe(`Found 1 matches\n${join(root, "app.ts")}:\n  Line 1: ok\n`)
+    expect(result.metadata).toEqual({ matches: 1, truncated: false })
+  })
+
+  test("never grows past the content the host returned", async () => {
+    const many = [match(".env", "A=1\n"), ...Array.from({ length: 20 }, (_, index) => match("app.ts", "y".repeat(100), index + 1))]
+    const event = grepEvent(many, { truncated: true })
+    const content = `Found 21 matches\n${"z".repeat(500)}`
+    event.result.content = content
+    const result = await filtered(event)
+    const text = result.content as string
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(Buffer.byteLength(content))
+    expect(text).toContain("Results are truncated")
+    expect(text).not.toContain("A=1")
+    expect((result.output as unknown[]).length).toBeLessThan(20)
+  })
+
+  test.each([
+    ["no match list", "a text result"],
+    ["a match without a path", [{ line: 1, text: "DB_PASSWORD=hunter2" }]],
+  ])("withholds the whole result when it has %s", async (_, output) => {
+    const result = await filtered(grepEvent(output))
+    expect(JSON.stringify(result)).not.toContain("hunter2")
+    expect(JSON.stringify(result)).not.toContain("a text result")
+    expect(result.output).toEqual({ aegis: "BLOCKED" })
+  })
+
+  test("does nothing when pre-deny is off", async () => {
+    const event = grepEvent([match(".env", "A=1\n")])
+    const before = event.result
+    expect(await filtered(event, { fileAccess: { enabled: false } })).toBe(before)
+  })
+
+  test("refuses a grep without a path while the deny rules are unreadable", async () => {
+    await expect(guard({ fileAccess: { typo: [] } })(call("grep", { pattern: "x" }))).rejects.toThrow(
+      FILE_ACCESS_CONFIG_INVALID_MESSAGE,
+    )
+  })
+})
+
+describe("unsupported character classes", () => {
+  test.each(["id_[rd]sa", "*.[pk]em", "secret[0-9].txt", "secret]"])("rejects %s instead of matching it literally", (pattern) => {
+    const { config } = loadConfig({ fileAccess: { deny: [pattern] } })
+    expect(config.fileAccess.deny).toEqual([])
+    expect(config.fileAccess.denyIncomplete).toBe(true)
   })
 })

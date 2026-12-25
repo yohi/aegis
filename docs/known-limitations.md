@@ -56,11 +56,14 @@ Do not rely on Aegis for egress protection on a WebSocket transport.
 ## Protected File Pre-Deny
 
 The pre-deny check covers the `read` tool and a `grep` whose `path` names a
-protected file. The following are not stopped by it:
+protected file. A directory `grep` is not rejected: it reads protected files,
+and Aegis removes their lines from the result at `tool.execute.after`. The match
+limit is applied before that removal, so a truncated result can hold fewer lines
+than the limit and can indicate that protected files matched. The following are
+not covered:
 
 - Windows: not supported. Backslash paths are not matched.
 - Shell commands, such as `cat .env`.
-- A `grep` over a directory that contains a protected file.
 - File attachments and other input that does not pass through a tool.
 - `edit`, `write` and tools provided by plugins or MCP servers.
 - A copy or rename of a protected file under an unprotected name, and hard links.
