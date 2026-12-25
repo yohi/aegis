@@ -154,7 +154,8 @@ request that passes the HTTP hook is blocked (`AUDIT_WRITE_FAILED`), so a
 configuration error usually surfaces there first. In addition, when part of `deny`
 cannot be read (an unsupported or over-limit entry, a non-array, a non-object
 `fileAccess`, or an unknown key under it), Aegis cannot know what you meant to
-protect. **Every direct `read` and every `grep` is refused** until
+protect. The same holds for an unknown top-level key, because it may be a
+misspelt `fileAccess`. **Every direct `read` and every `grep` is refused** until
 it is fixed, which also covers transports that bypass the HTTP hook. The refusal
 says that the configuration is invalid and never includes the value.
 

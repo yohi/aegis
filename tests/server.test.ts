@@ -114,7 +114,7 @@ describe("native plugin entrypoint", () => {
   })
 
   test("the registered hook keeps user deny rules in Restricted Mode", async () => {
-    await preDeny({ unknownKey: true, fileAccess: { deny: ["secrets/**"] } }, async (before) => {
+    await preDeny({ limits: { maxBytes: -1 }, fileAccess: { deny: ["secrets/**"] } }, async (before) => {
       await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow("Aegis blocked this call")
       await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
     })

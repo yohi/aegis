@@ -397,9 +397,11 @@ export function validateConfig(input: unknown): ValidationResult {
 
   // Unknown keys are rejected instead of silently ignored (F-003): a typo
   // such as "toolReslt" must not disable the intended protection silently.
+  let hasUnknownKey = false
   for (const key of Object.keys(parsed)) {
     if (!KNOWN_CONFIG_KEYS.includes(key)) {
       errors.push(`unknown configuration key: ${key}`)
+      hasUnknownKey = true
     }
   }
 
@@ -537,7 +539,8 @@ export function validateConfig(input: unknown): ValidationResult {
     audit,
   }
 
-  return { valid: errors.length === 0, errors, config }
+  // An unknown key may be a misspelt `fileAccess`, so what it was meant to protect is unknown.
+  return { valid: errors.length === 0, errors, config: hasUnknownKey ? withUnknownDeny(config) : config }
 }
 
 /**

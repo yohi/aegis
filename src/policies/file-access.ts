@@ -46,12 +46,16 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
       // Only a leading `..` segment leaves the location; a name such as `..cache` does not.
       if (inside && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) inLocation.push(segments(inside))
     }
-    const hit = (rule: Rule) =>
-      rule.scope === "name"
-        ? matchSegment(rule.segments[0]!, full[full.length - 1] ?? "")
-        : rule.scope === "location"
-          ? inLocation.some((candidate) => matchSegments(rule.segments, candidate))
-          : matchSegments(rule.segments, full)
+    const hit = (rule: Rule) => {
+      switch (rule.scope) {
+        case "name":
+          return matchSegment(rule.segments[0]!, full[full.length - 1] ?? "")
+        case "location":
+          return inLocation.some((candidate) => matchSegments(rule.segments, candidate))
+        case "absolute":
+          return matchSegments(rule.segments, full)
+      }
+    }
     // User exception, then user deny, then built-in exception, then built-in deny.
     if (userAllow.some(hit)) return false
     return userDeny.some(hit) || (builtinDeny.some(hit) && !builtinAllow.some(hit))
@@ -76,8 +80,7 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
       // A linked location is one place under two names; relative rules must hold for both.
       const roots = await locationRoots()
       for (const { text, local } of readings) {
-        const expanded = text === "~" ? home : text.startsWith("~/") ? join(home, text.slice(2)) : text
-        const lexical = resolve(root, expanded)
+        const lexical = resolve(root, expandHome(text, home))
         if (matches(lexical, roots)) return true
         // Links on another environment cannot be resolved here; only the name is judged.
         if (!local) continue
@@ -101,9 +104,20 @@ interface Rule {
 }
 
 function compile(pattern: string): Rule {
+  return { segments: segments(pattern), scope: scopeOf(pattern) }
+}
+
+function scopeOf(pattern: string): Rule["scope"] {
+  if (!pattern.includes("/")) return "name"
   // A leading `/` is an absolute path and a leading `**/` means anywhere; both are matched against the whole path.
-  const scope = !pattern.includes("/") ? "name" : pattern.startsWith("/") || pattern.startsWith("**/") ? "absolute" : "location"
-  return { segments: segments(pattern), scope }
+  if (pattern.startsWith("/") || pattern.startsWith("**/")) return "absolute"
+  return "location"
+}
+
+function expandHome(path: string, home: string): string {
+  if (path === "~") return home
+  if (path.startsWith("~/")) return join(home, path.slice(2))
+  return path
 }
 
 /** The same folding OpenCode's `read` applies when it recovers a missing filename, plus case. */

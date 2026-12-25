@@ -156,7 +156,7 @@ describe("file access pre-deny", () => {
   })
 
   test("stays enabled in restricted mode and drops weakening values", async () => {
-    const raw = { fileAccess: { enabled: false, allow: [".env"] }, unknownKey: true }
+    const raw = { fileAccess: { enabled: false, allow: [".env"] }, limits: { maxBytes: -1 } }
     expect(loadConfig(raw).restricted).toBe(true)
     expect(await denied("read", { path: ".env" }, raw)).toBe(true)
   })
@@ -316,7 +316,7 @@ describe("invalid fileAccess configuration", () => {
   })
 
   test("leaves other invalid settings on the normal pre-deny rules", async () => {
-    const raw = { unknownKey: true, fileAccess: { deny: ["secrets/**"] } }
+    const raw = { limits: { maxBytes: -1 }, fileAccess: { deny: ["secrets/**"] } }
     expect(await refusal(raw, "read", { path: "secrets/db.yaml" })).toBe(FILE_ACCESS_DENIED_MESSAGE)
     expect(await refusal(raw, "read", { path: "app.ts" })).toBeUndefined()
   })
@@ -522,5 +522,22 @@ describe("unsupported character classes", () => {
     const { config } = loadConfig({ fileAccess: { deny: [pattern] } })
     expect(config.fileAccess.deny).toEqual([])
     expect(config.fileAccess.denyIncomplete).toBe(true)
+  })
+})
+
+describe("unknown top-level configuration keys", () => {
+  // Any of them may be where the deny rules were meant to go.
+  test.each([
+    ["a misspelt fileAccess", { fileAcess: { deny: ["secrets/**"] } }],
+    ["a miscased fileAccess", { FileAccess: { deny: ["secrets/**"] } }],
+    ["deny without its fileAccess wrapper", { deny: ["secrets/**"] }],
+    ["an unrelated name", { toolReslt: { enabled: true } }],
+    ["a JSON string with a misspelt fileAccess", JSON.stringify({ fileAcess: { deny: ["secrets/**"] } })],
+  ])("refuses direct reads for %s", async (_name, raw) => {
+    await expect(guard(raw)(call("read", { path: "secrets/db.yaml" }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+  })
+
+  test("keeps direct reads available for an error under a known key", async () => {
+    expect(await denied("read", { path: "app.ts" }, { limits: { maxBytes: -1 } })).toBe(false)
   })
 })
