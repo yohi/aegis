@@ -406,7 +406,7 @@ function proseTable(
     const table = { delimiter, framed, first }
     const row = rowAt(source, first, table, ctx)
     if (row.unclosed || row.counts.includes(columns.length)) return table
-    if ((leading && next.trimStart().startsWith("|")) || (trailing && next.trimEnd().endsWith("|"))) return table
+    if ((leading && next.trimStart().startsWith("|")) || (trailing && outerPipes(next).trailing)) return table
     if (!row.hasDelimiter) continue
     if (hasLaterRow(source, row.end + 2, columns.length, table, blocks, ctx)) return table
     const values = source.parts.slice(first, row.end + 1).join("")

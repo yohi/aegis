@@ -455,3 +455,20 @@ describe("whole text with a second table after a blank line", () => {
     expect(run(`id,name\n1,alice\n\n2,${OPAQUE}`).decision).toBe("ALLOW")
   })
 })
+
+describe("an escaped pipe at the end of the line under a trailing pipe header", () => {
+  for (const [name, text] of Object.entries({
+    "prose with several escaped pipes": "report\nuser | pwd |\nsee the \\| x \\| y \\|",
+    "prose under a wider header": "report\nid | user | pwd |\ntype a \\|",
+  })) {
+    test(`${name} does not prove a table`, () => {
+      expect(run(text).decision).toBe("ALLOW")
+    })
+  }
+
+  test("a row whose last cell ends with an escaped pipe is redacted", () => {
+    const result = run(`report\nuser | pwd |\nalice | ${OPAQUE}\\|`)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+})
