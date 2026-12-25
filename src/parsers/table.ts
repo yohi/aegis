@@ -126,15 +126,39 @@ function tableColumnDecision(name: string, ctx: InspectContext): "REDACT" | "BLO
  * gives no header row to rely on.
  */
 export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: InspectContext): boolean {
-  return text.split(/\r\n|\r|\n/).some((line) => {
-    checkDeadline(ctx)
-    return line.split(delimiter).some((cell) => {
-      const name = cell.trim().replace(/^["']+|["']+$/g, "").trim()
-      // These characters mark a command or a pattern, not a column label.
-      if (name === "" || /[\^\\;&<>]/.test(name)) return false
-      return tableColumnDecision(name, ctx) !== undefined
-    })
-  })
+  let cellStart = 0
+  let cellsScanned = 0
+
+  const isSensitiveCell = (end: number): boolean => {
+    accountWork(ctx, 64)
+    if ((cellsScanned++ & 63) === 0) checkDeadline(ctx)
+
+    let start = cellStart
+    while (start < end && /\s/.test(text[start]!)) start++
+    while (end > start && /\s/.test(text[end - 1]!)) end--
+
+    while (start < end && (text[start] === '"' || text[start] === "'")) start++
+    while (end > start && (text[end - 1] === '"' || text[end - 1] === "'")) end--
+
+    while (start < end && /\s/.test(text[start]!)) start++
+    while (end > start && /\s/.test(text[end - 1]!)) end--
+    if (start === end) return false
+
+    const name = text.slice(start, end)
+    // These characters mark a command or a pattern, not a column label.
+    if (/[\^\\;&<>]/.test(name)) return false
+    return tableColumnDecision(name, ctx) !== undefined
+  }
+
+  for (let index = 0; index < text.length; index++) {
+    if ((index & 4095) === 0) checkDeadline(ctx)
+    const ch = text[index]
+    if (ch !== delimiter && ch !== "\r" && ch !== "\n") continue
+    if (isSensitiveCell(index)) return true
+    if (ch === "\r" && text[index + 1] === "\n") index++
+    cellStart = index + 1
+  }
+  return isSensitiveCell(text.length)
 }
 
 /** A header cell in prose is one word, or a name that a rule configures. */
