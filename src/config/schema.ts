@@ -23,6 +23,14 @@ export interface CustomPatternConfig {
   readonly category: string
 }
 
+export interface FileAccessConfig {
+  readonly enabled: boolean
+  readonly deny: readonly string[]
+  readonly allow: readonly string[]
+  /** Set by validation when part of the deny intent could not be read. Not a configuration key. */
+  readonly denyIncomplete?: boolean
+}
+
 export interface AegisConfig {
   readonly enabled: boolean
   readonly toolResult: {
@@ -31,6 +39,7 @@ export interface AegisConfig {
   readonly http: {
     readonly enabled: boolean
   }
+  readonly fileAccess: FileAccessConfig
   readonly sensitiveSources: Readonly<Record<string, SensitiveSourceConfig>>
   readonly fieldRules: Readonly<Record<string, Decision>>
   readonly pathRules: Readonly<Record<string, Decision>>
@@ -98,6 +107,7 @@ export function defaultConfig(): AegisConfig {
     },
     allowlist: {},
     customPatterns: {},
+    fileAccess: { enabled: true, deny: [], allow: [] },
     limits: {
       maxBytes: DEFAULT_MAX_BYTES,
       maxWorkBytes: DEFAULT_MAX_WORK_BYTES,
@@ -220,6 +230,7 @@ const KNOWN_CONFIG_KEYS: readonly string[] = [
   "enabled",
   "toolResult",
   "http",
+  "fileAccess",
   "sensitiveSources",
   "fieldRules",
   "pathRules",
@@ -230,6 +241,59 @@ const KNOWN_CONFIG_KEYS: readonly string[] = [
   "failure",
   "audit",
 ]
+
+const MAX_FILE_PATTERNS = 256
+const MAX_FILE_PATTERN_LENGTH = 512
+
+/**
+ * The pattern language is names, `*`, `?` and `**`. Forms that would be accepted and then never match, or match
+ * something else than they read as, are refused.
+ */
+function isSupportedFilePattern(pattern: unknown): pattern is string {
+  if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > MAX_FILE_PATTERN_LENGTH) return false
+  if (pattern.startsWith("~") || pattern.startsWith("!") || pattern.endsWith("/") || /[\\{}[\]\0]/.test(pattern)) return false
+  const parts = pattern.split("/")
+  return !parts.includes("..") && parts.some((part) => part !== "" && part !== ".")
+}
+
+/** Errors name the list and position only, never the rejected value. */
+function validateFileAccess(value: unknown, errors: string[]): FileAccessConfig {
+  const result: { enabled: boolean; deny: string[]; allow: string[]; denyIncomplete?: boolean } = {
+    enabled: true,
+    deny: [],
+    allow: [],
+  }
+  if (value === undefined) return result
+  if (!isObject(value)) {
+    errors.push("fileAccess must be an object")
+    result.denyIncomplete = true
+    return result
+  }
+  for (const key of Object.keys(value)) {
+    if (key === "enabled" || key === "deny" || key === "allow") continue
+    errors.push(`unknown configuration key: fileAccess.${key}`)
+    // It may be a misspelt `deny`.
+    result.denyIncomplete = true
+  }
+  if (isBoolean(value.enabled)) result.enabled = value.enabled
+  else if (value.enabled !== undefined) errors.push("fileAccess.enabled must be a boolean")
+  for (const key of ["deny", "allow"] as const) {
+    const list: unknown = value[key]
+    if (list === undefined) continue
+    const before = errors.length
+    if (!Array.isArray(list)) {
+      errors.push(`fileAccess.${key} must be an array of path patterns`)
+    } else {
+      if (list.length > MAX_FILE_PATTERNS) errors.push(`fileAccess.${key} has more than ${MAX_FILE_PATTERNS} patterns`)
+      list.slice(0, MAX_FILE_PATTERNS).forEach((item: unknown, index) => {
+        if (isSupportedFilePattern(item)) result[key].push(item)
+        else errors.push(`fileAccess.${key}[${index}] is not a supported path pattern`)
+      })
+    }
+    if (key === "deny" && errors.length !== before) result.denyIncomplete = true
+  }
+  return result
+}
 
 /**
  * Validates a decision record and normalizes keys to lowercase so that the
@@ -298,6 +362,11 @@ function validateStringArray(
   return value
 }
 
+/** For a configuration that was supplied but cannot be read: which paths it protects is unknown. */
+export function withUnknownDeny(config: AegisConfig): AegisConfig {
+  return { ...config, fileAccess: { ...config.fileAccess, denyIncomplete: true } }
+}
+
 export function validateConfig(input: unknown): ValidationResult {
   const errors: string[] = []
   const defaults = defaultConfig()
@@ -312,20 +381,27 @@ export function validateConfig(input: unknown): ValidationResult {
       parsed = JSON.parse(input) as Record<string, unknown>
     } catch {
       errors.push("config string is not valid JSON")
-      return { valid: false, errors, config: defaults }
+      return { valid: false, errors, config: withUnknownDeny(defaults) }
+    }
+    // Valid JSON that is not an object (`null`, an array, a scalar) says nothing about what to protect.
+    if (!isObject(parsed)) {
+      errors.push("config string must hold a JSON object")
+      return { valid: false, errors, config: withUnknownDeny(defaults) }
     }
   } else if (isObject(input)) {
     parsed = input
   } else {
     errors.push("config must be an object or JSON string")
-    return { valid: false, errors, config: defaults }
+    return { valid: false, errors, config: withUnknownDeny(defaults) }
   }
 
   // Unknown keys are rejected instead of silently ignored (F-003): a typo
   // such as "toolReslt" must not disable the intended protection silently.
+  let hasUnknownKey = false
   for (const key of Object.keys(parsed)) {
     if (!KNOWN_CONFIG_KEYS.includes(key)) {
       errors.push(`unknown configuration key: ${key}`)
+      hasUnknownKey = true
     }
   }
 
@@ -426,6 +502,7 @@ export function validateConfig(input: unknown): ValidationResult {
     errors.push("audit.path is required when audit.enabled is true")
   }
 
+  const fileAccess = validateFileAccess(parsed.fileAccess, errors)
   const sensitiveSources = validateSensitiveSources(parsed.sensitiveSources, errors)
   const fieldRules = validateDecisionRecord(parsed.fieldRules, "fieldRules", errors)
   const pathRules = validateDecisionRecord(parsed.pathRules, "pathRules", errors)
@@ -450,6 +527,7 @@ export function validateConfig(input: unknown): ValidationResult {
     enabled,
     toolResult,
     http,
+    fileAccess,
     sensitiveSources,
     fieldRules,
     pathRules,
@@ -461,7 +539,8 @@ export function validateConfig(input: unknown): ValidationResult {
     audit,
   }
 
-  return { valid: errors.length === 0, errors, config }
+  // An unknown key may be a misspelt `fileAccess`, so what it was meant to protect is unknown.
+  return { valid: errors.length === 0, errors, config: hasUnknownKey ? withUnknownDeny(config) : config }
 }
 
 /**
@@ -502,6 +581,13 @@ function restrictConfig(config: AegisConfig): AegisConfig {
     enabled: true,
     toolResult: { enabled: true },
     http: { enabled: true },
+    // User deny rules only strengthen protection; exceptions and the off switch do not survive.
+    fileAccess: {
+      enabled: true,
+      deny: config.fileAccess.deny,
+      allow: [],
+      ...(config.fileAccess.denyIncomplete ? { denyIncomplete: true } : {}),
+    },
     limits: {
       maxBytes: Math.min(config.limits.maxBytes, DEFAULT_MAX_BYTES),
       maxWorkBytes: Math.min(config.limits.maxWorkBytes, DEFAULT_MAX_WORK_BYTES),

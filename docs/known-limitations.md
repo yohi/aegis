@@ -37,7 +37,58 @@ Tool Result redaction happens at the `tool.execute.after` hook. OpenCode may per
 
 ## WebSocket
 
-WebSocket frames are out of scope for fail-closed protection. `experimental.ws.send` may perform best-effort redaction, but no guarantee is provided.
+Aegis does not inspect WebSocket traffic. These are separate facts:
+
+- **Host API:** OpenCode 2.5.1 offers `session` hooks named
+  `experimental.ws.handshake`, `experimental.ws.send` and
+  `experimental.ws.receive`.
+- **Aegis:** none of them is registered. Only `session.http.request` inspects
+  outgoing requests, and the host does not call it for WebSocket frames.
+- **Transport in use:** the host uses a WebSocket only when the model is
+  configured for that transport and the calling session path supports it. Aegis
+  does not detect or report which transport a request took.
+- **What still applies:** Tool Result inspection and protected file pre-deny run
+  before transport is chosen. Prompts, attachments, system text and history sent
+  over a WebSocket are not inspected at send time.
+
+Do not rely on Aegis for egress protection on a WebSocket transport.
+
+## Protected File Pre-Deny
+
+The pre-deny check covers the `read` tool and a `grep` whose `path` names a
+protected file. A directory `grep` is not rejected: it reads protected files,
+and Aegis removes their lines from the result at `tool.execute.after`. The match
+limit is applied before that removal, so a truncated result can hold fewer lines
+than the limit and can indicate that protected files matched. The following are
+not covered:
+
+- Windows: not supported. Backslash paths are not matched.
+- Shell commands, such as `cat .env`.
+- File attachments and other input that does not pass through a tool.
+- `edit`, `write` and tools provided by plugins or MCP servers.
+- A copy or rename of a protected file under an unprotected name, and hard links.
+- A file that changes, or a link that is replaced, between the check and the
+  read.
+- Symlinks on another environment (`machine:/path`), which only the name is
+  checked against.
+- Code Mode's `Bun.file`, available with the `full_codemode` flag. It reads
+  without calling the `read` tool or its hooks.
+- Another plugin whose `execute.before` hook runs after Aegis's and rewrites the
+  call's input.
+
+The last two are taken from the OpenCode 2.5.1 sources and have not been
+exercised.
+
+Relative paths are resolved against the plugin's project location, not a
+session's working directory. With the `machines` flag, a session can change its
+working directory with `cd`; a relative link or a rule containing `/` may then
+be judged against the wrong file. Rules on file names alone still apply. This is
+also from the sources and not exercised. `machines` and `full_codemode` are off
+by default in OpenCode releases and on by default in local and dev builds.
+
+Their results still go through the existing Tool Result and HTTP inspection,
+which does not recognize every value in such a file. For example, `DB_PASSWORD`
+is not one of the built-in field names.
 
 ## Background Shell
 

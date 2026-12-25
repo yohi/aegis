@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import AegisPlugin, { resolveAuditConfiguration } from "../src/server"
 import { defaultConfig } from "../src/config/schema"
+import { FILE_ACCESS_CONFIG_INVALID_MESSAGE, FILE_ACCESS_DENIED_MESSAGE } from "../src/hooks/file-access"
 import { PolicyEngine } from "../src/policies/engine"
 
 describe("native plugin entrypoint", () => {
@@ -37,6 +41,158 @@ describe("native plugin entrypoint", () => {
     expect(unreadableLowerSource.state).toBe("disabled")
   })
 
+  async function preDeny(
+    config: unknown,
+    run: (
+      before: (tool: string, input: unknown) => unknown,
+      hooks: string[],
+      http: (event: unknown) => unknown,
+      after: (event: unknown) => unknown,
+    ) => Promise<void>,
+    external?: string,
+  ) {
+    const location = mkdtempSync(join(tmpdir(), "aegis-entry-"))
+    const toolHooks = new Map<string, (event: unknown) => unknown>()
+    const originalError = console.error
+    console.error = () => {}
+    const previous = process.env.AEGIS_CONFIG_PATH
+    delete process.env.AEGIS_CONFIG_PATH
+    const sessionHooks = new Map<string, (event: unknown) => unknown>()
+    try {
+      if (external !== undefined) {
+        process.env.AEGIS_CONFIG_PATH = join(location, "external.json")
+        if (external !== "<missing>") writeFileSync(process.env.AEGIS_CONFIG_PATH, external)
+      }
+      mkdirSync(join(location, "secrets"))
+      for (const name of [".env", "app.ts", "secrets/db.yaml"]) writeFileSync(join(location, name), "synthetic\n")
+      symlinkSync(join(location, ".env"), join(location, "innocent.txt"))
+      await AegisPlugin.setup({
+        options: { config },
+        location: { directory: location },
+        tool: { hook: async (name: string, callback: (event: unknown) => unknown) => toolHooks.set(name, callback) },
+        session: { hook: async (name: string, callback: (event: unknown) => unknown) => sessionHooks.set(name, callback) },
+      } as any)
+      await run(
+        (tool, input) => toolHooks.get("execute.before")!({ tool, input, sessionID: "ses_0123456789abcdef" }),
+        [...toolHooks.keys(), ...sessionHooks.keys()],
+        (event) => sessionHooks.get("http.request")!(event),
+        (event) => toolHooks.get("execute.after")!(event),
+      )
+    } finally {
+      console.error = originalError
+      if (previous === undefined) delete process.env.AEGIS_CONFIG_PATH
+      else process.env.AEGIS_CONFIG_PATH = previous
+      rmSync(location, { recursive: true, force: true })
+    }
+  }
+
+  test("the registered post-execution hook removes protected files from a directory grep", async () => {
+    await preDeny({}, async (_before, _hooks, _http, after) => {
+      const event = {
+        status: "completed",
+        tool: "grep",
+        sessionID: "ses_0123456789abcdef",
+        input: { pattern: "x" },
+        result: {
+          output: [{ entry: { path: ".env", type: "file" }, line: 1, offset: 0, text: "DB_PASSWORD=hunter2", submatches: [] }],
+          content: "Found 1 matches\n.env:\n  Line 1: DB_PASSWORD=hunter2",
+          metadata: { matches: 1, truncated: false },
+        },
+      }
+      await after(event)
+      expect(JSON.stringify(event.result)).not.toContain("hunter2")
+    })
+  })
+
+  test("the registered pre-execution hook rejects protected reads and lets ordinary ones run", async () => {
+    await preDeny({}, async (before) => {
+      await expect(Promise.resolve(before("read", { path: ".env" }))).rejects.toThrow("Aegis blocked this call")
+      // Only the plugin's location makes this relative link resolve to the protected file.
+      await expect(Promise.resolve(before("read", { path: "innocent.txt" }))).rejects.toThrow("Aegis blocked this call")
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    })
+  })
+
+  test("the registered hook keeps user deny rules in Restricted Mode", async () => {
+    await preDeny({ limits: { maxBytes: -1 }, fileAccess: { deny: ["secrets/**"] } }, async (before) => {
+      await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow("Aegis blocked this call")
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    })
+  })
+
+  const unreadable: [string, unknown, string | undefined][] = [
+    ["a missing external file", undefined, "<missing>"],
+    ["an external file that is not JSON", undefined, '{"fileAccess":{"deny":["secrets/**"]},'],
+    ["an external null", undefined, "null"],
+    ["an external array", undefined, '[{"fileAccess":{}}]'],
+    ["an options string that is not JSON", '{"fileAccess":', undefined],
+    ["an options string holding null", "null", undefined],
+    ["an options string holding an array", "[]", undefined],
+    ["an options number", 7, undefined],
+  ]
+
+  // Audit is unavailable or disabled in every one of these states, so the refusal must not depend on it.
+  test.each(unreadable)("refuses direct reads after %s (F-047-02)", async (_name, config, external) => {
+    await preDeny(config, async (before, hooks) => {
+      expect(hooks).toEqual(["execute.before", "execute.after", "http.request"])
+      for (const path of ["secrets/db.yaml", "app.ts"]) {
+        await expect(Promise.resolve(before("read", { path }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+      }
+      await expect(Promise.resolve(before("grep", { pattern: "x", path: "app.ts" }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+    }, external)
+  })
+
+  test("valid plugin options are not affected by a broken lower-priority source (F-047-02)", async () => {
+    await preDeny({ fileAccess: { deny: ["secrets/**"] } }, async (before) => {
+      await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow(FILE_ACCESS_DENIED_MESSAGE)
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    }, "{ broken")
+  })
+
+  test("an unspecified configuration keeps the ordinary rules (F-047-02)", async () => {
+    await preDeny(undefined, async (before) => {
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    })
+  })
+
+  // The file must hold the object itself; unlike a plugin option, a JSON string inside it is not decoded.
+  const wrapped: [string, object][] = [
+    ["deny rules", { fileAccess: { deny: ["secrets/**"] } }],
+    ["the pre-deny switched off", { fileAccess: { enabled: false } }],
+    ["the plugin switched off", { enabled: false }],
+  ]
+
+  test.each(wrapped)("treats an external file holding a string of %s as unreadable (F-047-02-R1)", async (_name, inner) => {
+    await preDeny(undefined, async (before, hooks, http) => {
+      expect(hooks).toEqual(["execute.before", "execute.after", "http.request"])
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+      await expect(Promise.resolve(before("grep", { pattern: "x", path: "app.ts" }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+
+      const event: any = {
+        request: new Request("http://127.0.0.1/v1/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: '{"prompt":"synthetic"}',
+        }),
+      }
+      await http(event)
+      expect(((await event.response?.json()) as { error: { code: string } } | undefined)?.error.code).toBe("AUDIT_WRITE_FAILED")
+    }, JSON.stringify(JSON.stringify(inner)))
+  })
+
+  const supplied: [string, unknown, string][] = [
+    ["a direct external object", undefined, '{"fileAccess":{"deny":["secrets/**"]}}'],
+    ["an options object over a wrapped external file", { fileAccess: { deny: ["secrets/**"] } }, '"{}"'],
+    ["an options JSON string over a wrapped external file", '{"fileAccess":{"deny":["secrets/**"]}}', '"{}"'],
+  ]
+
+  test.each(supplied)("applies the rules of %s (F-047-02-R1)", async (_name, config, external) => {
+    await preDeny(config, async (before) => {
+      await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow(FILE_ACCESS_DENIED_MESSAGE)
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    }, external)
+  })
+
   test("registers enforcement hooks without exposing unscoped event RPC", async () => {
     const toolHooks = new Map<string, (event: unknown) => void>()
     const sessionHooks = new Map<string, (event: unknown) => void>()
@@ -53,6 +209,7 @@ describe("native plugin entrypoint", () => {
       },
     }
     await AegisPlugin.setup(ctx as any)
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
     expect(rpcRegistrations).toBe(0)
@@ -233,6 +390,7 @@ describe("native plugin entrypoint", () => {
       session: { hook: async (name: string, callback: unknown) => sessionHooks.set(name, callback) },
       rpc: { register: async () => { throw new Error("synthetic RPC registration failure") } },
     } as any)
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
   })
@@ -277,6 +435,7 @@ describe("native plugin entrypoint", () => {
       session: { hook: async (name: string, callback: (event: unknown) => void) => sessionHooks.set(name, callback) },
     }
     await AegisPlugin.setup(ctx as any)
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
   })
@@ -312,6 +471,7 @@ describe("native plugin entrypoint", () => {
     } finally {
       console.error = originalError
     }
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
   })

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs"
 import type { Plugin as OpenCodePlugin } from "@opencode/plugin"
-import { loadConfig, validateConfig } from "./config/schema"
+import { loadConfig, validateConfig, withUnknownDeny } from "./config/schema"
 import { recordEvidence } from "./utils/evidence"
 import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
 import { createToolGuard } from "./hooks/tool"
 import { createHttpGuard } from "./hooks/http"
+import { createFileAccessGuard, createFileAccessResultFilter, fileAccessWarnings } from "./hooks/file-access"
 import { createGuardHistory } from "./guard-history"
 
 export type ExternalConfigResult =
@@ -25,7 +26,9 @@ export function readExternalConfig(): ExternalConfigResult {
   const env = process.env.AEGIS_CONFIG_PATH
   if (!env) return { kind: "unset" }
   try {
-    return { kind: "loaded", value: JSON.parse(readFileSync(env, "utf8")) }
+    const value: unknown = JSON.parse(readFileSync(env, "utf8"))
+    // Only plugin options may arrive as a JSON string. Decoding one from a file again would accept it as an object.
+    return typeof value === "string" ? { kind: "unreadable" } : { kind: "loaded", value }
   } catch {
     return { kind: "unreadable" }
   }
@@ -90,7 +93,11 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
     const auditConfiguration = resolveAuditConfiguration(optionsConfig, externalConfig)
     const rawConfig = auditConfiguration.input ?? {}
 
-    const { config, restricted } = loadConfig(rawConfig)
+    const loaded = loadConfig(rawConfig)
+    const { restricted } = loaded
+    // A selected source that yielded nothing is not the same as no configuration: its deny rules are unknown.
+    const lost = auditConfiguration.source !== "none" && (auditConfiguration.input === undefined || auditConfiguration.input === null)
+    const config = lost ? withUnknownDeny(loaded.config) : loaded.config
 
     const audit = auditConfiguration.state === "invalid"
         ? { record: () => { throw new Error("Audit unavailable because configuration is invalid") } }
@@ -142,7 +149,27 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
       }
     }
 
+    for (const warning of fileAccessWarnings(config, process.platform)) {
+      try {
+        console.error(warning)
+      } catch {
+        // Warning delivery is best-effort; enforcement does not depend on it.
+      }
+    }
+    const fileAccessOptions = {
+      config,
+      directory: ctx.location?.directory ?? process.cwd(),
+      audit,
+      notify: recordEvent,
+    }
+    const fileAccessGuard = createFileAccessGuard(fileAccessOptions)
+    const fileAccessResultFilter = createFileAccessResultFilter(fileAccessOptions)
+    await ctx.tool.hook("execute.before", async (event: unknown) => {
+      await fileAccessGuard(event as Parameters<typeof fileAccessGuard>[0])
+    })
     await ctx.tool.hook("execute.after", async (event: unknown) => {
+      // Protected files are removed first, so their lines are never inspected, traced or reported.
+      await fileAccessResultFilter(event as Parameters<typeof fileAccessResultFilter>[0])
       const guard = createToolGuard(engine, audit, recordEvent, recordInspection)
       await guard(event as any)
     })

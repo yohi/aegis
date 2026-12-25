@@ -43,10 +43,11 @@ declare module "@opencode/plugin" {
   export namespace Plugin {
     export interface Context {
       readonly options: Readonly<Record<string, unknown>>
+      readonly location?: { readonly directory: string }
       readonly tool: {
-        readonly hook: (
-          name: "execute.after",
-          callback: (event: import("@opencode/plugin/promise/tool").ToolHooks["execute.after"]) => Promise<void> | void,
+        readonly hook: <Name extends "execute.before" | "execute.after">(
+          name: Name,
+          callback: (event: import("@opencode/plugin/promise/tool").ToolHooks[Name]) => Promise<void> | void,
         ) => Promise<unknown>
       }
       readonly session: {
@@ -90,6 +91,14 @@ declare module "@opencode/plugin/promise/session" {
 
 declare module "@opencode/plugin/promise/tool" {
   export interface ToolHooks {
+    readonly "execute.before": {
+      tool: string
+      readonly sessionID?: string
+      readonly agent?: string
+      readonly messageID?: string
+      readonly id?: string
+      input: unknown
+    }
     readonly "execute.after":
       | {
           readonly status: "completed"
