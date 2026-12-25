@@ -205,6 +205,30 @@ describe("Markdown tables that follow prose", () => {
     expect(run(`${PROSE}\nuser | password\nalice \\| ${OPAQUE}`).decision).toBe("BLOCK")
   })
 
+  // Without a separator row, outer pipes or a later row can prove the table
+  // when the first data row has another column count.
+  for (const [name, text] of Object.entries({
+    "outer pipes and a short first row": `${PROSE}\n| user | password |\n| alice |\n| bob | ${OPAQUE} |`,
+    "outer pipes and a long only row": `${PROSE}\n| user | password |\n| alice | x | ${OPAQUE} |`,
+    "a later matching pipe row": `${PROSE}\nuser | password\nalice | x | y\nbob | ${OPAQUE}`,
+    "a later matching comma row": `${PROSE}\nid,pwd\n1,x,extra\n2,${OPAQUE}`,
+    "a later matching row of a second header": `${PROSE}\nid,pwd\nid,pwd,note\na,b,c,d\n2,x,${OPAQUE}`,
+  })) {
+    test(`a mismatched first row blocks with ${name}`, () => {
+      expect(run(text).decision).toBe("BLOCK")
+    })
+  }
+
+  for (const [name, text] of Object.entries({
+    "a line without outer pipes": `${PROSE}\n| user | password |\nsee a | b | c`,
+    "a matching row after the block ends": `${PROSE}\nid,pwd\n1,x,extra\ndone\n2,x`,
+    "a matching row after a line without the delimiter": `${PROSE}\nid,pwd\ndone\n2,x`,
+  })) {
+    test(`${name} does not prove a table`, () => {
+      expect(run(text).decision).toBe("ALLOW")
+    })
+  }
+
   test("a BLOCK rule blocks", () => {
     const text = `${PROSE}\n| id | internalCode |\n|---|---|\n| 1 | ${OPAQUE} |`
     expect(run(text, { fieldRules: { internalcode: "BLOCK" } }).decision).toBe("BLOCK")

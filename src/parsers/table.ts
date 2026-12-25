@@ -191,11 +191,68 @@ interface ProseTable {
   readonly framed: boolean
 }
 
-/** The table that starts at this header line. The header must name a column to
- * protect, and the next line must have as many cells. A Markdown separator row
- * proves a table, so its header cells need not look like column labels.
+/** The lines with the delimiter from one line to the end of their block, and
+ * the last line that has each cell count.
  */
-function proseTable(header: string, next: string, ctx: InspectContext): ProseTable | undefined {
+interface Block {
+  readonly end: number
+  readonly lastLine: ReadonlyMap<number, number>
+}
+
+/** An escaped pipe is data, so the first count leaves it out. The second takes
+ * it as a delimiter: a row that matches only that way is still a table row, and
+ * the inspection then fails closed.
+ */
+function rowCellCounts(line: string, { delimiter, framed }: ProseTable): [number, number] {
+  const body = framed ? splitFrame(line)[1] : line
+  if (delimiter === ",") {
+    const count = cellCount(body, delimiter)
+    return [count, count]
+  }
+  const masked = line.replaceAll("\\|", ESCAPED_PIPE)
+  return [(framed ? splitFrame(masked)[1] : masked).split("|").length, cellCount(body, delimiter)]
+}
+
+/** True when a line at or after `from` in the same block has this many cells.
+ * A block is read once for each layout, so many header candidates stay linear.
+ */
+function hasLaterRow(
+  parts: readonly string[],
+  from: number,
+  count: number,
+  table: ProseTable,
+  blocks: Map<string, Block>,
+  ctx: InspectContext,
+): boolean {
+  const layout = `${table.delimiter}${table.framed}`
+  let block = blocks.get(layout)
+  if (!block || from > block.end) {
+    const lastLine = new Map<number, number>()
+    let end = from
+    for (; end < parts.length && parts[end].includes(table.delimiter); end += 2) {
+      if ((end & 1023) === 0) checkDeadline(ctx)
+      for (const cells of rowCellCounts(parts[end], table)) lastLine.set(cells, end)
+    }
+    block = { end: end - 2, lastLine }
+    blocks.set(layout, block)
+  }
+  return (block.lastLine.get(count) ?? -1) >= from
+}
+
+/** The table that starts at the header line `parts[index]`. The header must name
+ * a column to protect, and the next line must have as many cells. Without that,
+ * outer pipes on both lines or a later row with as many cells show a table. A
+ * Markdown separator row proves a table, so its header cells need not look like
+ * column labels.
+ */
+function proseTable(
+  parts: readonly string[],
+  index: number,
+  blocks: Map<string, Block>,
+  ctx: InspectContext,
+): ProseTable | undefined {
+  const header = parts[index]
+  const next = parts[index + 2]
   for (const delimiter of [",", "|"] as const) {
     if (!header.includes(delimiter)) continue
     const framed = delimiter === "|" && header.trimStart().startsWith("|")
@@ -209,10 +266,10 @@ function proseTable(header: string, next: string, ctx: InspectContext): ProseTab
     const separator = delimiter === "|" && cells(next).every((cell) => SEPARATOR_CELL.test(cell))
     if (!separator && !names.every((name) => isColumnLabel(name, ctx))) continue
     if (!names.some((name) => tableColumnDecision(name, ctx) !== undefined)) continue
-    // An escaped pipe is data, so count the cells without it. A row that matches
-    // only by counting it is still a table: the inspection then fails closed.
-    if ((delimiter === "|" && cells(next).length === names.length) ||
-      cellCount(framed ? splitFrame(next)[1] : next, delimiter) === names.length) return { delimiter, framed }
+    const table = { delimiter, framed }
+    if (rowCellCounts(next, table).includes(names.length)) return table
+    if (framed && next.trimStart().startsWith("|")) return table
+    if (next.includes(delimiter) && hasLaterRow(parts, index + 4, names.length, table, blocks, ctx)) return table
   }
   return undefined
 }
@@ -249,9 +306,10 @@ export function inspectProseTables(text: string, ctx: InspectContext, findings: 
   const parts = text.split(/(\r\n|\r|\n)/)
   let output = ""
   let copied = 0
+  const blocks = new Map<string, Block>()
   for (let i = 0; i + 2 < parts.length; i += 2) {
     if ((i & 1023) === 0) checkDeadline(ctx)
-    const table = proseTable(parts[i], parts[i + 2], ctx)
+    const table = proseTable(parts, i, blocks, ctx)
     if (!table) continue
     if (ctx.databaseSource) throw new InspectionBlocked("database_mixed_content_unverifiable")
     let last = i + 2
