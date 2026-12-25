@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { defaultConfig } from "../../src/config/schema"
 import type { AegisConfig } from "../../src/config/schema"
 import { detectFormat } from "../../src/parsers/format"
+import { REDACTED } from "../../src/parsers/markers"
 import { PolicyEngine } from "../../src/policies/engine"
 
 const OPAQUE = "opaque-value-7731"
@@ -147,4 +148,57 @@ describe("tables that follow prose", () => {
       .evaluateValue({ id: 1, note: `${PROSE}\nid,pwd\n1,${OPAQUE}` }, { sourceId: "users" })
     expect(result.decision).toBe("BLOCK")
   })
+})
+
+describe("Markdown tables that follow prose", () => {
+  const PROSE = "the report follows"
+
+  function content(text: string, config: Partial<AegisConfig> = {}) {
+    const result = run(text, config)
+    return { decision: result.decision, text: JSON.parse(String(result.value)).input[0].content as string }
+  }
+
+  test("redacts the column and keeps the frame and the separator row", () => {
+    const table = (cell: string) => `${PROSE}\n\n| id | pwd |\n|----|:---:|\n| 1 |${cell}|\n\ndone`
+    expect(content(table(` ${OPAQUE} `))).toEqual({ decision: "REDACT", text: table(REDACTED) })
+  })
+
+  test("keeps the separator row of a table without outer pipes", () => {
+    const table = (cell: string) => `${PROSE}\nid | pwd\n---|---\n1 |${cell}`
+    expect(content(table(` ${OPAQUE}`))).toEqual({ decision: "REDACT", text: table(REDACTED) })
+  })
+
+  for (const [name, text] of Object.entries({
+    "without a separator row": `${PROSE}\n|id|pwd|\n|1|${OPAQUE}|`,
+    "with a header of several words": `${PROSE}\n| id | User password |\n|---|---|\n| 1 | ${OPAQUE} |`,
+    "with an escaped pipe": `${PROSE}\n| note | pwd |\n|---|---|\n| a \\| b | ${OPAQUE} |`,
+    "without trailing pipes": `${PROSE}\n| id | pwd\n|---|---\n| 1 | ${OPAQUE}`,
+    "that is indented": `${PROSE}\n  | id | pwd |\n  |---|---|\n  | 1 | ${OPAQUE} |`,
+    "with CRLF": `${PROSE}\r\n| id | pwd |\r\n|---|---|\r\n| 1 | ${OPAQUE} |`,
+  })) {
+    test(`redacts a table ${name}`, () => {
+      const result = content(text)
+      expect(result.decision).toBe("REDACT")
+      expect(result.text).not.toContain(OPAQUE)
+    })
+  }
+
+  test("a BLOCK rule blocks", () => {
+    const text = `${PROSE}\n| id | internalCode |\n|---|---|\n| 1 | ${OPAQUE} |`
+    expect(run(text, { fieldRules: { internalcode: "BLOCK" } }).decision).toBe("BLOCK")
+  })
+
+  test("a row with another column count blocks", () => {
+    expect(run(`${PROSE}\n| id | pwd |\n|---|---|\n| 1 | ${OPAQUE} | extra |`).decision).toBe("BLOCK")
+  })
+
+  for (const [name, text] of Object.entries({
+    "no protected column": `${PROSE}\n| id | name |\n|---|---|\n| 1 | alice |`,
+    "a union type": `type Key =\n  | "password"\n  | "token"`,
+    "a continued pipeline": `run it:\n  | grep token | wc\n  | sort | uniq`,
+  })) {
+    test(`${name} stays unchanged`, () => {
+      expect(run(text).decision).toBe("ALLOW")
+    })
+  }
 })

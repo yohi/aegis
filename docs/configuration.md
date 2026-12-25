@@ -183,7 +183,8 @@ Aegis without `fileAccess` treat the key as unknown and start in Restricted Mode
   its name; the default `fieldRules` redact names such as `password`.
   The same applies to a comma or pipe table that follows other text, when every
   header cell is one word or a configured name, one of them is protected, and
-  the next line has as many cells.
+  the next line has as many cells. A Markdown table with a separator row may
+  have header cells of several words.
 - `allowlist`: per-source allowlist of permitted column/field names.
 - `customPatterns`: map of named regex patterns with a category.
 

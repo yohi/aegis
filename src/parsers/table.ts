@@ -148,18 +148,66 @@ function cellCount(line: string, delimiter: "," | "|"): number {
   return (delimiter === "," ? line.replace(/"[^"]*"/g, "") : line).split(delimiter).length
 }
 
-/** The delimiter of a table that starts at this header line. The header must
- * name a column to protect, and the next line must have as many cells.
+const SEPARATOR_CELL = /^\s*:?-+:?\s*$/
+/** Takes the place of an escaped pipe, which is data. */
+const ESCAPED_PIPE = "\\\u0000"
+
+/** A Markdown row split into the outer pipes and the cells between them. */
+function splitFrame(line: string): [string, string, string] {
+  const first = line.length - line.trimStart().length
+  const start = line[first] === "|" ? first + 1 : 0
+  let end = line.trimEnd().length
+  end = end > start && line[end - 1] === "|" && line[end - 2] !== "\\" ? end - 1 : line.length
+  return [line.slice(0, start), line.slice(start, end), line.slice(end)]
+}
+
+interface ProseTable {
+  readonly delimiter: "," | "|"
+  /** True for a Markdown table with outer pipes. */
+  readonly framed: boolean
+}
+
+/** The table that starts at this header line. The header must name a column to
+ * protect, and the next line must have as many cells. A Markdown separator row
+ * proves a table, so its header cells need not look like column labels.
  */
-function proseTableDelimiter(header: string, next: string, ctx: InspectContext): "," | "|" | undefined {
+function proseTable(header: string, next: string, ctx: InspectContext): ProseTable | undefined {
   for (const delimiter of [",", "|"] as const) {
     if (!header.includes(delimiter)) continue
-    const names = header.split(delimiter).map((cell) => cell.trim().replace(/^"(.*)"$/, "$1").trim())
-    if (!names.every((name) => isColumnLabel(name, ctx))) continue
+    const framed = delimiter === "|" && header.trimStart().startsWith("|")
+    const cells = (line: string) => {
+      if (delimiter === ",") return line.split(delimiter)
+      const masked = line.replaceAll("\\|", ESCAPED_PIPE)
+      return (framed ? splitFrame(masked)[1] : masked).split(delimiter)
+    }
+    const names = cells(header).map((cell) => cell.trim().replace(/^"(.*)"$/, "$1").trim())
+    if (names.length < 2) continue
+    const separator = delimiter === "|" && cells(next).every((cell) => SEPARATOR_CELL.test(cell))
+    if (!separator && !names.every((name) => isColumnLabel(name, ctx))) continue
     if (!names.some((name) => tableColumnDecision(name, ctx) !== undefined)) continue
-    if (cellCount(next, delimiter) === names.length) return delimiter
+    if (cellCount(framed ? splitFrame(next)[1] : next, delimiter) === names.length) return { delimiter, framed }
   }
   return undefined
+}
+
+/** Inspects the lines of one table. Even entries of parts are lines. */
+function inspectProseTable(
+  parts: readonly string[],
+  { delimiter, framed }: ProseTable,
+  ctx: InspectContext,
+  findings: { count: number },
+): string {
+  if (delimiter === ",") return inspectTableCells(parts.join(""), delimiter, ctx, findings)
+  const frames = parts.map((part, index) => {
+    if (index % 2 === 1) return ["", part, ""] as const
+    const masked = part.replaceAll("\\|", ESCAPED_PIPE)
+    return framed ? splitFrame(masked) : ["", masked, ""] as const
+  })
+  // Redaction keeps the line breaks, so the lines can be framed again.
+  const inspected = inspectTableCells(frames.map((frame) => frame[1]).join(""), delimiter, ctx, findings)
+    .split(/(\r\n|\r|\n)/)
+  return inspected.map((body, index) => frames[index][0] + body + frames[index][2]).join("")
+    .replaceAll(ESCAPED_PIPE, "\\|")
 }
 
 /**
@@ -176,13 +224,12 @@ export function inspectProseTables(text: string, ctx: InspectContext, findings: 
   let copied = 0
   for (let i = 0; i + 2 < parts.length; i += 2) {
     if ((i & 1023) === 0) checkDeadline(ctx)
-    const delimiter = proseTableDelimiter(parts[i], parts[i + 2], ctx)
-    if (!delimiter) continue
+    const table = proseTable(parts[i], parts[i + 2], ctx)
+    if (!table) continue
     if (ctx.databaseSource) throw new InspectionBlocked("database_mixed_content_unverifiable")
     let last = i + 2
-    while (last + 2 < parts.length && parts[last + 2].includes(delimiter)) last += 2
-    output += parts.slice(copied, i).join("") +
-      inspectTableCells(parts.slice(i, last + 1).join(""), delimiter, ctx, findings)
+    while (last + 2 < parts.length && parts[last + 2].includes(table.delimiter)) last += 2
+    output += parts.slice(copied, i).join("") + inspectProseTable(parts.slice(i, last + 1), table, ctx, findings)
     copied = last + 1
     i = last
   }
@@ -242,6 +289,11 @@ export function inspectTableCells(
 
   for (const name of headerNames) observe(ctx, name)
 
+  // The row under a Markdown header holds no values.
+  const separatorRow = delimiter === "|" && dataRows[0]?.every((cell) => SEPARATOR_CELL.test(cell.raw))
+    ? dataRows[0]
+    : undefined
+
   const replaced = new Set<number>()
   const replacements: Array<{ start: number; end: number; text: string }> = []
 
@@ -252,6 +304,7 @@ export function inspectTableCells(
     if (decision === "BLOCK") throw new InspectionBlocked(`column_rule_block:${name}`)
     if (decision === undefined) continue
     for (const row of dataRows) {
+      if (row === separatorRow) continue
       const cell = row[col]
       // A fenced table is already redacted when the joined text is read again.
       if (!cell || cell.raw.trim() === "" || cell.raw.trim() === REDACTED) continue
