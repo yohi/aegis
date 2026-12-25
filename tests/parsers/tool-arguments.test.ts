@@ -140,3 +140,80 @@ describe("text outside tool call arguments stays strict", () => {
     expect(result.decision).toBe("BLOCK")
   })
 })
+
+describe("keys built by an expression in source objects", () => {
+  const SOURCES: Record<string, (entry: string) => string> = {
+    "source fence": (entry) => `${F}python\n{ on: run(), ${entry} }\n${F}`,
+    "python assignment": (entry) => `x = {'on': True, ${entry}}`,
+    "returned object": (entry) => `import x from "y"\nexport function f() {\n  return { n: run(), ${entry} }\n}`,
+  }
+  const KEYS: Record<string, string> = {
+    "variable name": "[password]",
+    "member name": "[Keys.password]",
+    "joined literals": "['pass' + 'word']",
+    "three literals": "['pa' + 'ss' + 'word']",
+    "nested parentheses": "[('pa' + 'ss') + 'word']",
+    "comment between literals": "['pass' /* ] */ + 'word']",
+    "template expression": "[\x60pass${''}word\x60]",
+    "concat call": "['pass'.concat('word')]",
+    "join call": "[['pass', 'word'].join('')]",
+    "parenthesized strings": "('pass' 'word')",
+    "continued line": "'pass' \\\n 'word'",
+  }
+  for (const [source, wrap] of Object.entries(SOURCES)) {
+    for (const [name, key] of Object.entries(KEYS)) {
+      test(`${source}: does not expose a ${name}`, () => {
+        for (const body of [call(wrap(`${key}: '${OPAQUE}'`)),
+          { input: [{ type: "message", role: "user", content: wrap(`${key}: '${OPAQUE}'`) }] }]) {
+          const result = run(body)
+          expect(result.decision).not.toBe("ALLOW")
+          expect(String(result.value)).not.toContain(OPAQUE)
+        }
+      })
+    }
+  }
+
+  const PLAIN: Record<string, (entry: string) => string> = {
+    "call argument": (entry) => `f({ on: run(), ${entry} })`,
+    "heredoc": (entry) => `cat <<E\nd = dict(m={ on: run(), ${entry} })\nE`,
+    "quoted script": (entry) => `node -e "f({ on: run(), ${entry} })"`,
+  }
+  const SPLIT: Record<string, string> = {
+    ...KEYS,
+    "block comment": "'pass' /* c */ 'word'",
+    "line comment": "'pass' # c\n 'word'",
+    "prefixed strings": "b'pass' b'word'",
+  }
+  for (const [place, wrap] of Object.entries(PLAIN)) {
+    for (const [name, key] of Object.entries(SPLIT)) {
+      test(`${place}: does not expose a ${name}`, () => {
+        const result = run(call(wrap(`${key}: '${OPAQUE}'`)))
+        expect(result.decision).not.toBe("ALLOW")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      })
+    }
+  }
+
+  test("many key positions stay bounded", () => {
+    const started = performance.now()
+    run(call(`f({ x: run() ${",//".repeat(50000)}`))
+    run(call(`f({ x: run() ${",[".repeat(50000)}`))
+    expect(performance.now() - started).toBeLessThan(6000)
+  })
+
+  const BENIGN: Record<string, string> = {
+    "variable key": "[id]: 1",
+    "joined key": "['user' + 'Name']: 1",
+    "sensitive name in a value": "items: [password]",
+    "sensitive name in an index": "v: ok ? map[password] : 0",
+    "method signature": "login(password): void {}",
+  }
+  for (const [name, entry] of Object.entries(BENIGN)) {
+    test(`keeps a benign ${name}`, () => {
+      const body = call(`${F}ts\n{ on: 1, ${entry} }\n${F}`)
+      const result = run(body)
+      expect(result.decision).toBe("ALLOW")
+      expect(result.value).toBe(JSON.stringify(body))
+    })
+  }
+})

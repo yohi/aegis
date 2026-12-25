@@ -519,12 +519,71 @@ function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
   return end > start ? { name, end } : undefined
 }
 
+// Comment, escape, string (quote, body), identifier, opener, closer, other.
+const KEY_TOKEN =
+  /\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|\\[^]|(['"\x60])((?:(?!\1)[^\\]|\\[^])*)\1|([$A-Z_a-z][\w$]*)|([([{])|([)\]}])|[^]/g
+const MAX_KEY_EXPRESSION = 512
+
+/** True when the key at the start of `text` is one computed `[...]` or
+ * parenthesized `(...)` group, or adjacent strings, that can build a sensitive
+ * name: by an identifier inside the group, or by the joined string literals.
+ * A single plain name is left to the ordinary field checks.
+ */
+function isSensitiveKeyExpression(text: string, ctx: InspectContext): boolean {
+  let depth = 0
+  let groups = 0
+  let strings = 0
+  let joined = ""
+  let sensitive = false
+  for (const match of text.matchAll(KEY_TOKEN)) {
+    const [token, quote, body, identifier, opener, closer] = match
+    // Spaces, comments and line continuations do not end a key.
+    if (/^(?:\s|\\[\r\n]|\/[/*]|#)/.test(token)) continue
+    if (opener) {
+      if (depth === 0 && (opener === "{" || groups > 0 || strings > 0)) return false
+      if (depth === 0) groups++
+      depth++
+    } else if (closer) {
+      if (depth-- === 0) return false
+    } else if (quote) {
+      if (depth === 0 && groups > 0) return false
+      // A template expression that holds one literal is part of the name.
+      const source = quote === "\x60" ? body.replace(/\$\{\s*(['"])([^'"]*)\1\s*\}/g, "$2") : body
+      const literal = decodeSourceKey(source)
+      if (literal === undefined) continue
+      strings++
+      joined += literal
+      sensitive ||= depth > 0 && isSensitiveName(literal, ctx)
+    } else if (identifier) {
+      if (depth > 0) sensitive ||= isSensitiveName(identifier, ctx)
+      else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return false
+    } else if (depth === 0) {
+      if (token !== ":" || (groups === 0 && strings < 2)) return false
+      return sensitive || isSensitiveName(joined, ctx)
+    }
+  }
+  return false
+}
+
+/** Reads a key after every `{` or `,`, without regard to the surrounding
+ * quoting, so that a script inside a string cannot hide it.
+ */
+function hasSensitiveKeyExpression(text: string, ctx: InspectContext): boolean {
+  let steps = 0
+  for (const { index } of text.matchAll(/[{,]/g)) {
+    if ((steps++ & 255) === 0) checkDeadline(ctx)
+    if (isSensitiveKeyExpression(text.slice(index + 1, index + 1 + MAX_KEY_EXPRESSION), ctx)) return true
+  }
+  return false
+}
+
 function sourceObjectHasSensitiveKey(
   text: string, start: number, ctx: InspectContext, end = sourceObjectEnd(text, start, ctx),
 ): boolean {
   if (end === undefined) return true
   const candidate = text.slice(start, end)
   accountWork(ctx, candidate.length)
+  if (hasSensitiveKeyExpression(candidate, ctx)) return true
   const state: SourceKeyContext = {
     canStartKey: true, modes: [], triple: false, escaped: false, lineComment: false, blockComment: false,
   }
@@ -1465,6 +1524,7 @@ export function inspectMixedText(
   // including those described inside the string values of strict fragments.
   const irregular = classified === undefined ? [] : irregularRuleNames(ctx)
   if (classified !== undefined && (hasSensitiveFieldName(text, plainRanges, irregular, ctx) ||
+      hasSensitiveKeyExpression(text, ctx) ||
       embedded.slice(embeddedStart).some((leaf) => embeddedFieldName(leaf, irregular, ctx)))) {
     throw new InspectionBlocked("nested_json_parse_failed", {
       format: "json",
