@@ -178,6 +178,20 @@ Aegis without `fileAccess` treat the key as unknown and start in Restricted Mode
 - `fieldRules`: map of field name to decision (`REDACT` / `BLOCK` / `ALLOW`).
 - `pathRules`: map of JSON path pattern to decision; see [Path patterns](#path-patterns).
 - `columnRules`: map of table column name to decision.
+  `fieldRules` also apply to columns: `BLOCK` wins over `REDACT`, and either
+  wins over `ALLOW`. To let a column through, neither map may redact or block
+  its name; the default `fieldRules` redact names such as `password`.
+  The same applies to a comma or pipe table that follows other text, when every
+  header cell is one word, a quoted CSV cell or a configured name, one of them
+  is protected, and the next row has as many cells. A quoted CSV cell may
+  contain commas and line breaks. A Markdown table with a separator row may
+  have header cells of several words. A next row with another column count blocks
+  when it reads as values: no unquoted cell contains a space, and a CSV row has
+  no space around its commas.
+  In text that is a table as a whole, a header after a blank line also protects
+  its columns in the rows below it. Any row after a blank line that names a
+  protected column counts as such a header, even with spaces in its cells, so a
+  data row there can cause extra redaction or blocking.
 - `allowlist`: per-source allowlist of permitted column/field names.
 - `customPatterns`: map of named regex patterns with a category.
 

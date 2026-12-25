@@ -7,6 +7,7 @@ import {
   accountWork, checkDeadline, columnRuleDecision, fieldRuleDecision,
   InspectionBlocked, utf8ByteLength, type EmbeddedText, type InspectContext,
 } from "./context"
+import { inspectProseTables } from "./table"
 import type { ParserEvidence } from "../types"
 
 export type StructuredFormat = "json" | "jsonl" | "csv" | "sql-table"
@@ -954,7 +955,9 @@ function rejectLooseFields(text: string, ctx: InspectContext): void {
   // Unmarked table rows inside prose cannot establish reliable field
   // boundaries. Preserve strict whole/fenced table inspection; do not treat
   // a sensitive header with following data as a harmless log sentence.
-  for (const line of text.split(/\r?\n/)) {
+  // A bare carriage return also ends a row. The whole line is kept as well.
+  const rows = text.split(/\r?\n/).flatMap((line) => line.includes("\r") ? [line, ...line.split("\r")] : [line])
+  for (const line of rows) {
     checkDeadline(ctx)
     for (const delimiter of [",", "|"]) {
       if (!line.includes(delimiter)) continue
@@ -1523,7 +1526,7 @@ export function inspectMixedText(
   inspect: (fragment: string, format: StructuredFormat, baseOffset: number, evidence: ParserEvidence) => string,
   inspectValue: (value: unknown) => boolean,
 ): string {
-  if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
+  if (!/[[{\x60~]/.test(text)) return inspectShellText(inspectProseTables(text, ctx, findings), ctx, findings)
   const bracketed = isBracketedText(text)
   // A tool call's arguments are commands and code that the model wrote. A
   // candidate that cannot be parsed there is inspected as text, not blocked.
@@ -1660,5 +1663,6 @@ export function inspectMixedText(
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),
   // rather than scanning fragments only and dropping cross-span matches.
-  return inspectShellText(output, ctx, findings)
+  // A table can have a fragment in a cell, so it is read in the joined text.
+  return inspectShellText(inspectProseTables(output, ctx, findings), ctx, findings)
 }
