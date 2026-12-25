@@ -281,6 +281,21 @@ describe("a computed key that opens an object", () => {
     expect(result.decision).toBe("BLOCK")
   })
 
+  // Every unclosed group is read to the end, so one name is judged many times.
+  test("judging a name does not slow down with the number of path rules", () => {
+    const pathRules = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`zz.yy${i}`, "REDACT" as const]))
+    const content = `\x60 ${",(q".repeat(2_000)}`
+    const result = run({ input: [{ type: "message", role: "user", content }] }, { pathRules })
+    expect(result.decision).toBe("ALLOW")
+  }, 20_000)
+
+  test("a path rule segment marks a computed key as sensitive in any case", () => {
+    for (const body of bodies(`m={ [INTERNALCODE]: '${OPAQUE}' }`)) {
+      expect(run(body, { pathRules: { "a.internalCode": "REDACT" } }).decision).toBe("BLOCK")
+      expect(run(body, { pathRules: { "a.internalCode": "ALLOW" } }).decision).toBe("ALLOW")
+    }
+  })
+
   const LONG_BENIGN: Record<string, string> = {
     "long parenthesized prose": `see {x}, (${"word ".repeat(150)})`,
     "long nested JSON in prose": `see ${JSON.stringify({ a: [[1], Array(400).fill("v")] })}`,

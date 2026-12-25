@@ -915,15 +915,46 @@ function rejectLooseFields(text: string, ctx: InspectContext): void {
   }
 }
 
+interface NameJudgements {
+  /** Lower-cased segments of the path rules that do not allow. */
+  readonly segments: ReadonlySet<string>
+  readonly anyName: boolean
+  readonly judged: Map<string, boolean>
+}
+
+// Rules are built for one inspection and do not change during it.
+const nameJudgements = new WeakMap<InspectContext["rules"], NameJudgements>()
+
+function judgementsFor(rules: InspectContext["rules"]): NameJudgements {
+  let cached = nameJudgements.get(rules)
+  if (cached) return cached
+  const segments = new Set<string>()
+  let anyName = false
+  for (const rule of [...rules.pathRules, ...rules.sensitivePaths]) {
+    if (rule.decision === "ALLOW") continue
+    for (const segment of rule.segments) segments.add(segment.toLowerCase())
+    anyName ||= rule.segments.length === 1 && ["*", "**"].includes(rule.segments[0])
+  }
+  cached = { segments, anyName, judged: new Map() }
+  nameJudgements.set(rules, cached)
+  return cached
+}
+
+/** One name is judged many times, because scans repeat, and the work budget
+ * counts only the characters read. So a judgement must not get slower with the
+ * number of rules, and is made once for each name.
+ */
 function isSensitiveName(name: string, ctx: InspectContext): boolean {
-  const field = fieldRuleDecision(name, ctx)
-  const column = columnRuleDecision(name, ctx)
-  const lc = name.toLowerCase()
-  const configuredPath = [...ctx.rules.pathRules, ...ctx.rules.sensitivePaths].some((rule) =>
-    rule.decision !== "ALLOW" && (rule.segments.some((segment) => segment.toLowerCase() === lc) ||
-      (rule.segments.length === 1 && ["*", "**"].includes(rule.segments[0]))))
-  return configuredPath || field === "BLOCK" || field === "REDACT" ||
-    column === "BLOCK" || column === "REDACT" || Boolean(fieldRuleForKey(name))
+  const { segments, anyName, judged } = judgementsFor(ctx.rules)
+  let sensitive = judged.get(name)
+  if (sensitive === undefined) {
+    const field = fieldRuleDecision(name, ctx)
+    const column = columnRuleDecision(name, ctx)
+    sensitive = anyName || segments.has(name.toLowerCase()) || field === "BLOCK" || field === "REDACT" ||
+      column === "BLOCK" || column === "REDACT" || Boolean(fieldRuleForKey(name))
+    judged.set(name, sensitive)
+  }
+  return sensitive
 }
 
 /** The nearest fence edge that a candidate starting at index must not cross. */
