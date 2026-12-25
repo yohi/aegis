@@ -242,6 +242,56 @@ describe("a computed key that opens an object", () => {
     })
   }
 
+  const PADDING: Record<string, string> = {
+    spaces: " ".repeat(600),
+    "a block comment": `/*${"x".repeat(600)}*/`,
+  }
+  const PADDED: Record<string, (pad: string) => string> = {
+    "computed key": (pad) => `[${pad}password]`,
+    "parenthesized key": (pad) => `(${pad}password)`,
+    "computed key padded before its closer": (pad) => `[password${pad}]`,
+    "split strings": (pad) => `'pass'${pad}'word'`,
+    "joined literals": (pad) => `['pass'${pad}+ 'word']`,
+  }
+  for (const [padding, pad] of Object.entries(PADDING)) {
+    for (const [name, key] of Object.entries(PADDED)) {
+      test(`does not expose a ${name} padded with ${padding}`, () => {
+        for (const text of [`m={ ${key(pad)}: '${OPAQUE}' }`, `${F}ts\n{ on: 1, ${key(pad)}: '${OPAQUE}' }\n${F}`]) {
+          for (const body of bodies(text)) {
+            const result = run(body)
+            expect(result.decision).not.toBe("ALLOW")
+            expect(String(result.value)).not.toContain(OPAQUE)
+          }
+        }
+      })
+    }
+  }
+
+  test("does not expose a key behind a long string that holds closers", () => {
+    for (const body of bodies(`m={ [("$)))${"x".repeat(600)}", password)]: '${OPAQUE}' }`)) {
+      const result = run(body)
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    }
+  })
+
+  test("repeated scans use the work budget", () => {
+    const limits = { ...defaultConfig().limits, maxWorkBytes: 1024 * 1024 }
+    const result = run({ input: [{ type: "message", role: "user", content: `see ${",[".repeat(5_000)}` }] }, { limits })
+    expect(result.decision).toBe("BLOCK")
+  })
+
+  const LONG_BENIGN: Record<string, string> = {
+    "long parenthesized prose": `see {x}, (${"word ".repeat(150)})`,
+    "long nested JSON in prose": `see ${JSON.stringify({ a: [[1], Array(400).fill("v")] })}`,
+    "long computed key": `m={ [${" ".repeat(600)}id]: 'abc' }`,
+  }
+  for (const [name, text] of Object.entries(LONG_BENIGN)) {
+    test(`keeps a ${name}`, () => {
+      for (const body of bodies(text)) expect(run(body).decision).toBe("ALLOW")
+    })
+  }
+
   test("does not expose a numeric value", () => {
     for (const body of bodies("m={ [password]: 73190245 }")) expect(run(body).decision).toBe("BLOCK")
   })

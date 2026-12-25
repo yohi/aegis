@@ -519,27 +519,47 @@ function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
   return end > start ? { name, end } : undefined
 }
 
-// Comment, escape, string (quote, body), identifier, opener, closer, other.
+// Comment, escape, quote, identifier, opener, closer, other.
 const KEY_TOKEN =
-  /\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|\\[^]|(['"\x60])((?:(?!\1)[^\\]|\\[^])*)\1|([$A-Z_a-z][\w$]*)|([([{])|([)\]}])|[^]/g
-const MAX_KEY_EXPRESSION = 512
+  /\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|\\[^]|(['"\x60])|([$A-Z_a-z][\w$]*)|([([{])|([)\]}])|[^]/y
 
 // A quoted or numeric literal, possibly prefixed or escaped inside a string.
 const LITERAL_VALUE = /(?:[bBrRuUfF]{0,2}\\*['"\x60]|-?\.?\d)/y
 
-/** The offset of the `:` when the key at the start of `text` is one computed `[...]` or
+/** The offset of the quote that closes the one at `start`, or -1. A loop,
+ * because a regular expression gives up on a very long string.
+ */
+function closingQuote(text: string, start: number): number {
+  for (let index = start + 1; index < text.length; index++) {
+    if (text[index] === "\\") index++
+    else if (text[index] === text[start]) return index
+  }
+  return -1
+}
+
+/** The offset of the `:` when the key at `start` is one computed `[...]` or
  * parenthesized `(...)` group, or adjacent strings, that can build a sensitive
  * name: by an identifier inside the group, or by the joined string literals.
  * A single plain name is left to the ordinary field checks.
  */
-function sensitiveKeyColon(text: string, ctx: InspectContext): number | undefined {
+function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): number | undefined {
   let depth = 0
   let groups = 0
   let strings = 0
   let joined = ""
   let sensitive = false
-  for (const match of text.matchAll(KEY_TOKEN)) {
-    const [token, quote, body, identifier, opener, closer] = match
+  let steps = 0
+  // The scan has no length limit, so padding cannot push a key out of sight.
+  // It is repeated for the next opener, so it must use the budget.
+  for (let index = start; index < text.length;) {
+    if ((steps++ & 4095) === 0) checkDeadline(ctx)
+    KEY_TOKEN.lastIndex = index
+    const match = KEY_TOKEN.exec(text)!
+    const [token, quote, identifier, opener, closer] = match
+    const close = quote ? closingQuote(text, index) : -1
+    // An unterminated quote was searched to the end of the text.
+    accountWork(ctx, quote ? (close < 0 ? text.length : close + 1) - index : token.length)
+    index = close < 0 ? index + token.length : close + 1
     // Spaces, comments and line continuations do not end a key.
     if (/^(?:\s|\\[\r\n]|\/[/*]|#)/.test(token)) continue
     if (opener) {
@@ -548,9 +568,10 @@ function sensitiveKeyColon(text: string, ctx: InspectContext): number | undefine
       depth++
     } else if (closer) {
       if (depth-- === 0) return undefined
-    } else if (quote) {
+    } else if (close >= 0) {
       if (depth === 0 && groups > 0) return undefined
       // A template expression that holds one literal is part of the name.
+      const body = text.slice(match.index + 1, close)
       const source = quote === "\x60" ? body.replace(/\$\{\s*(['"])([^'"]*)\1\s*\}/g, "$2") : body
       const literal = decodeSourceKey(source)
       if (literal === undefined) continue
@@ -577,10 +598,11 @@ function hasSensitiveKeyExpression(text: string, ctx: InspectContext, literalOnl
   let steps = 0
   for (const { index } of text.matchAll(/[{,]/g)) {
     if ((steps++ & 255) === 0) checkDeadline(ctx)
-    const colon = sensitiveKeyColon(text.slice(index + 1, index + 1 + MAX_KEY_EXPRESSION), ctx)
+    const colon = sensitiveKeyColon(text, index + 1, ctx)
     if (colon === undefined) continue
     if (!literalOnly) return true
-    LITERAL_VALUE.lastIndex = skipSourceComments(text, index + 1 + colon + 1)
+    LITERAL_VALUE.lastIndex = skipSourceComments(text, colon + 1)
+    accountWork(ctx, LITERAL_VALUE.lastIndex - colon)
     if (LITERAL_VALUE.test(text)) return true
   }
   return false
