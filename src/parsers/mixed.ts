@@ -954,7 +954,9 @@ function rejectLooseFields(text: string, ctx: InspectContext): void {
   // Unmarked table rows inside prose cannot establish reliable field
   // boundaries. Preserve strict whole/fenced table inspection; do not treat
   // a sensitive header with following data as a harmless log sentence.
-  for (const line of text.split(/\r?\n/)) {
+  // A bare carriage return also ends a row. The whole line is kept as well.
+  const rows = text.split(/\r?\n/).flatMap((line) => line.includes("\r") ? [line, ...line.split("\r")] : [line])
+  for (const line of rows) {
     checkDeadline(ctx)
     for (const delimiter of [",", "|"]) {
       if (!line.includes(delimiter)) continue

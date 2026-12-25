@@ -16,7 +16,8 @@ export function detectFormat(text: string): Format {
   const trimmed = text.trim()
   if (!trimmed) return "text"
 
-  const lines = trimmed.split(/\r?\n/).filter((line) => line.trim())
+  const nonBlank = (line: string) => line.trim() !== ""
+  const lines = trimmed.split(/\r?\n/).filter(nonBlank)
   const firstLine = lines[0] ?? ""
 
   if (lines.length > 1 && lines.every((line) => line.trimStart().startsWith("{"))) {
@@ -30,16 +31,23 @@ export function detectFormat(text: string): Format {
 
   if (firstLine.startsWith("{") || firstLine.startsWith("[")) return "json"
 
-  if (lines.length >= 2 && firstLine.includes("|") && lines.every((line) => line.includes("|"))) {
-    return "sql-table"
-  }
-  if (lines.length >= 2 && looksLikeCsv(lines)) return "csv"
+  // A bare carriage return also ends a table row. It is tried after the line
+  // feed split, which keeps a table with one inside a quoted cell detected.
+  const table = tableFormat(lines) ??
+    (/\r(?!\n)/.test(trimmed) ? tableFormat(trimmed.split(/\r\n|\r|\n/).filter(nonBlank)) : undefined)
+  if (table) return table
 
   if (/\b(stdout|stderr|password|secret|token|api_key)\b/i.test(trimmed) && /=/.test(trimmed)) {
     return "shell"
   }
 
   return "text"
+}
+
+function tableFormat(lines: readonly string[]): "sql-table" | "csv" | undefined {
+  if (lines.length < 2) return undefined
+  if (lines[0].includes("|") && lines.every((line) => line.includes("|"))) return "sql-table"
+  return looksLikeCsv(lines) ? "csv" : undefined
 }
 
 /**
