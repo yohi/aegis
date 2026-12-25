@@ -59,6 +59,12 @@ export interface InspectContext {
   readonly detections: Detection[]
   /** Cumulative UTF-8 input/leaf/key bytes plus traversal units; not wire size. */
   bytesUsed: number
+  /** True when the input is an HTTP request body, so tool call positions are known. */
+  requestEnvelope?: boolean
+  /** True only while the walk is inside the arguments of a tool call. */
+  toolArguments?: boolean
+  /** True while inspecting a value that a path rule then drops as a whole. */
+  discardedValue?: boolean
   /** Collector for strings and names, set only while mixed text inspects a fragment. */
   embeddedText?: EmbeddedText[]
 }

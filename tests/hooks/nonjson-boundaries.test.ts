@@ -15,6 +15,8 @@ const GUIDE = [
   "Call dispatch({ description: 'do it', prompt: 'read README.md' }).",
 ].join("\n")
 const BROKEN = `result {"note": ${OPAQUE}}`
+/** Tool arguments are inspected as text, so only a sensitive name still blocks. */
+const BROKEN_SENSITIVE = `result {"password": ${OPAQUE}}`
 
 function guards() {
   const records: Omit<AuditEntry, "timestamp">[] = []
@@ -52,8 +54,17 @@ describe("Issue #27: HTTP request positions", () => {
       expect(result.error).toBeUndefined()
       expect(result.body).toBe(body)
     })
-    test(`${name} with broken JSON is blocked with fixed diagnostics`, async () => {
-      const body = JSON.stringify(build(BROKEN))
+    const toolArguments = name === "past tool arguments"
+    if (toolArguments) {
+      test(`${name} with broken JSON and no sensitive name is sent unchanged`, async () => {
+        const body = JSON.stringify(build(BROKEN))
+        const result = await send(body)
+        expect(result.error).toBeUndefined()
+        expect(result.body).toBe(body)
+      })
+    }
+    test(`${name} with broken ${toolArguments ? "sensitive " : ""}JSON is blocked with fixed diagnostics`, async () => {
+      const body = JSON.stringify(build(toolArguments ? BROKEN_SENSITIVE : BROKEN))
       const result = await send(body)
       expect(result.error.code).toBe("NESTED_JSON_PARSE_FAILED")
       expect(result.error.parser).toEqual({

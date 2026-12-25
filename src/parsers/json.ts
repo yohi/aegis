@@ -2,7 +2,7 @@ import type { Inspection, ParserEvidence } from "../types"
 import { CONTENT_RULES, fieldRuleForKey } from "../scanners/patterns"
 import { REDACTED, BLOCKED } from "./markers"
 import { detectFormat, isBracketedText } from "./detect"
-import { describeLocation, type SafeLocation, type Trail } from "./location"
+import { describeLocation, type SafeLocation, type Trail, isToolArguments } from "./location"
 import { hasSensitiveEmbeddedField, inspectMixedText, type StructuredFormat } from "./mixed"
 import { inspectTableCells } from "./table"
 import {
@@ -119,7 +119,10 @@ function walkJson(
         // names still apply. Then drop the whole value as one finding.
         const count = findings.count
         const recorded = ctx.detections.length
+        const enclosing = ctx.discardedValue
+        ctx.discardedValue = true
         walkContent(value, key, path, depth, findings, ctx, seen, trail)
+        ctx.discardedValue = enclosing
         findings.count = count
         ctx.detections.length = recorded
         return redactField(key, findings, ctx)
@@ -173,9 +176,14 @@ function walkContent(
       observe(ctx, name)
       // A redacted value leaves its name in the output, so keep every name.
       if (ctx.embeddedText && /[:=]/.test(name)) ctx.embeddedText.push({ original: name })
+      // Only the outermost walk of a request has a trail, so look-alike
+      // shapes inside strings or parsed text cannot claim a call position.
+      const enclosing = ctx.toolArguments
+      if (ctx.requestEnvelope && trail && isToolArguments(trail, value, name)) ctx.toolArguments = true
       trail?.push(name)
       out[name] = walkJson(item, name, [...path, name], depth + 1, findings, ctx, seen, trail)
       trail?.pop()
+      ctx.toolArguments = enclosing
     }
     seen.delete(value)
     return out

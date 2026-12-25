@@ -118,7 +118,8 @@ describe("HTTP block location", () => {
         type: "function",
         function: {
           name: "actual_tool",
-          arguments: { nested: { type: "function_call", name: payloadName, output: BROKEN } },
+          // Duplicate keys still block inside tool arguments.
+          arguments: { nested: { type: "function_call", name: payloadName, output: '{"a":1,"a":2}' } },
         },
       }],
     }] })

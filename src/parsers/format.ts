@@ -44,6 +44,7 @@ export function inspectPayloadWith(
           return { decision: "BLOCK", value: BLOCKED, findings: 0, boundary, failureReason: "json_parse_failed" }
         }
         checkDeadline(ctx)
+        ctx.requestEnvelope = boundary === "http"
         const result = inspectJson(parsed, ctx)
         const value = result.decision === "BLOCK" ? BLOCKED : typeof result.value === "string" ? result.value : JSON.stringify(result.value)
         checkDeadline(ctx)
