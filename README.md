@@ -71,6 +71,8 @@ All example values above are synthetic and should be replaced with your own sour
   inside an HTTP request, embedded JSON-like text that cannot be parsed is
   inspected as text (credential patterns and sensitive field names) instead of
   being blocked; structural rules such as path rules do not apply to it. A
+  string there that only looks like a table and does not parse as one is treated
+  the same way, unless a cell names a sensitive column. A
   source-code object with a sensitive or unverifiable key, or with no
   determinable end, stays strict. A computed, parenthesized or split key is
   matched by the identifiers and joined string literals in it, including in a
