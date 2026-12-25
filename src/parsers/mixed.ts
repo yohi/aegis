@@ -841,6 +841,38 @@ function nextBoundary(index: number, end: number, ...spans: (SourceFence | undef
   return Math.min(end, ...spans.flatMap((span) => span ? [span.start, span.end].filter((edge) => edge > index) : []))
 }
 
+/** A rule made only of wildcards depends on nesting that raw text cannot show. */
+function dependsOnNesting(ctx: InspectContext): boolean {
+  return [...ctx.rules.pathRules, ...ctx.rules.sensitivePaths].some((rule) =>
+    rule.decision !== "ALLOW" && rule.segments.every((segment) => segment === "*" || segment === "**"))
+}
+
+/** True when the strict path cannot parse the candidate at `start`: brackets do
+ * not balance, a fence cuts it, or JSON.parse rejects it. Other failures throw.
+ */
+function isUnparseable(
+  text: string, start: number, fenceStart: number | undefined, ctx: InspectContext, depth: number,
+): boolean {
+  let end: number
+  try {
+    end = jsonEnd(text, start, ctx, depth)
+  } catch (error) {
+    if (!(error instanceof InspectionBlocked) || error.message !== "nested_json_parse_failed") throw error
+    const diagnostic = error.parserDiagnostic
+    // The scan is repeated for the next opener, so it must use the budget.
+    accountWork(ctx, (diagnostic?.failure === "mismatched_closer" ? diagnostic.offset : text.length) - start)
+    return true
+  }
+  if (fenceStart !== undefined && end > fenceStart) return true
+  accountWork(ctx, end - start)
+  try {
+    JSON.parse(text.slice(start, end))
+    return false
+  } catch {
+    return true
+  }
+}
+
 /**
  * End of a positively recognized non-JSON candidate whose names and values
  * also pass the structured inspection. Undefined keeps the strict JSON path.
@@ -849,9 +881,7 @@ function inspectedNonJsonEnd(
   text: string, start: number, limit: number, ctx: InspectContext, depth: number,
   inspectValue: (value: unknown) => boolean,
 ): number | undefined {
-  // A rule made only of wildcards depends on nesting that raw text cannot show.
-  if ([...ctx.rules.pathRules, ...ctx.rules.sensitivePaths].some((rule) =>
-    rule.decision !== "ALLOW" && rule.segments.every((segment) => segment === "*" || segment === "**"))) return undefined
+  if (dependsOnNesting(ctx)) return undefined
   const match = matchNonJson(text, start, limit, ctx, depth, decodeSourceKey)
   if (!match) return undefined
   accountWork(ctx, match.end - start)
@@ -1321,6 +1351,9 @@ export function inspectMixedText(
 ): string {
   if (!/[[{\x60~]/.test(text)) return inspectShellText(text, ctx, findings)
   const bracketed = isBracketedText(text)
+  // A tool call's arguments are commands and code that the model wrote. A
+  // candidate that cannot be parsed there is inspected as text, not blocked.
+  const textFallback = ctx.toolArguments === true && !ctx.databaseSource && !dependsOnNesting(ctx)
   accountWork(ctx, text.length)
   const scanned = scanFences(text, ctx)
   const fences = outermostFragments(scanned.fragments, ctx)
@@ -1404,6 +1437,13 @@ export function inspectMixedText(
         // The span stays in the text for the final whole-text scan.
         classified ??= index
         index = nonJsonEnd
+        continue
+      }
+      if (textFallback && isUnparseable(text, index, fence?.start, ctx, depth)) {
+        // Like a classified span: the text stays for the final scans, and
+        // candidates inside it are still inspected.
+        classified ??= index
+        index++
         continue
       }
       const end = jsonEnd(text, index, ctx, depth)

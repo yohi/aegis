@@ -67,7 +67,10 @@ All example values above are synthetic and should be replaced with your own sour
 - **Structured Data**: JSON, JSONL, CSV, SQL result tables, plain text, shell
   output, and MCP structured results are handled semantically, including the
   same formats nested inside string values. Ambiguous CSV/table layouts
-  (quote/row inconsistencies) fail closed.
+  (quote/row inconsistencies) fail closed. In the arguments of a past tool call
+  inside an HTTP request, embedded JSON-like text that cannot be parsed is
+  inspected as text (credential patterns and sensitive field names) instead of
+  being blocked; structural rules such as path rules do not apply to it.
 - **Secret Detection**: Field names, paths, column names, and credential
   patterns including passwords, tokens, API keys, AWS keys, GitHub tokens, and
   JWTs. Configured `fieldRules`, `pathRules`, `columnRules`, and

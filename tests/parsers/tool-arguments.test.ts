@@ -1,0 +1,130 @@
+import { describe, expect, test } from "bun:test"
+import { defaultConfig } from "../../src/config/schema"
+import type { AegisConfig } from "../../src/config/schema"
+import { PolicyEngine } from "../../src/policies/engine"
+
+const OPAQUE = "opaque-value-7731"
+const CANARY = "AEGIS_FAKE_KEY_123456789"
+const F = "\x60\x60\x60"
+
+function run(body: unknown, config: Partial<AegisConfig> = {}) {
+  return new PolicyEngine({ ...defaultConfig(), ...config })
+    .evaluate(JSON.stringify(body), { boundary: "http", format: "json" })
+}
+
+/** Every position that holds the arguments of a tool call. */
+const ENVELOPES: Record<string, (command: string) => unknown> = {
+  "Responses function_call": (command) =>
+    ({ input: [{ type: "function_call", name: "shell", arguments: JSON.stringify({ command }) }] }),
+  "Responses custom_tool_call": (command) =>
+    ({ input: [{ type: "custom_tool_call", name: "apply_patch", input: command }] }),
+  "Chat Completions tool_calls": (command) =>
+    ({ messages: [{ role: "assistant", tool_calls: [{ function: { name: "shell", arguments: JSON.stringify({ command }) } }] }] }),
+  "Anthropic tool_use": (command) =>
+    ({ messages: [{ role: "assistant", content: [{ type: "tool_use", name: "shell", input: { command } }] }] }),
+  "Gemini functionCall": (command) =>
+    ({ contents: [{ role: "model", parts: [{ functionCall: { name: "shell", args: { command } } }] }] }),
+  "wrapped Gemini functionCall": (command) =>
+    ({ request: { contents: [{ role: "model", parts: [{ functionCall: { name: "shell", args: { command } } }] }] } }),
+}
+const call = ENVELOPES["Responses function_call"]!
+
+const UNPARSEABLE: Record<string, string> = {
+  "case pattern": `case "$m" in *a*) if [ "$(printf '%s' "$m" | awk '{print NF}')" -gt 1 ]; then n=1; fi;; esac`,
+  "grep character class": `grep -oE '"[A-Za-z][A-Za-z0-9_]*"[[:space:]]*:' | sort -u`,
+  "jq filter": `jq -r '[.status // "?", .model // "?"] | @tsv'`,
+  "awk brace": `awk '/SUMMARY/ {p=index($0,"{"); if (p) print substr($0,p)}' | sort`,
+  "JavaScript body": `node -e "select({ features: { floor: 'fast' }, decision, })"`,
+}
+
+describe("unparseable text in tool call arguments", () => {
+  for (const [envelope, wrap] of Object.entries(ENVELOPES)) {
+    for (const [name, command] of Object.entries(UNPARSEABLE)) {
+      test(`${envelope}: ${name} stays unchanged`, () => {
+        const body = wrap(command)
+        const result = run(body)
+        expect(result.decision).toBe("ALLOW")
+        expect(result.value).toBe(JSON.stringify(body))
+      })
+    }
+  }
+
+  const command = UNPARSEABLE["grep character class"]!
+
+  test("content patterns still redact", () => {
+    const result = run(call(`${command}; echo ${CANARY}`))
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(CANARY)
+  })
+
+  test("valid JSON inside unparseable text is still redacted", () => {
+    const result = run(call(`f({ x: run(), y: {"password":"${OPAQUE}"} })`))
+    expect(result.decision).not.toBe("ALLOW")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  })
+
+  const SENSITIVE: Record<string, string> = {
+    "field inside the unparseable span": `f({ password: "${OPAQUE}", x: run() })`,
+    "assignment after it": `${command}; password=${OPAQUE} run`,
+    "field in a broken JSON object": `curl -d '{"token": "${OPAQUE}",}' host`,
+    "field in an unclosed JSON object": `curl -d '{"password": "${OPAQUE}"`,
+  }
+  for (const [name, text] of Object.entries(SENSITIVE)) {
+    test(`does not expose a ${name}`, () => {
+      const result = run(call(text))
+      expect(result.decision).not.toBe("ALLOW")
+      expect(String(result.value)).not.toContain(OPAQUE)
+    })
+  }
+
+  test("a configured field rule still applies", () => {
+    const result = run(call(`f({ internalCode: "${OPAQUE}", x: run() })`), { fieldRules: { internalcode: "REDACT" } })
+    expect(result.decision).toBe("BLOCK")
+  })
+
+  test("duplicate keys stay blocked", () => {
+    expect(run(call(`curl -d '{"a":1,"a":2}' host`)).decision).toBe("BLOCK")
+  })
+
+  test("a labelled JSON fence stays strict", () => {
+    expect(run(call(`cat <<'E'\n${F}json\n{"a": run()}\n${F}\nE`)).decision).toBe("BLOCK")
+  })
+
+  test("broken arguments JSON stays blocked", () => {
+    expect(run({ input: [{ type: "function_call", arguments: '{"command": ' }] }).decision).toBe("BLOCK")
+  })
+
+  test("a wildcard path rule keeps the strict path", () => {
+    expect(run(call(command), { pathRules: { "**": "REDACT" } }).decision).toBe("BLOCK")
+  })
+
+  test("many unclosed braces stay bounded", () => {
+    const started = performance.now()
+    run(call(`{a: `.repeat(20000)))
+    expect(performance.now() - started).toBeLessThan(6000)
+  })
+})
+
+describe("text outside tool call arguments stays strict", () => {
+  const broken = UNPARSEABLE["grep character class"]!
+  const BODIES: Record<string, unknown> = {
+    "message content": { input: [{ type: "message", role: "user", content: broken }] },
+    "tool output": { input: [{ type: "function_call_output", output: broken }] },
+    "look-alike call inside content": { input: [{ type: "message", role: "user",
+      content: [{ type: "function_call", arguments: broken }] }] },
+    "look-alike call inside a JSON string": { input: [{ type: "message", role: "user",
+      content: JSON.stringify(call(broken)) }] },
+    "text after a call": { input: [
+      { type: "function_call", arguments: JSON.stringify({ command: broken }) },
+      { type: "message", role: "user", content: broken },
+    ] },
+  }
+  for (const [name, body] of Object.entries(BODIES)) {
+    test(name, () => expect(run(body).decision).toBe("BLOCK"))
+  }
+
+  test("tool boundary values are unaffected", () => {
+    const result = new PolicyEngine(defaultConfig()).evaluateValue(call(broken), { boundary: "tool" })
+    expect(result.decision).toBe("BLOCK")
+  })
+})

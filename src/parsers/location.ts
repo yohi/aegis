@@ -49,6 +49,24 @@ function isEnvelopeCall(trail: Trail, index: number, node: Record<string, unknow
     (toolDefinition && index === 1)
 }
 
+/** True when `node[name]` at `trail` is what the model passed to a tool it called.
+ * Only the exact positions of each request format count.
+ */
+export function isToolArguments(trail: Trail, node: object, name: string): boolean {
+  const { type } = node as Record<string, unknown>
+  const at = (...shape: readonly (string | null)[]) => trail.length === shape.length &&
+    shape.every((part, i) => part === null ? typeof trail[i] === "number" : trail[i] === part)
+  if (name === "arguments") {
+    return (type === "function_call" && at("input", null)) || at("messages", null, "tool_calls", null, "function")
+  }
+  if (name === "input") {
+    return (type === "custom_tool_call" && at("input", null)) ||
+      (type === "tool_use" && at("messages", null, "content", null))
+  }
+  return name === "args" && (at("contents", null, "parts", null, "functionCall") ||
+    at("request", "contents", null, "parts", null, "functionCall"))
+}
+
 function isEnvelopeCallResult(trail: Trail, index: number, node: Record<string, unknown>): boolean {
   const toolMessage = trail[0] === "messages" && typeof trail[1] === "number" && index === 1 &&
     node.role === "tool"
