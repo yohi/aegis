@@ -110,10 +110,20 @@ function headerName(cell: Cell): string {
   return cell.raw.trim().replace(/^"(.*)"$/s, "$1").trim()
 }
 
+/** Decision for a column name. Column and field rules both apply: BLOCK wins
+ * over REDACT. Built-in sensitive names apply when neither decided and no column
+ * rule allows the name; a field ALLOW does not remove their protection.
+ */
+function tableColumnDecision(name: string, ctx: InspectContext): "REDACT" | "BLOCK" | undefined {
+  const column = columnRuleDecision(name, ctx)
+  const field = fieldRuleDecision(name, ctx)
+  if (column === "BLOCK" || field === "BLOCK") return "BLOCK"
+  if (column === "REDACT" || field === "REDACT") return "REDACT"
+  return column === undefined && fieldRuleForKey(name) ? "REDACT" : undefined
+}
+
 /** True when any cell names a column to protect. A layout that does not parse
- * gives no header row to rely on. A column or field rule that redacts or blocks
- * always protects. Only a column rule removes the protection of a built-in name,
- * as in the inspection of a table that parses.
+ * gives no header row to rely on.
  */
 export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: InspectContext): boolean {
   return text.split(/\r\n|\r|\n/).some((line) => {
@@ -122,10 +132,7 @@ export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: 
       const name = cell.trim().replace(/^["']+|["']+$/g, "").trim()
       // These characters mark a command or a pattern, not a column label.
       if (name === "" || /[\^\\;&<>]/.test(name)) return false
-      const column = columnRuleDecision(name, ctx)
-      const field = fieldRuleDecision(name, ctx)
-      if (column === "BLOCK" || column === "REDACT" || field === "BLOCK" || field === "REDACT") return true
-      return column === undefined && fieldRuleForKey(name) !== undefined
+      return tableColumnDecision(name, ctx) !== undefined
     })
   })
 }
@@ -135,8 +142,9 @@ export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: 
  * findings are recorded into the shared counter and the decision is derived by
  * the caller.
  *
- * - Sensitive columns (configured columnRules, source sensitiveColumns, and
- *   built-in sensitive names) are redacted in place.
+ * - Sensitive columns (configured columnRules and fieldRules, source
+ *   sensitiveColumns and sensitiveFields, and built-in sensitive names) are
+ *   redacted in place or block the input.
  * - Every data cell is content-scanned for credential and custom patterns.
  * - Invalid quoting, header/data column count mismatch, duplicate header
  *   names, and unnamed columns make the layout ambiguous: both declared
@@ -188,10 +196,9 @@ export function inspectTableCells(
   for (let col = 0; col < headerNames.length; col++) {
     checkDeadline(ctx)
     const name = headerNames[col]
-    let decision = columnRuleDecision(name, ctx)
-    if (decision === undefined && fieldRuleForKey(name)) decision = "REDACT"
+    const decision = tableColumnDecision(name, ctx)
     if (decision === "BLOCK") throw new InspectionBlocked(`column_rule_block:${name}`)
-    if (decision !== "REDACT") continue
+    if (decision === undefined) continue
     for (const row of dataRows) {
       const cell = row[col]
       if (!cell || cell.raw.trim() === "") continue

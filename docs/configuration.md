@@ -178,6 +178,9 @@ Aegis without `fileAccess` treat the key as unknown and start in Restricted Mode
 - `fieldRules`: map of field name to decision (`REDACT` / `BLOCK` / `ALLOW`).
 - `pathRules`: map of JSON path pattern to decision; see [Path patterns](#path-patterns).
 - `columnRules`: map of table column name to decision.
+  `fieldRules` also apply to columns: `BLOCK` wins over `REDACT`, and either
+  wins over `ALLOW`. To let a column through, neither map may redact or block
+  its name; the default `fieldRules` redact names such as `password`.
 - `allowlist`: per-source allowlist of permitted column/field names.
 - `customPatterns`: map of named regex patterns with a category.
 
