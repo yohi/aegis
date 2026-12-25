@@ -159,6 +159,10 @@ describe("keys built by an expression in source objects", () => {
     "join call": "[['pass', 'word'].join('')]",
     "parenthesized strings": "('pass' 'word')",
     "continued line": "'pass' \\\n 'word'",
+    "escaped variable name": "[\\u0070assword]",
+    "escaped member name": "[Keys.pass\\u0077ord]",
+    "braced escape name": "[\\u{70}assword]",
+    "escaped parenthesized name": "(\\u0070assword)",
   }
   for (const [source, wrap] of Object.entries(SOURCES)) {
     for (const [name, key] of Object.entries(KEYS)) {
@@ -207,6 +211,7 @@ describe("keys built by an expression in source objects", () => {
     "sensitive name in a value": "items: [password]",
     "sensitive name in an index": "v: ok ? map[password] : 0",
     "method signature": "login(password): void {}",
+    "escaped variable key": "[\\u0069d]: 1",
   }
   for (const [name, entry] of Object.entries(BENIGN)) {
     test(`keeps a benign ${name}`, () => {
@@ -231,6 +236,11 @@ describe("a computed key that opens an object", () => {
     "template value": `m={ [password]: \x60${OPAQUE}\x60 }`,
     "escaped quoted value": `sh -c "m={ [password]: \\"${OPAQUE}\\" }"`,
     "value far from the key": `m={ [password]:${" ".repeat(600)}'${OPAQUE}' }`,
+    "escaped first character": `m={ [\\u0074oken]: '${OPAQUE}' }`,
+    "escaped later character": `m={ [tok\\u0065n]: '${OPAQUE}' }`,
+    "braced escape": `m={ [\\u{0000074}oken]: '${OPAQUE}' }`,
+    "escaped name in a fence": `${F}ts\n{ on: 1, [\\u0074oken]: '${OPAQUE}' }\n${F}`,
+    "many escapes before the name": `m={ [${"\\u0061".repeat(100_000)} + password]: '${OPAQUE}' }`,
   }
   for (const [name, text] of Object.entries(LEAKS)) {
     test(`does not expose a ${name}`, () => {

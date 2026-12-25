@@ -519,9 +519,11 @@ function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
   return end > start ? { name, end } : undefined
 }
 
-// Comment, escape, quote, identifier, opener, closer, other.
+// Comment, identifier, escape, quote, opener, closer, other. An identifier may
+// hold Unicode escapes, so it is tried before a lone escape. The repetition is
+// per escape, not per character, to stay cheap on a very long name.
 const KEY_TOKEN =
-  /\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|\\[^]|(['"\x60])|([$A-Z_a-z][\w$]*)|([([{])|([)\]}])|[^]/y
+  /\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|((?:[$A-Z_a-z]|\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\}))[\w$]*(?:\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})[\w$]*)*)|\\[^]|(['"\x60])|([([{])|([)\]}])|[^]/y
 
 // A quoted or numeric literal, possibly prefixed or escaped inside a string.
 const LITERAL_VALUE = /(?:[bBrRuUfF]{0,2}\\*['"\x60]|-?\.?\d)/y
@@ -555,10 +557,12 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
     if ((steps++ & 4095) === 0) checkDeadline(ctx)
     KEY_TOKEN.lastIndex = index
     const match = KEY_TOKEN.exec(text)!
-    const [token, quote, identifier, opener, closer] = match
+    const [token, identifier, quote, opener, closer] = match
     const close = quote ? closingQuote(text, index) : -1
     // An unterminated quote was searched to the end of the text.
-    accountWork(ctx, quote ? (close < 0 ? text.length : close + 1) - index : token.length)
+    let consumed = token.length
+    if (quote) consumed = (close < 0 ? text.length : close + 1) - index
+    accountWork(ctx, consumed)
     index = close < 0 ? index + token.length : close + 1
     // Spaces, comments and line continuations do not end a key.
     if (/^(?:\s|\\[\r\n]|\/[/*]|#)/.test(token)) continue
@@ -579,7 +583,7 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
       joined += literal
       sensitive ||= depth > 0 && isSensitiveName(literal, ctx)
     } else if (identifier) {
-      if (depth > 0) sensitive ||= isSensitiveName(identifier, ctx)
+      if (depth > 0) sensitive ||= isSensitiveName(decodeSourceKey(identifier) ?? identifier, ctx)
       else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return undefined
     } else if (depth === 0) {
       if (token !== ":" || (groups === 0 && strings < 2)) return undefined
