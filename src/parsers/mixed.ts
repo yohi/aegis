@@ -519,11 +519,22 @@ function sourceKeyAt(text: string, start: number): ParsedSourceKey | undefined {
   return end > start ? { name, end } : undefined
 }
 
+// A Unicode escape, with the extra backslashes of a script nested in strings.
+// Their number is bounded so that a long run of backslashes stays cheap.
+const UNICODE_ESCAPE = String.raw`\\{1,64}u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})`
+
 // Comment, identifier, escape, quote, opener, closer, other. An identifier may
 // hold Unicode escapes, so it is tried before a lone escape. The repetition is
 // per escape, not per character, to stay cheap on a very long name.
-const KEY_TOKEN =
-  /\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|((?:[$A-Z_a-z]|\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\}))[\w$]*(?:\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})[\w$]*)*)|\\[^]|(['"\x60])|([([{])|([)\]}])|[^]/y
+const KEY_TOKEN = new RegExp(String.raw`\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|` +
+  String.raw`((?:[$A-Z_a-z]|${UNICODE_ESCAPE})[\w$]*(?:${UNICODE_ESCAPE}[\w$]*)*)|` +
+  String.raw`\\[^]|(['"\x60])|([([{])|([)\]}])|[^]`, "y")
+
+/** The name a script reads after its shell or string removes extra backslashes. */
+function unnestedKey(raw: string): string {
+  const single = raw.replace(/(?<!\\)\\+$/, "").replace(/(?<!\\)\\+(?=u)/g, "\\")
+  return decodeSourceKey(single) ?? raw
+}
 
 // A quoted or numeric literal, possibly prefixed or escaped inside a string.
 const LITERAL_VALUE = /(?:[bBrRuUfF]{0,2}\\*['"\x60]|-?\.?\d)/y
@@ -542,7 +553,8 @@ function closingQuote(text: string, start: number): number {
 /** The offset of the `:` when the key at `start` is one computed `[...]` or
  * parenthesized `(...)` group, or adjacent strings, that can build a sensitive
  * name: by an identifier inside the group, or by the joined string literals.
- * A single plain name is left to the ordinary field checks.
+ * A single plain name is left to the ordinary field checks, unless it is written
+ * with Unicode escapes.
  */
 function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): number | undefined {
   let depth = 0
@@ -550,6 +562,8 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
   let strings = 0
   let joined = ""
   let sensitive = false
+  // A lone name behind repeated backslashes, which the field checks cannot read.
+  let escapedName = false
   let steps = 0
   // The scan has no length limit, so padding cannot push a key out of sight.
   // It is repeated for the next opener, so it must use the budget.
@@ -564,10 +578,11 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
     if (quote) consumed = (close < 0 ? text.length : close + 1) - index
     accountWork(ctx, consumed)
     index = close < 0 ? index + token.length : close + 1
-    // Spaces, comments and line continuations do not end a key.
-    if (/^(?:\s|\\[\r\n]|\/[/*]|#)/.test(token)) continue
+    // Spaces, comments, line continuations and escaped quotes or backslashes do
+    // not end a key.
+    if (/^(?:\s|\\(?:[\r\n'"]|\\$)|\/[/*]|#)/.test(token)) continue
     if (opener) {
-      if (depth === 0 && (opener === "{" || groups > 0 || strings > 0)) return undefined
+      if (depth === 0 && (opener === "{" || groups > 0 || strings > 0 || escapedName)) return undefined
       if (depth === 0) groups++
       depth++
     } else if (closer) {
@@ -582,12 +597,19 @@ function sensitiveKeyColon(text: string, start: number, ctx: InspectContext): nu
       strings++
       joined += literal
       sensitive ||= depth > 0 && isSensitiveName(literal, ctx)
+      if (source.includes(String.raw`\\u`) && isSensitiveName(unnestedKey(source), ctx)) {
+        if (depth > 0) sensitive = true
+        else escapedName = true
+      }
     } else if (identifier) {
-      if (depth > 0) sensitive ||= isSensitiveName(decodeSourceKey(identifier) ?? identifier, ctx)
-      else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return undefined
+      if (depth > 0) sensitive ||= isSensitiveName(unnestedKey(identifier), ctx)
+      else if (identifier.includes("\\")) {
+        if (groups > 0 || strings > 0 || !isSensitiveName(unnestedKey(identifier), ctx)) return undefined
+        escapedName = true
+      } else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return undefined
     } else if (depth === 0) {
-      if (token !== ":" || (groups === 0 && strings < 2)) return undefined
-      return sensitive || isSensitiveName(joined, ctx) ? match.index : undefined
+      if (token !== ":" || (!escapedName && groups === 0 && strings < 2)) return undefined
+      return escapedName || sensitive || isSensitiveName(joined, ctx) ? match.index : undefined
     }
   }
   return undefined

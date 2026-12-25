@@ -252,6 +252,47 @@ describe("a computed key that opens an object", () => {
     })
   }
 
+  // A script inside a string keeps the extra backslashes that its shell removes.
+  const NESTED: Record<string, (slashes: string) => string> = {
+    "computed key": (s) => `[${s}u0074oken]`,
+    "braced escape": (s) => `[${s}u{74}oken]`,
+    "later escape": (s) => `[tok${s}u0065n]`,
+    "member name": (s) => `[Keys.${s}u0074oken]`,
+    "parenthesized key": (s) => `(${s}u0074oken)`,
+    "lone name": (s) => `${s}u0074oken`,
+    "escaped quotes": (s) => `[\\"${s}u0074oken\\"]`,
+    "escaped quotes without brackets": (s) => `\\"${s}u0074oken\\"`,
+    "deeply escaped quotes without brackets": (s) => `\\\\\\"${s}u0074oken\\\\\\"`,
+    "very deeply escaped quotes without brackets": (s) => `\\\\\\\\\\\\\\"${s}u0074oken\\\\\\\\\\\\\\"`,
+  }
+  for (const [name, key] of Object.entries(NESTED)) {
+    test(`does not expose a ${name} behind repeated backslashes`, () => {
+      for (const count of [2, 4, 8]) {
+        const entry = `${key("\\".repeat(count))}: '${OPAQUE}'`
+        for (const text of [`node -e "m={ ${entry} }"`, `node -e "f({ on: run(), ${entry} })"`,
+          `${F}sh\nnode -e "m={ on: 1, ${entry} }"\n${F}`]) {
+          for (const body of bodies(text)) {
+            const result = run(body)
+            expect(result.decision).not.toBe("ALLOW")
+            expect(String(result.value)).not.toContain(OPAQUE)
+          }
+        }
+      }
+    })
+  }
+
+  test("keeps benign names behind repeated backslashes", () => {
+    for (const body of bodies(`node -e "m={ \\\\u0069d: 'a', [\\\\u0069d]: 'b' }"`)) {
+      expect(run(body).decision).toBe("ALLOW")
+    }
+  })
+
+  test("a long run of backslashes stays bounded", () => {
+    const started = performance.now()
+    run({ input: [{ type: "message", role: "user", content: `m={ [${"\\".repeat(200_000)}]: '${OPAQUE}' }` }] })
+    expect(performance.now() - started).toBeLessThan(6000)
+  })
+
   const PADDING: Record<string, string> = {
     spaces: " ".repeat(600),
     "a block comment": `/*${"x".repeat(600)}*/`,
