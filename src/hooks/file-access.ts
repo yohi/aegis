@@ -14,6 +14,26 @@ export const FILE_ACCESS_DENIED_MESSAGE =
   "Aegis blocked this call: the file is protected and was not read. " +
   "Do not try to obtain its contents another way. If access is intended, the user can add an exception to fileAccess.allow."
 
+/** Used while part of the deny configuration is unreadable: what it protects is unknown. */
+export const FILE_ACCESS_CONFIG_INVALID_MESSAGE =
+  "Aegis blocked this call: the fileAccess configuration is invalid, so direct reads are refused until it is fixed. " +
+  "Do not try to obtain the content another way. Ask the user to correct fileAccess."
+
+/** Fixed startup warnings; they name no configured value. */
+export function fileAccessWarnings(config: AegisConfig, platform: string): string[] {
+  if (!config.enabled || !config.fileAccess.enabled) return []
+  const warnings: string[] = []
+  if (platform === "win32") {
+    warnings.push(
+      "Aegis: protected file pre-deny is not supported on Windows. Paths written with backslashes are not matched; do not rely on it.",
+    )
+  }
+  if (config.fileAccess.denyIncomplete) {
+    warnings.push("Aegis: fileAccess.deny could not be read completely; direct reads are refused until it is fixed.")
+  }
+  return warnings
+}
+
 interface ToolExecuteBeforeEvent {
   readonly tool: string
   readonly input: unknown
@@ -37,7 +57,7 @@ export function createFileAccessGuard(options: {
     if (typeof input !== "object" || input === null) return true
     const path = (input as { path?: unknown }).path
     if (path === undefined && event.tool === "grep") return false
-    if (typeof path !== "string") return true
+    if (typeof path !== "string" || config.fileAccess.denyIncomplete) return true
     return policy.isDenied(path)
   }
 
@@ -51,11 +71,12 @@ export function createFileAccessGuard(options: {
       denied = true
     }
     if (!denied) return
-    report(event)
-    throw new Error(FILE_ACCESS_DENIED_MESSAGE)
+    const invalid = config.fileAccess.denyIncomplete === true
+    report(event, invalid ? "file-access-config-invalid" : "file-access-deny")
+    throw new Error(invalid ? FILE_ACCESS_CONFIG_INVALID_MESSAGE : FILE_ACCESS_DENIED_MESSAGE)
   }
 
-  function report(event: ToolExecuteBeforeEvent): void {
+  function report(event: ToolExecuteBeforeEvent, ruleId: string): void {
     try {
       const guardEvent = createGuardEvent({
         boundary: "tool",
@@ -75,7 +96,7 @@ export function createFileAccessGuard(options: {
           action: "block",
           reason: "POLICY_BLOCK",
           category: "policy",
-          ruleId: "file-access-deny",
+          ruleId,
           tool: event.tool,
           sourceId: event.tool,
           ...(guardEvent?.eventID ? { eventID: guardEvent.eventID } : {}),

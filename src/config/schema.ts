@@ -27,6 +27,8 @@ export interface FileAccessConfig {
   readonly enabled: boolean
   readonly deny: readonly string[]
   readonly allow: readonly string[]
+  /** Set by validation when part of the deny intent could not be read. Not a configuration key. */
+  readonly denyIncomplete?: boolean
 }
 
 export interface AegisConfig {
@@ -243,30 +245,52 @@ const KNOWN_CONFIG_KEYS: readonly string[] = [
 const MAX_FILE_PATTERNS = 256
 const MAX_FILE_PATTERN_LENGTH = 512
 
+/**
+ * The pattern language is names, `*`, `?` and `**`. Forms that would be accepted and then never match, or match
+ * something else than they read as, are refused.
+ */
+function isSupportedFilePattern(pattern: unknown): pattern is string {
+  if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > MAX_FILE_PATTERN_LENGTH) return false
+  if (pattern.startsWith("~") || pattern.startsWith("!") || pattern.endsWith("/") || /[\\{}\0]/.test(pattern)) return false
+  const parts = pattern.split("/")
+  return !parts.includes("..") && parts.some((part) => part !== "" && part !== ".")
+}
+
+/** Errors name the list and position only, never the rejected value. */
 function validateFileAccess(value: unknown, errors: string[]): FileAccessConfig {
-  const result = { ...defaultConfig().fileAccess }
+  const result: { enabled: boolean; deny: string[]; allow: string[]; denyIncomplete?: boolean } = {
+    enabled: true,
+    deny: [],
+    allow: [],
+  }
   if (value === undefined) return result
   if (!isObject(value)) {
     errors.push("fileAccess must be an object")
+    result.denyIncomplete = true
     return result
   }
   for (const key of Object.keys(value)) {
-    if (key !== "enabled" && key !== "deny" && key !== "allow") errors.push(`unknown configuration key: fileAccess.${key}`)
+    if (key === "enabled" || key === "deny" || key === "allow") continue
+    errors.push(`unknown configuration key: fileAccess.${key}`)
+    // It may be a misspelt `deny`.
+    result.denyIncomplete = true
   }
   if (isBoolean(value.enabled)) result.enabled = value.enabled
   else if (value.enabled !== undefined) errors.push("fileAccess.enabled must be a boolean")
   for (const key of ["deny", "allow"] as const) {
-    const list = value[key]
+    const list: unknown = value[key]
     if (list === undefined) continue
-    if (
-      isStringArray(list) &&
-      list.length <= MAX_FILE_PATTERNS &&
-      list.every((item) => item.length > 0 && item.length <= MAX_FILE_PATTERN_LENGTH)
-    ) {
-      result[key] = [...list]
+    const before = errors.length
+    if (!Array.isArray(list)) {
+      errors.push(`fileAccess.${key} must be an array of path patterns`)
     } else {
-      errors.push(`fileAccess.${key} must be an array of non-empty path patterns within the size limits`)
+      if (list.length > MAX_FILE_PATTERNS) errors.push(`fileAccess.${key} has more than ${MAX_FILE_PATTERNS} patterns`)
+      list.slice(0, MAX_FILE_PATTERNS).forEach((item: unknown, index) => {
+        if (isSupportedFilePattern(item)) result[key].push(item)
+        else errors.push(`fileAccess.${key}[${index}] is not a supported path pattern`)
+      })
     }
+    if (key === "deny" && errors.length !== before) result.denyIncomplete = true
   }
   return result
 }
@@ -545,7 +569,12 @@ function restrictConfig(config: AegisConfig): AegisConfig {
     toolResult: { enabled: true },
     http: { enabled: true },
     // User deny rules only strengthen protection; exceptions and the off switch do not survive.
-    fileAccess: { enabled: true, deny: config.fileAccess.deny, allow: [] },
+    fileAccess: {
+      enabled: true,
+      deny: config.fileAccess.deny,
+      allow: [],
+      ...(config.fileAccess.denyIncomplete ? { denyIncomplete: true } : {}),
+    },
     limits: {
       maxBytes: Math.min(config.limits.maxBytes, DEFAULT_MAX_BYTES),
       maxWorkBytes: Math.min(config.limits.maxWorkBytes, DEFAULT_MAX_WORK_BYTES),

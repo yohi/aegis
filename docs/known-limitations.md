@@ -58,6 +58,7 @@ Do not rely on Aegis for egress protection on a WebSocket transport.
 The pre-deny check covers the `read` tool and a `grep` whose `path` names a
 protected file. The following are not stopped by it:
 
+- Windows: not supported. Backslash paths are not matched.
 - Shell commands, such as `cat .env`.
 - A `grep` over a directory that contains a protected file.
 - File attachments and other input that does not pass through a tool.
@@ -67,6 +68,20 @@ protected file. The following are not stopped by it:
   read.
 - Symlinks on another environment (`machine:/path`), which only the name is
   checked against.
+- Code Mode's `Bun.file`, available with the `full_codemode` flag. It reads
+  without calling the `read` tool or its hooks.
+- Another plugin whose `execute.before` hook runs after Aegis's and rewrites the
+  call's input.
+
+The last two are taken from the OpenCode 2.5.1 sources and have not been
+exercised.
+
+Relative paths are resolved against the plugin's project location, not a
+session's working directory. With the `machines` flag, a session can change its
+working directory with `cd`; a relative link or a rule containing `/` may then
+be judged against the wrong file. Rules on file names alone still apply. This is
+also from the sources and not exercised. `machines` and `full_codemode` are off
+by default in OpenCode releases and on by default in local and dev builds.
 
 Their results still go through the existing Tool Result and HTTP inspection,
 which does not recognize every value in such a file. For example, `DB_PASSWORD`

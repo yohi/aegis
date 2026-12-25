@@ -6,7 +6,7 @@ import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
 import { createToolGuard } from "./hooks/tool"
 import { createHttpGuard } from "./hooks/http"
-import { createFileAccessGuard } from "./hooks/file-access"
+import { createFileAccessGuard, fileAccessWarnings } from "./hooks/file-access"
 import { createGuardHistory } from "./guard-history"
 
 export type ExternalConfigResult =
@@ -143,6 +143,13 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
       }
     }
 
+    for (const warning of fileAccessWarnings(config, process.platform)) {
+      try {
+        console.error(warning)
+      } catch {
+        // Warning delivery is best-effort; enforcement does not depend on it.
+      }
+    }
     const fileAccessGuard = createFileAccessGuard({
       config,
       directory: ctx.location?.directory ?? process.cwd(),

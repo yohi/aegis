@@ -51,7 +51,8 @@ All example values above are synthetic and should be replaced with your own sour
 
 - **Protected File Pre-Deny**: `tool.execute.before` rejects a direct `read`
   (or a `grep` naming the file) of `.env`, `.env.*`, common private key and
-  keystore names, and configured paths, before the file is opened. It is not an
+  keystore names, and configured paths, before the file is opened (Linux;
+  not supported on Windows). It is not an
   OS access control: a shell command, a directory `grep`, an attachment or a
   copy of the file under another name is not stopped by it.
 - **Tool Result Protection**: `tool.execute.after` inspects `output`,

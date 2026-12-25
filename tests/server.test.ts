@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import AegisPlugin, { resolveAuditConfiguration } from "../src/server"
 import { defaultConfig } from "../src/config/schema"
 import { PolicyEngine } from "../src/policies/engine"
@@ -35,6 +38,44 @@ describe("native plugin entrypoint", () => {
     expect(selection.source).toBe("options")
     expect(invalidLowerSource.state).toBe("disabled")
     expect(unreadableLowerSource.state).toBe("disabled")
+  })
+
+  async function preDeny(config: unknown, run: (before: (tool: string, input: unknown) => unknown) => Promise<void>) {
+    const location = mkdtempSync(join(tmpdir(), "aegis-entry-"))
+    const toolHooks = new Map<string, (event: unknown) => unknown>()
+    const originalError = console.error
+    console.error = () => {}
+    try {
+      mkdirSync(join(location, "secrets"))
+      for (const name of [".env", "app.ts", "secrets/db.yaml"]) writeFileSync(join(location, name), "synthetic\n")
+      symlinkSync(join(location, ".env"), join(location, "innocent.txt"))
+      await AegisPlugin.setup({
+        options: { config },
+        location: { directory: location },
+        tool: { hook: async (name: string, callback: (event: unknown) => unknown) => toolHooks.set(name, callback) },
+        session: { hook: async () => {} },
+      } as any)
+      await run((tool, input) => toolHooks.get("execute.before")!({ tool, input, sessionID: "ses_0123456789abcdef" }))
+    } finally {
+      console.error = originalError
+      rmSync(location, { recursive: true, force: true })
+    }
+  }
+
+  test("the registered pre-execution hook rejects protected reads and lets ordinary ones run", async () => {
+    await preDeny({}, async (before) => {
+      await expect(Promise.resolve(before("read", { path: ".env" }))).rejects.toThrow("Aegis blocked this call")
+      // Only the plugin's location makes this relative link resolve to the protected file.
+      await expect(Promise.resolve(before("read", { path: "innocent.txt" }))).rejects.toThrow("Aegis blocked this call")
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    })
+  })
+
+  test("the registered hook keeps user deny rules in Restricted Mode", async () => {
+    await preDeny({ unknownKey: true, fileAccess: { deny: ["secrets/**"] } }, async (before) => {
+      await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow("Aegis blocked this call")
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    })
   })
 
   test("registers enforcement hooks without exposing unscoped event RPC", async () => {

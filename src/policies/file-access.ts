@@ -32,8 +32,10 @@ export interface FileAccessPolicy {
 }
 
 export function createFileAccessPolicy(config: FileAccessConfig, directory: string, home: string): FileAccessPolicy {
-  const deny = [...DEFAULT_DENY, ...config.deny].map(compile)
-  const allow = [...DEFAULT_ALLOW, ...config.allow].map(compile)
+  const builtinDeny = DEFAULT_DENY.map(compile)
+  const builtinAllow = DEFAULT_ALLOW.map(compile)
+  const userDeny = config.deny.map(compile)
+  const userAllow = config.allow.map(compile)
   const root = resolve(directory)
 
   function matches(absolute: string, roots: readonly string[]): boolean {
@@ -47,7 +49,17 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
       rule.basenameOnly
         ? matchSegment(rule.segments[0]!, full[full.length - 1] ?? "")
         : candidates.some((candidate) => matchSegments(rule.segments, candidate))
-    return deny.some(hit) && !allow.some(hit)
+    // User exception, then user deny, then built-in exception, then built-in deny.
+    if (userAllow.some(hit)) return false
+    return userDeny.some(hit) || (builtinDeny.some(hit) && !builtinAllow.some(hit))
+  }
+
+  async function locationRoots(): Promise<readonly string[]> {
+    try {
+      return [root, await realpath(root)]
+    } catch {
+      return [root]
+    }
   }
 
   return {
@@ -58,15 +70,17 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
       const prefixed = ENVIRONMENT_PATH.exec(input)
       if (prefixed) readings.push({ text: prefixed[2]!, local: prefixed[1] === "local" })
 
+      // A linked location is one place under two names; relative rules must hold for both.
+      const roots = await locationRoots()
       for (const { text, local } of readings) {
         const expanded = text === "~" ? home : text.startsWith("~/") ? join(home, text.slice(2)) : text
         const lexical = resolve(root, expanded)
-        if (matches(lexical, [root])) return true
+        if (matches(lexical, roots)) return true
         // Links on another environment cannot be resolved here; only the name is judged.
         if (!local) continue
         try {
           const real = await realpath(lexical)
-          if (matches(real, [root, await realpath(root)])) return true
+          if (matches(real, roots)) return true
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code
           if (code !== "ENOENT" && code !== "ENOTDIR") return true

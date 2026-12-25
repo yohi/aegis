@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createFileAccessGuard, FILE_ACCESS_DENIED_MESSAGE } from "../../src/hooks/file-access"
+import {
+  createFileAccessGuard,
+  fileAccessWarnings,
+  FILE_ACCESS_CONFIG_INVALID_MESSAGE,
+  FILE_ACCESS_DENIED_MESSAGE,
+} from "../../src/hooks/file-access"
 import { defaultConfig, loadConfig } from "../../src/config/schema"
 import { PolicyEngine } from "../../src/policies/engine"
 import type { GuardEvent } from "../../src/guard-event"
@@ -204,10 +209,142 @@ describe("file access denial in the next request", () => {
   // Observed on an OpenCode 2.5.1 host: the denial is replayed as a tool output in the HTTP body.
   test("does not make HTTP inspection block the conversation", () => {
     const engine = new PolicyEngine(defaultConfig())
-    for (const output of [FILE_ACCESS_DENIED_MESSAGE, JSON.stringify({ error: FILE_ACCESS_DENIED_MESSAGE })]) {
+    const messages = [FILE_ACCESS_DENIED_MESSAGE, FILE_ACCESS_CONFIG_INVALID_MESSAGE]
+    for (const output of messages.flatMap((message) => [message, JSON.stringify({ error: message })])) {
       const body = JSON.stringify({ input: [{ type: "function_call_output", call_id: "call_1", output }] })
       const result = engine.evaluate(body, { boundary: "http", format: "json" })
       expect(result.decision).toBe("ALLOW")
     }
+  })
+})
+
+describe("precedence between user rules and built-in rules", () => {
+  beforeAll(() => {
+    writeFileSync(join(root, "secrets", ".env.example"), "synthetic\n")
+    symlinkSync(join(root, "secrets", "db.yaml"), join(root, "sub", ".env.sample"))
+    symlinkSync(join(root, "app.ts"), join(root, "secrets", ".env.template"))
+  })
+  const deny = { fileAccess: { deny: ["secrets/**"] } }
+
+  test("an explicit user deny is not undone by a built-in exception", async () => {
+    expect(await denied("read", { path: "secrets/.env.example" }, deny)).toBe(true)
+    expect(await denied("read", { path: join(root, "secrets", ".env.example") }, deny)).toBe(true)
+    expect(await denied("read", { path: ".env.example" }, { fileAccess: { deny: [".env.example"] } })).toBe(true)
+  })
+
+  test("the same precedence applies to a link name and to its target", async () => {
+    expect(await denied("read", { path: "sub/.env.sample" }, deny)).toBe(true)
+    expect(await denied("read", { path: "secrets/.env.template" }, deny)).toBe(true)
+  })
+
+  test("a user exception still overrides a user deny", async () => {
+    const raw = { fileAccess: { deny: ["secrets/**"], allow: ["secrets/.env.example"] } }
+    expect(await denied("read", { path: "secrets/.env.example" }, raw)).toBe(false)
+    expect(await denied("read", { path: "secrets/db.yaml" }, raw)).toBe(true)
+  })
+
+  test("built-in exceptions still apply where no user rule matches", async () => {
+    expect(await denied("read", { path: ".env.example" }, deny)).toBe(false)
+  })
+
+  test("a relative exception holds for the real path of a linked location", async () => {
+    const link = `${root}-link`
+    symlinkSync(root, link)
+    const { config } = loadConfig({ fileAccess: { allow: ["venv/.env.local"] } })
+    const run = createFileAccessGuard({ config, directory: link, home, audit: { record: () => {} } })
+    writeFileSync(join(root, "venv", ".env.local"), "synthetic\n")
+    const real = realpathSync(join(root, "venv", ".env.local"))
+    await run(call("read", { path: real }))
+    await run(call("read", { path: "venv/.env.local" }))
+    rmSync(link)
+  })
+
+  test("a relative deny holds for a link into a linked location", async () => {
+    const link = `${root}-link2`
+    symlinkSync(root, link)
+    const { config } = loadConfig(deny)
+    const run = createFileAccessGuard({ config, directory: link, home, audit: { record: () => {} } })
+    symlinkSync(join(realpathSync(root), "secrets", "db.yaml"), join(root, "sub", "notes.txt"))
+    await expect(run(call("read", { path: "sub/notes.txt" }))).rejects.toThrow(FILE_ACCESS_DENIED_MESSAGE)
+    rmSync(link)
+  })
+
+  test("matches names that differ only by the space characters read treats as equal", async () => {
+    writeFileSync(join(root, "key file.txt"), "synthetic\n")
+    const raw = { fileAccess: { deny: ["key file.txt"] } }
+    expect(await denied("read", { path: "key\u00a0file.txt" }, raw)).toBe(true)
+  })
+})
+
+describe("invalid fileAccess configuration", () => {
+  async function refusal(raw: unknown, tool: string, input: unknown) {
+    try {
+      await guard(raw)(call(tool, input))
+      return undefined
+    } catch (error) {
+      return (error as Error).message
+    }
+  }
+
+  test.each([
+    { fileAccess: { deny: ["secrets/**", ""] } },
+    { fileAccess: { deny: ["secrets/**", 1] } },
+    { fileAccess: { deny: ["secrets/**", "x".repeat(600)] } },
+    { fileAccess: { deny: "secrets/**" } },
+    { fileAccess: { denied: ["secrets/**"] } },
+    { fileAccess: "secrets/**" },
+  ])("refuses every direct read rather than lose the protection in %j", async (raw) => {
+    expect(await refusal(raw, "read", { path: "secrets/db.yaml" })).toBe(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+    expect(await refusal(raw, "read", { path: "app.ts" })).toBe(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+    expect(await refusal(raw, "grep", { pattern: "x", path: "app.ts" })).toBe(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+    expect(await refusal(raw, "grep", { pattern: "x" })).toBeUndefined()
+    expect(await refusal(raw, "bash", { command: "true" })).toBeUndefined()
+  })
+
+  test("keeps the valid deny entries beside an invalid one", () => {
+    const loaded = loadConfig({ fileAccess: { deny: ["secrets/**", "", "*.vault"] } })
+    expect(loaded.restricted).toBe(true)
+    expect(loaded.config.fileAccess.deny).toEqual(["secrets/**", "*.vault"])
+  })
+
+  test("names the rejected entry by position, never by value", () => {
+    const { errors } = loadConfig({ fileAccess: { deny: ["ok", "~/AEGIS_FAKE_DIR/**"], allow: ["AEGIS_FAKE_B/"] } })
+    expect(errors.join("\n")).toContain("fileAccess.deny[1]")
+    expect(errors.join("\n")).toContain("fileAccess.allow[0]")
+    expect(errors.join("\n")).not.toContain("AEGIS_FAKE")
+  })
+
+  test("leaves other invalid settings on the normal pre-deny rules", async () => {
+    const raw = { unknownKey: true, fileAccess: { deny: ["secrets/**"] } }
+    expect(await refusal(raw, "read", { path: "secrets/db.yaml" })).toBe(FILE_ACCESS_DENIED_MESSAGE)
+    expect(await refusal(raw, "read", { path: "app.ts" })).toBeUndefined()
+  })
+
+  test.each(["~/vault/**", "~", "secrets/", "*.{pem,key}", "!keep.env", "a/../b", "dir\\file", "/", "."])(
+    "rejects the unsupported pattern %s",
+    (pattern) => {
+      for (const key of ["deny", "allow"]) expect(loadConfig({ fileAccess: { [key]: [pattern] } }).restricted).toBe(true)
+    },
+  )
+
+  test.each(["secrets/**", "./secrets/*", "/srv/keys/**", "*.vault", "app/[id].secret", "**/token?"])(
+    "accepts the supported pattern %s",
+    (pattern) => {
+      expect(loadConfig({ fileAccess: { deny: [pattern], allow: [pattern] } }).restricted).toBe(false)
+    },
+  )
+})
+
+describe("platform support warning", () => {
+  test("states that pre-deny is unsupported on Windows only", () => {
+    const config = defaultConfig()
+    expect(fileAccessWarnings(config, "win32").join(" ")).toContain("not supported on Windows")
+    expect(fileAccessWarnings(config, "linux")).toEqual([])
+    expect(fileAccessWarnings(loadConfig({ fileAccess: { enabled: false } }).config, "win32")).toEqual([])
+  })
+
+  test("states that an invalid configuration refuses direct reads", () => {
+    const { config } = loadConfig({ fileAccess: { deny: [""] } })
+    expect(fileAccessWarnings(config, "linux").join(" ")).toContain("direct reads are refused")
   })
 })
