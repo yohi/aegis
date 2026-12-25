@@ -23,6 +23,12 @@ export interface CustomPatternConfig {
   readonly category: string
 }
 
+export interface FileAccessConfig {
+  readonly enabled: boolean
+  readonly deny: readonly string[]
+  readonly allow: readonly string[]
+}
+
 export interface AegisConfig {
   readonly enabled: boolean
   readonly toolResult: {
@@ -31,6 +37,7 @@ export interface AegisConfig {
   readonly http: {
     readonly enabled: boolean
   }
+  readonly fileAccess: FileAccessConfig
   readonly sensitiveSources: Readonly<Record<string, SensitiveSourceConfig>>
   readonly fieldRules: Readonly<Record<string, Decision>>
   readonly pathRules: Readonly<Record<string, Decision>>
@@ -98,6 +105,7 @@ export function defaultConfig(): AegisConfig {
     },
     allowlist: {},
     customPatterns: {},
+    fileAccess: { enabled: true, deny: [], allow: [] },
     limits: {
       maxBytes: DEFAULT_MAX_BYTES,
       maxWorkBytes: DEFAULT_MAX_WORK_BYTES,
@@ -220,6 +228,7 @@ const KNOWN_CONFIG_KEYS: readonly string[] = [
   "enabled",
   "toolResult",
   "http",
+  "fileAccess",
   "sensitiveSources",
   "fieldRules",
   "pathRules",
@@ -230,6 +239,37 @@ const KNOWN_CONFIG_KEYS: readonly string[] = [
   "failure",
   "audit",
 ]
+
+const MAX_FILE_PATTERNS = 256
+const MAX_FILE_PATTERN_LENGTH = 512
+
+function validateFileAccess(value: unknown, errors: string[]): FileAccessConfig {
+  const result = { ...defaultConfig().fileAccess }
+  if (value === undefined) return result
+  if (!isObject(value)) {
+    errors.push("fileAccess must be an object")
+    return result
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== "enabled" && key !== "deny" && key !== "allow") errors.push(`unknown configuration key: fileAccess.${key}`)
+  }
+  if (isBoolean(value.enabled)) result.enabled = value.enabled
+  else if (value.enabled !== undefined) errors.push("fileAccess.enabled must be a boolean")
+  for (const key of ["deny", "allow"] as const) {
+    const list = value[key]
+    if (list === undefined) continue
+    if (
+      isStringArray(list) &&
+      list.length <= MAX_FILE_PATTERNS &&
+      list.every((item) => item.length > 0 && item.length <= MAX_FILE_PATTERN_LENGTH)
+    ) {
+      result[key] = [...list]
+    } else {
+      errors.push(`fileAccess.${key} must be an array of non-empty path patterns within the size limits`)
+    }
+  }
+  return result
+}
 
 /**
  * Validates a decision record and normalizes keys to lowercase so that the
@@ -426,6 +466,7 @@ export function validateConfig(input: unknown): ValidationResult {
     errors.push("audit.path is required when audit.enabled is true")
   }
 
+  const fileAccess = validateFileAccess(parsed.fileAccess, errors)
   const sensitiveSources = validateSensitiveSources(parsed.sensitiveSources, errors)
   const fieldRules = validateDecisionRecord(parsed.fieldRules, "fieldRules", errors)
   const pathRules = validateDecisionRecord(parsed.pathRules, "pathRules", errors)
@@ -450,6 +491,7 @@ export function validateConfig(input: unknown): ValidationResult {
     enabled,
     toolResult,
     http,
+    fileAccess,
     sensitiveSources,
     fieldRules,
     pathRules,
@@ -502,6 +544,8 @@ function restrictConfig(config: AegisConfig): AegisConfig {
     enabled: true,
     toolResult: { enabled: true },
     http: { enabled: true },
+    // User deny rules only strengthen protection; exceptions and the off switch do not survive.
+    fileAccess: { enabled: true, deny: config.fileAccess.deny, allow: [] },
     limits: {
       maxBytes: Math.min(config.limits.maxBytes, DEFAULT_MAX_BYTES),
       maxWorkBytes: Math.min(config.limits.maxWorkBytes, DEFAULT_MAX_WORK_BYTES),

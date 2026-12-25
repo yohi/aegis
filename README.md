@@ -49,6 +49,11 @@ All example values above are synthetic and should be replaced with your own sour
 
 ## Protected Boundaries
 
+- **Protected File Pre-Deny**: `tool.execute.before` rejects a direct `read`
+  (or a `grep` naming the file) of `.env`, `.env.*`, common private key and
+  keystore names, and configured paths, before the file is opened. It is not an
+  OS access control: a shell command, a directory `grep`, an attachment or a
+  copy of the file under another name is not stopped by it.
 - **Tool Result Protection**: `tool.execute.after` inspects `output`,
   `content`, `metadata`, and `error` (`error.message`/`error.details`
   included). A BLOCK decision or any internal failure replaces every exposed
@@ -88,7 +93,10 @@ All example values above are synthetic and should be replaced with your own sour
 
 The following are **not** guaranteed by this MVP:
 
-- WebSocket frame send/receive (`experimental.ws.send` is registered as best-effort only).
+- WebSocket transport. Aegis registers no `experimental.ws.*` hook, and
+  `session.http.request` is not called for WebSocket frames.
+- Reaching a protected file through anything other than a direct `read`, or a
+  `grep` that names the file (see [Protected files](docs/configuration.md#protected-files)).
 - Background Shell output files.
 - Session DB / TUI persistence that happens before the Tool Result hook runs.
 - Retry / fallback identification.

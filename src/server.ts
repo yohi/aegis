@@ -6,6 +6,7 @@ import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
 import { createToolGuard } from "./hooks/tool"
 import { createHttpGuard } from "./hooks/http"
+import { createFileAccessGuard } from "./hooks/file-access"
 import { createGuardHistory } from "./guard-history"
 
 export type ExternalConfigResult =
@@ -142,6 +143,15 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
       }
     }
 
+    const fileAccessGuard = createFileAccessGuard({
+      config,
+      directory: ctx.location?.directory ?? process.cwd(),
+      audit,
+      notify: recordEvent,
+    })
+    await ctx.tool.hook("execute.before", async (event: unknown) => {
+      await fileAccessGuard(event as Parameters<typeof fileAccessGuard>[0])
+    })
     await ctx.tool.hook("execute.after", async (event: unknown) => {
       const guard = createToolGuard(engine, audit, recordEvent, recordInspection)
       await guard(event as any)

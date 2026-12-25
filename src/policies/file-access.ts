@@ -1,0 +1,136 @@
+import { realpath } from "node:fs/promises"
+import { isAbsolute, join, relative, resolve } from "node:path"
+import type { FileAccessConfig } from "../config/schema"
+
+/** Names that are commonly credential files. A name outside this list is not evidence that a file is safe. */
+export const DEFAULT_DENY: readonly string[] = [
+  ".env",
+  ".env.*",
+  "id_rsa",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ecdsa_sk",
+  "id_ed25519",
+  "id_ed25519_sk",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*.jks",
+  "*.keystore",
+]
+
+/** Templates that are normally committed. They are only exempt from pre-deny; results are still inspected. */
+export const DEFAULT_ALLOW: readonly string[] = [".env.example", ".env.sample", ".env.template"]
+
+const MAX_PATH_LENGTH = 4096
+/** `name:/…`, `name:~…` or `name:C:\…`: OpenCode reads these as a path in another environment. */
+const ENVIRONMENT_PATH = /^([A-Za-z0-9_-]{2,}):((?:\/(?!\/)|~|\\|[A-Za-z]:[\\/]).*)$/s
+
+export interface FileAccessPolicy {
+  readonly isDenied: (path: string) => Promise<boolean>
+}
+
+export function createFileAccessPolicy(config: FileAccessConfig, directory: string, home: string): FileAccessPolicy {
+  const deny = [...DEFAULT_DENY, ...config.deny].map(compile)
+  const allow = [...DEFAULT_ALLOW, ...config.allow].map(compile)
+  const root = resolve(directory)
+
+  function matches(absolute: string, roots: readonly string[]): boolean {
+    const full = segments(absolute)
+    const candidates = [full]
+    for (const base of roots) {
+      const inside = relative(base, absolute)
+      if (inside && !inside.startsWith("..") && !isAbsolute(inside)) candidates.push(segments(inside))
+    }
+    const hit = (rule: Rule) =>
+      rule.basenameOnly
+        ? matchSegment(rule.segments[0]!, full[full.length - 1] ?? "")
+        : candidates.some((candidate) => matchSegments(rule.segments, candidate))
+    return deny.some(hit) && !allow.some(hit)
+  }
+
+  return {
+    isDenied: async (input) => {
+      if (input.length > MAX_PATH_LENGTH || input.includes("\0")) return true
+      // Each reading of the path: as written, and without an environment prefix.
+      const readings: { readonly text: string; readonly local: boolean }[] = [{ text: input, local: true }]
+      const prefixed = ENVIRONMENT_PATH.exec(input)
+      if (prefixed) readings.push({ text: prefixed[2]!, local: prefixed[1] === "local" })
+
+      for (const { text, local } of readings) {
+        const expanded = text === "~" ? home : text.startsWith("~/") ? join(home, text.slice(2)) : text
+        const lexical = resolve(root, expanded)
+        if (matches(lexical, [root])) return true
+        // Links on another environment cannot be resolved here; only the name is judged.
+        if (!local) continue
+        try {
+          const real = await realpath(lexical)
+          if (matches(real, [root, await realpath(root)])) return true
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code !== "ENOENT" && code !== "ENOTDIR") return true
+        }
+      }
+      return false
+    },
+  }
+}
+
+interface Rule {
+  readonly segments: readonly string[]
+  readonly basenameOnly: boolean
+}
+
+function compile(pattern: string): Rule {
+  const parts = segments(pattern)
+  return { segments: parts, basenameOnly: !pattern.includes("/") }
+}
+
+/** The same folding OpenCode's `read` applies when it recovers a missing filename, plus case. */
+function segments(path: string): string[] {
+  return path
+    .normalize("NFC")
+    .replace(/[\u00a0\u202f]/g, " ")
+    .replace(/[\u2018\u2019]/g, "'")
+    .toLowerCase()
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
+}
+
+function matchSegments(pattern: readonly string[], path: readonly string[]): boolean {
+  return wildcard(pattern.length, path.length, (p) => pattern[p] === "**", (p, s) => matchSegment(pattern[p]!, path[s]!))
+}
+
+function matchSegment(pattern: string, name: string): boolean {
+  return wildcard(pattern.length, name.length, (p) => pattern[p] === "*", (p, s) => pattern[p] === "?" || pattern[p] === name[s])
+}
+
+/** Wildcard matching without regular expressions, bounded by pattern length times subject length. */
+function wildcard(
+  patternLength: number,
+  subjectLength: number,
+  isStar: (p: number) => boolean,
+  isMatch: (p: number, s: number) => boolean,
+): boolean {
+  let p = 0
+  let s = 0
+  let star = -1
+  let resume = 0
+  while (s < subjectLength) {
+    if (p < patternLength && isStar(p)) {
+      star = p++
+      resume = s
+    } else if (p < patternLength && isMatch(p, s)) {
+      p++
+      s++
+    } else if (star >= 0) {
+      p = star + 1
+      s = ++resume
+    } else {
+      return false
+    }
+  }
+  while (p < patternLength && isStar(p)) p++
+  return p === patternLength
+}

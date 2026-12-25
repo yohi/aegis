@@ -21,6 +21,9 @@ valid plugin options.
 | `limits.maxWorkBytes` | integer | `33554432` | Independent cumulative inspection work units; hard ceiling 64 MiB-equivalent units. |
 | `limits.maxDepth` | integer | `64` | Maximum nesting depth, including nested encoded JSON. Hard ceiling 128. |
 | `limits.maxDurationMs` | integer | `5000` | Per-phase body-read and inspection deadline; hard ceiling 30000 ms. Inspection checks are cooperative, not preemptive. |
+| `fileAccess.enabled` | boolean | `true` | Reject direct reads of protected files before they run. See [Protected files](#protected-files). |
+| `fileAccess.deny` | string[] | `[]` | Path patterns protected in addition to the built-in ones. |
+| `fileAccess.allow` | string[] | `[]` | Explicit exceptions to the built-in and configured patterns. |
 | `failure.defaultDecision` | `REDACT` \| `BLOCK` | `BLOCK` | Decision used when inspection fails. `ALLOW` is rejected because inspection failures must not fail open. |
 | `audit.enabled` | boolean | `false` | Enable required audit logging. When `true`, `audit.path` must be a non-empty string. |
 | `audit.path` | string | `undefined` | Audit log file path. A write failure blocks an HTTP request before it is forwarded. |
@@ -90,6 +93,46 @@ numbers, truncated or reformatted result strings, other surfaces (including
 metadata or errors), changed files, and the original execution context can
 produce different decisions or offsets. Directory/grep, shell and API
 output cannot be replayed by this script.
+
+## Protected files
+
+A direct `read`, or a `grep` whose `path` names the file, is rejected before the
+file is opened when it matches a protected pattern.
+
+Built-in patterns: `.env`, `.env.*`, `id_rsa`, `id_dsa`, `id_ecdsa`,
+`id_ecdsa_sk`, `id_ed25519`, `id_ed25519_sk`, `*.pem`, `*.key`, `*.p12`,
+`*.pfx`, `*.jks`, `*.keystore`.
+
+Built-in exceptions: `.env.example`, `.env.sample`, `.env.template`. An
+exception only skips the pre-deny check. It does not mark the file as free of
+secrets; its content is inspected as any other result.
+
+`*.pem` and `*.key` also match public certificates and unrelated files. Add an
+exception for those you need to read.
+
+```json
+{ "fileAccess": { "deny": ["secrets/**", "*.vault"], "allow": ["certs/ca.pem"] } }
+```
+
+Pattern rules:
+
+- A pattern without `/` matches the file name in any directory.
+- A pattern with `/` matches the path relative to the project location, or the
+  absolute path. `*` and `?` stay within one segment; `**` spans segments.
+- Matching ignores case.
+- `allow` takes precedence over both built-in and configured patterns.
+- The requested path and its symlink target are judged separately. An exception
+  for a link name does not cover a protected target.
+- A path that cannot be resolved for a reason other than not existing is
+  rejected.
+
+The denial message, audit record (`ruleId: "file-access-deny"`) and guard event
+never include the path. In Restricted Mode the check stays on, configured `deny`
+patterns are kept and `allow` is dropped.
+
+This is not an operating system access control or a DLP system. See
+[Known Limitations](known-limitations.md#protected-file-pre-deny). Versions of
+Aegis without `fileAccess` treat the key as unknown and start in Restricted Mode.
 
 ## Rules
 

@@ -53,6 +53,7 @@ describe("native plugin entrypoint", () => {
       },
     }
     await AegisPlugin.setup(ctx as any)
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
     expect(rpcRegistrations).toBe(0)
@@ -233,6 +234,7 @@ describe("native plugin entrypoint", () => {
       session: { hook: async (name: string, callback: unknown) => sessionHooks.set(name, callback) },
       rpc: { register: async () => { throw new Error("synthetic RPC registration failure") } },
     } as any)
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
   })
@@ -277,6 +279,7 @@ describe("native plugin entrypoint", () => {
       session: { hook: async (name: string, callback: (event: unknown) => void) => sessionHooks.set(name, callback) },
     }
     await AegisPlugin.setup(ctx as any)
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
   })
@@ -312,6 +315,7 @@ describe("native plugin entrypoint", () => {
     } finally {
       console.error = originalError
     }
+    expect(toolHooks.has("execute.before")).toBe(true)
     expect(toolHooks.has("execute.after")).toBe(true)
     expect(sessionHooks.has("http.request")).toBe(true)
   })

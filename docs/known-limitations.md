@@ -37,7 +37,40 @@ Tool Result redaction happens at the `tool.execute.after` hook. OpenCode may per
 
 ## WebSocket
 
-WebSocket frames are out of scope for fail-closed protection. `experimental.ws.send` may perform best-effort redaction, but no guarantee is provided.
+Aegis does not inspect WebSocket traffic. These are separate facts:
+
+- **Host API:** OpenCode 2.5.1 offers `session` hooks named
+  `experimental.ws.handshake`, `experimental.ws.send` and
+  `experimental.ws.receive`.
+- **Aegis:** none of them is registered. Only `session.http.request` inspects
+  outgoing requests, and the host does not call it for WebSocket frames.
+- **Transport in use:** the host uses a WebSocket only when the model is
+  configured for that transport and the calling session path supports it. Aegis
+  does not detect or report which transport a request took.
+- **What still applies:** Tool Result inspection and protected file pre-deny run
+  before transport is chosen. Prompts, attachments, system text and history sent
+  over a WebSocket are not inspected at send time.
+
+Do not rely on Aegis for egress protection on a WebSocket transport.
+
+## Protected File Pre-Deny
+
+The pre-deny check covers the `read` tool and a `grep` whose `path` names a
+protected file. The following are not stopped by it:
+
+- Shell commands, such as `cat .env`.
+- A `grep` over a directory that contains a protected file.
+- File attachments and other input that does not pass through a tool.
+- `edit`, `write` and tools provided by plugins or MCP servers.
+- A copy or rename of a protected file under an unprotected name, and hard links.
+- A file that changes, or a link that is replaced, between the check and the
+  read.
+- Symlinks on another environment (`machine:/path`), which only the name is
+  checked against.
+
+Their results still go through the existing Tool Result and HTTP inspection,
+which does not recognize every value in such a file. For example, `DB_PASSWORD`
+is not one of the built-in field names.
 
 ## Background Shell
 
