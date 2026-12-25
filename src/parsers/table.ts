@@ -110,18 +110,22 @@ function headerName(cell: Cell): string {
   return cell.raw.trim().replace(/^"(.*)"$/s, "$1").trim()
 }
 
-/** True when any cell names a column that the table inspection would redact or
- * block. A layout that does not parse gives no header row to rely on.
+/** True when any cell names a column to protect. A layout that does not parse
+ * gives no header row to rely on. A column or field rule that redacts or blocks
+ * always protects. Only a column rule removes the protection of a built-in name,
+ * as in the inspection of a table that parses.
  */
 export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: InspectContext): boolean {
-  return text.split(/\r?\n/).some((line) => {
+  return text.split(/\r\n|\r|\n/).some((line) => {
     checkDeadline(ctx)
     return line.split(delimiter).some((cell) => {
       const name = cell.trim().replace(/^["']+|["']+$/g, "").trim()
       // These characters mark a command or a pattern, not a column label.
       if (name === "" || /[\^\\;&<>]/.test(name)) return false
-      const decision = columnRuleDecision(name, ctx) ?? fieldRuleDecision(name, ctx)
-      return decision === undefined ? fieldRuleForKey(name) !== undefined : decision !== "ALLOW"
+      const column = columnRuleDecision(name, ctx)
+      const field = fieldRuleDecision(name, ctx)
+      if (column === "BLOCK" || column === "REDACT" || field === "BLOCK" || field === "REDACT") return true
+      return column === undefined && fieldRuleForKey(name) !== undefined
     })
   })
 }

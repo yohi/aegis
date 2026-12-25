@@ -503,4 +503,31 @@ describe("text mistaken for a table in tool call arguments", () => {
     const body = { input: [{ type: "message", role: "user", content: PSEUDO_TABLES["sed and awk pipes"] }] }
     expect(run(body).decision).toBe("BLOCK")
   })
+
+  test("a field ALLOW does not remove the protection of a built-in column name", () => {
+    const config: Partial<AegisConfig> = { fieldRules: { pwd: "ALLOW" } }
+    expect(run(call(`id|pwd\n1|${OPAQUE}|extra`), config).decision).toBe("BLOCK")
+  })
+
+  for (const decision of ["BLOCK", "REDACT"] as const) {
+    test(`a column ALLOW does not override a field ${decision} in a malformed table`, () => {
+      const config: Partial<AegisConfig> = {
+        columnRules: { internalcode: "ALLOW" },
+        fieldRules: { internalcode: decision },
+      }
+      expect(run(call(`id|internalCode\n1|${OPAQUE}|extra`), config).decision).toBe("BLOCK")
+    })
+  }
+
+  test("a column ALLOW removes the protection of a built-in column name", () => {
+    const result = run(call(`id|pwd\n1|${OPAQUE}|extra`), { columnRules: { pwd: "ALLOW" }, fieldRules: {} })
+    expect(result.decision).toBe("ALLOW")
+  })
+
+  test("a bare carriage return ends a row when looking for sensitive columns", () => {
+    const result = run(call(`id,secret_col\r1,${OPAQUE}\r2,"unclosed\nx,y`), {
+      columnRules: { secret_col: "REDACT" },
+    })
+    expect(result.decision).toBe("BLOCK")
+  })
 })
