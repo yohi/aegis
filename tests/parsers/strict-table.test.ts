@@ -2,8 +2,36 @@ import { describe, expect, test } from "bun:test"
 import { inspectPayload } from "../../src/parsers/format"
 import { PolicyEngine } from "../../src/policies/engine"
 import { defaultConfig } from "../../src/config/schema"
+import { hasSensitiveColumnName } from "../../src/parsers/table"
+import { InspectionBlocked, type InspectContext } from "../../src/parsers/context"
 
 describe("F-008: strict CSV/table parsing", () => {
+  test("sensitive-column fallback charges work for each cell", () => {
+    const context: InspectContext = {
+      maxBytes: 1024,
+      maxWorkBytes: 63,
+      maxDepth: 64,
+      deadline: Number.POSITIVE_INFINITY,
+      formatExplicit: false,
+      databaseSource: false,
+      rules: {
+        fieldRules: {},
+        pathRules: [],
+        columnRules: {},
+        contentRules: [],
+        sensitiveFields: new Set(),
+        sensitivePaths: [],
+        sensitiveColumns: new Set(),
+      },
+      observed: new Set(),
+      detections: [],
+      bytesUsed: 0,
+    }
+
+    expect(() => hasSensitiveColumnName("a,b", ",", context)).toThrow(InspectionBlocked)
+    expect(context.bytesUsed).toBe(0)
+  })
+
   test("quoted delimiters keep one row intact and redact sensitive columns", () => {
     const input = 'name,notes\n"a, comma person",AEGIS_FAKE_KEY_123456789'
     const result = inspectPayload(input)
