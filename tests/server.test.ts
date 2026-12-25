@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import AegisPlugin, { resolveAuditConfiguration } from "../src/server"
 import { defaultConfig } from "../src/config/schema"
+import { FILE_ACCESS_CONFIG_INVALID_MESSAGE, FILE_ACCESS_DENIED_MESSAGE } from "../src/hooks/file-access"
 import { PolicyEngine } from "../src/policies/engine"
 
 describe("native plugin entrypoint", () => {
@@ -40,12 +41,23 @@ describe("native plugin entrypoint", () => {
     expect(unreadableLowerSource.state).toBe("disabled")
   })
 
-  async function preDeny(config: unknown, run: (before: (tool: string, input: unknown) => unknown) => Promise<void>) {
+  async function preDeny(
+    config: unknown,
+    run: (before: (tool: string, input: unknown) => unknown, hooks: string[]) => Promise<void>,
+    external?: string,
+  ) {
     const location = mkdtempSync(join(tmpdir(), "aegis-entry-"))
     const toolHooks = new Map<string, (event: unknown) => unknown>()
     const originalError = console.error
     console.error = () => {}
+    const previous = process.env.AEGIS_CONFIG_PATH
+    delete process.env.AEGIS_CONFIG_PATH
+    const sessionHooks: string[] = []
     try {
+      if (external !== undefined) {
+        process.env.AEGIS_CONFIG_PATH = join(location, "external.json")
+        if (external !== "<missing>") writeFileSync(process.env.AEGIS_CONFIG_PATH, external)
+      }
       mkdirSync(join(location, "secrets"))
       for (const name of [".env", "app.ts", "secrets/db.yaml"]) writeFileSync(join(location, name), "synthetic\n")
       symlinkSync(join(location, ".env"), join(location, "innocent.txt"))
@@ -53,11 +65,16 @@ describe("native plugin entrypoint", () => {
         options: { config },
         location: { directory: location },
         tool: { hook: async (name: string, callback: (event: unknown) => unknown) => toolHooks.set(name, callback) },
-        session: { hook: async () => {} },
+        session: { hook: async (name: string) => sessionHooks.push(name) },
       } as any)
-      await run((tool, input) => toolHooks.get("execute.before")!({ tool, input, sessionID: "ses_0123456789abcdef" }))
+      await run(
+        (tool, input) => toolHooks.get("execute.before")!({ tool, input, sessionID: "ses_0123456789abcdef" }),
+        [...toolHooks.keys(), ...sessionHooks],
+      )
     } finally {
       console.error = originalError
+      if (previous === undefined) delete process.env.AEGIS_CONFIG_PATH
+      else process.env.AEGIS_CONFIG_PATH = previous
       rmSync(location, { recursive: true, force: true })
     }
   }
@@ -74,6 +91,41 @@ describe("native plugin entrypoint", () => {
   test("the registered hook keeps user deny rules in Restricted Mode", async () => {
     await preDeny({ unknownKey: true, fileAccess: { deny: ["secrets/**"] } }, async (before) => {
       await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow("Aegis blocked this call")
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    })
+  })
+
+  const unreadable: [string, unknown, string | undefined][] = [
+    ["a missing external file", undefined, "<missing>"],
+    ["an external file that is not JSON", undefined, '{"fileAccess":{"deny":["secrets/**"]},'],
+    ["an external null", undefined, "null"],
+    ["an external array", undefined, '[{"fileAccess":{}}]'],
+    ["an options string that is not JSON", '{"fileAccess":', undefined],
+    ["an options string holding null", "null", undefined],
+    ["an options string holding an array", "[]", undefined],
+    ["an options number", 7, undefined],
+  ]
+
+  // Audit is unavailable or disabled in every one of these states, so the refusal must not depend on it.
+  test.each(unreadable)("refuses direct reads after %s (F-047-02)", async (_name, config, external) => {
+    await preDeny(config, async (before, hooks) => {
+      expect(hooks).toEqual(["execute.before", "execute.after", "http.request"])
+      for (const path of ["secrets/db.yaml", "app.ts"]) {
+        await expect(Promise.resolve(before("read", { path }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+      }
+      await expect(Promise.resolve(before("grep", { pattern: "x", path: "app.ts" }))).rejects.toThrow(FILE_ACCESS_CONFIG_INVALID_MESSAGE)
+    }, external)
+  })
+
+  test("valid plugin options are not affected by a broken lower-priority source (F-047-02)", async () => {
+    await preDeny({ fileAccess: { deny: ["secrets/**"] } }, async (before) => {
+      await expect(Promise.resolve(before("read", { path: "secrets/db.yaml" }))).rejects.toThrow(FILE_ACCESS_DENIED_MESSAGE)
+      await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
+    }, "{ broken")
+  })
+
+  test("an unspecified configuration keeps the ordinary rules (F-047-02)", async () => {
+    await preDeny(undefined, async (before) => {
       await expect(Promise.resolve(before("read", { path: "app.ts" }))).resolves.toBeUndefined()
     })
   })

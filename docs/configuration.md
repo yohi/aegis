@@ -154,6 +154,11 @@ protect. **Every direct `read`, and every `grep` naming a path, is refused** unt
 it is fixed, which also covers transports that bypass the HTTP hook. The refusal
 says that the configuration is invalid and never includes the value.
 
+The same applies when a supplied configuration cannot be read at all: an
+`AEGIS_CONFIG_PATH` file that is missing or not a JSON object, or a plugin option
+that is not an object. No configuration at all is not an error, and a broken file
+that is ignored because plugin options take precedence has no effect.
+
 The denial message, audit record (`ruleId: "file-access-deny"`) and guard event
 never include the path. In Restricted Mode the check stays on, the valid `deny`
 patterns are kept and `allow` is dropped.

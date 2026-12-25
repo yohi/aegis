@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import type { Plugin as OpenCodePlugin } from "@opencode/plugin"
-import { loadConfig, validateConfig } from "./config/schema"
+import { loadConfig, validateConfig, withUnknownDeny } from "./config/schema"
 import { recordEvidence } from "./utils/evidence"
 import { PolicyEngine } from "./policies/engine"
 import { createAudit } from "./audit/audit"
@@ -91,7 +91,11 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
     const auditConfiguration = resolveAuditConfiguration(optionsConfig, externalConfig)
     const rawConfig = auditConfiguration.input ?? {}
 
-    const { config, restricted } = loadConfig(rawConfig)
+    const loaded = loadConfig(rawConfig)
+    const { restricted } = loaded
+    // A selected source that yielded nothing is not the same as no configuration: its deny rules are unknown.
+    const lost = auditConfiguration.source !== "none" && (auditConfiguration.input === undefined || auditConfiguration.input === null)
+    const config = lost ? withUnknownDeny(loaded.config) : loaded.config
 
     const audit = auditConfiguration.state === "invalid"
         ? { record: () => { throw new Error("Audit unavailable because configuration is invalid") } }

@@ -362,6 +362,11 @@ function validateStringArray(
   return value
 }
 
+/** For a configuration that was supplied but cannot be read: which paths it protects is unknown. */
+export function withUnknownDeny(config: AegisConfig): AegisConfig {
+  return { ...config, fileAccess: { ...config.fileAccess, denyIncomplete: true } }
+}
+
 export function validateConfig(input: unknown): ValidationResult {
   const errors: string[] = []
   const defaults = defaultConfig()
@@ -376,13 +381,18 @@ export function validateConfig(input: unknown): ValidationResult {
       parsed = JSON.parse(input) as Record<string, unknown>
     } catch {
       errors.push("config string is not valid JSON")
-      return { valid: false, errors, config: defaults }
+      return { valid: false, errors, config: withUnknownDeny(defaults) }
+    }
+    // Valid JSON that is not an object (`null`, an array, a scalar) says nothing about what to protect.
+    if (!isObject(parsed)) {
+      errors.push("config string must hold a JSON object")
+      return { valid: false, errors, config: withUnknownDeny(defaults) }
     }
   } else if (isObject(input)) {
     parsed = input
   } else {
     errors.push("config must be an object or JSON string")
-    return { valid: false, errors, config: defaults }
+    return { valid: false, errors, config: withUnknownDeny(defaults) }
   }
 
   // Unknown keys are rejected instead of silently ignored (F-003): a typo

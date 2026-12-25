@@ -16,8 +16,8 @@ export const FILE_ACCESS_DENIED_MESSAGE =
 
 /** Used while part of the deny configuration is unreadable: what it protects is unknown. */
 export const FILE_ACCESS_CONFIG_INVALID_MESSAGE =
-  "Aegis blocked this call: the fileAccess configuration is invalid, so direct reads are refused until it is fixed. " +
-  "Do not try to obtain the content another way. Ask the user to correct fileAccess."
+  "Aegis blocked this call: the configuration is invalid or unreadable, so direct reads are refused until it is fixed. " +
+  "Do not try to obtain the content another way. Ask the user to correct the Aegis configuration."
 
 /** Fixed startup warnings; they name no configured value. */
 export function fileAccessWarnings(config: AegisConfig, platform: string): string[] {
@@ -29,7 +29,7 @@ export function fileAccessWarnings(config: AegisConfig, platform: string): strin
     )
   }
   if (config.fileAccess.denyIncomplete) {
-    warnings.push("Aegis: fileAccess.deny could not be read completely; direct reads are refused until it is fixed.")
+    warnings.push("Aegis: the configured deny rules could not be read completely; direct reads are refused until this is fixed.")
   }
   return warnings
 }
