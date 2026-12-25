@@ -524,12 +524,15 @@ const KEY_TOKEN =
   /\/\*[^]*?(?:\*\/|$)|(?:\/\/|(?<!\.)#)[^\r\n]*|\\[^]|(['"\x60])((?:(?!\1)[^\\]|\\[^])*)\1|([$A-Z_a-z][\w$]*)|([([{])|([)\]}])|[^]/g
 const MAX_KEY_EXPRESSION = 512
 
-/** True when the key at the start of `text` is one computed `[...]` or
+// A quoted or numeric literal, possibly prefixed or escaped inside a string.
+const LITERAL_VALUE = /(?:[bBrRuUfF]{0,2}\\*['"\x60]|-?\.?\d)/y
+
+/** The offset of the `:` when the key at the start of `text` is one computed `[...]` or
  * parenthesized `(...)` group, or adjacent strings, that can build a sensitive
  * name: by an identifier inside the group, or by the joined string literals.
  * A single plain name is left to the ordinary field checks.
  */
-function isSensitiveKeyExpression(text: string, ctx: InspectContext): boolean {
+function sensitiveKeyColon(text: string, ctx: InspectContext): number | undefined {
   let depth = 0
   let groups = 0
   let strings = 0
@@ -540,13 +543,13 @@ function isSensitiveKeyExpression(text: string, ctx: InspectContext): boolean {
     // Spaces, comments and line continuations do not end a key.
     if (/^(?:\s|\\[\r\n]|\/[/*]|#)/.test(token)) continue
     if (opener) {
-      if (depth === 0 && (opener === "{" || groups > 0 || strings > 0)) return false
+      if (depth === 0 && (opener === "{" || groups > 0 || strings > 0)) return undefined
       if (depth === 0) groups++
       depth++
     } else if (closer) {
-      if (depth-- === 0) return false
+      if (depth-- === 0) return undefined
     } else if (quote) {
-      if (depth === 0 && groups > 0) return false
+      if (depth === 0 && groups > 0) return undefined
       // A template expression that holds one literal is part of the name.
       const source = quote === "\x60" ? body.replace(/\$\{\s*(['"])([^'"]*)\1\s*\}/g, "$2") : body
       const literal = decodeSourceKey(source)
@@ -556,23 +559,29 @@ function isSensitiveKeyExpression(text: string, ctx: InspectContext): boolean {
       sensitive ||= depth > 0 && isSensitiveName(literal, ctx)
     } else if (identifier) {
       if (depth > 0) sensitive ||= isSensitiveName(identifier, ctx)
-      else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return false
+      else if (sourceStringPrefixLength(text, match.index) !== identifier.length) return undefined
     } else if (depth === 0) {
-      if (token !== ":" || (groups === 0 && strings < 2)) return false
-      return sensitive || isSensitiveName(joined, ctx)
+      if (token !== ":" || (groups === 0 && strings < 2)) return undefined
+      return sensitive || isSensitiveName(joined, ctx) ? match.index : undefined
     }
   }
-  return false
+  return undefined
 }
 
 /** Reads a key after every `{` or `,`, without regard to the surrounding
- * quoting, so that a script inside a string cannot hide it.
+ * quoting, so that a script inside a string cannot hide it. With `literalOnly`,
+ * the key counts only when a literal value follows it: that is where a secret is
+ * written out, while destructuring and type declarations are ordinary code.
  */
-function hasSensitiveKeyExpression(text: string, ctx: InspectContext): boolean {
+function hasSensitiveKeyExpression(text: string, ctx: InspectContext, literalOnly = false): boolean {
   let steps = 0
   for (const { index } of text.matchAll(/[{,]/g)) {
     if ((steps++ & 255) === 0) checkDeadline(ctx)
-    if (isSensitiveKeyExpression(text.slice(index + 1, index + 1 + MAX_KEY_EXPRESSION), ctx)) return true
+    const colon = sensitiveKeyColon(text.slice(index + 1, index + 1 + MAX_KEY_EXPRESSION), ctx)
+    if (colon === undefined) continue
+    if (!literalOnly) return true
+    LITERAL_VALUE.lastIndex = skipSourceComments(text, index + 1 + colon + 1)
+    if (LITERAL_VALUE.test(text)) return true
   }
   return false
 }
@@ -1533,6 +1542,9 @@ export function inspectMixedText(
       offset: Math.min(classified, text.length),
     }, "inline")
   }
+  // An object that opens with a computed key is not a JSON candidate, so no
+  // check above reads it.
+  if (hasSensitiveKeyExpression(text, ctx, true)) throw new InspectionBlocked("ambiguous_mixed_fields")
   checkDeadline(ctx)
   // Preserve the existing whole-text scanner (including custom patterns),
   // rather than scanning fragments only and dropping cross-span matches.

@@ -217,3 +217,49 @@ describe("keys built by an expression in source objects", () => {
     })
   }
 })
+
+describe("a computed key that opens an object", () => {
+  const bodies = (text: string) => [call(text),
+    { input: [{ type: "message", role: "user", content: text }] }]
+  const LEAKS: Record<string, string> = {
+    "variable name": `m={ [password]: '${OPAQUE}' }`,
+    "joined literals": `m={ ['pass' + 'word']: "${OPAQUE}" }`,
+    "parenthesized strings": `d = dict(m={ ('pass' 'word'): '${OPAQUE}' })`,
+    "split strings": `m={ 'pass' /* c */ 'word': '${OPAQUE}' }`,
+    "prefixed value": `m={ [password]: b'${OPAQUE}' }`,
+    "value after a comment": `m={ [password]: /* c */ '${OPAQUE}' }`,
+    "template value": `m={ [password]: \x60${OPAQUE}\x60 }`,
+    "escaped quoted value": `sh -c "m={ [password]: \\"${OPAQUE}\\" }"`,
+    "value far from the key": `m={ [password]:${" ".repeat(600)}'${OPAQUE}' }`,
+  }
+  for (const [name, text] of Object.entries(LEAKS)) {
+    test(`does not expose a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).not.toBe("ALLOW")
+        expect(String(result.value)).not.toContain(OPAQUE)
+      }
+    })
+  }
+
+  test("does not expose a numeric value", () => {
+    for (const body of bodies("m={ [password]: 73190245 }")) expect(run(body).decision).toBe("BLOCK")
+  })
+
+  const BENIGN: Record<string, string> = {
+    "destructuring": "const { [token]: removed, ...rest } = cache",
+    "variable value": "return { [token]: user }",
+    "index signature": "type T = { [password: string]: number }",
+    "called value": "m={ [password]: read() }",
+    "benign name": "m={ [id]: 'abc' }",
+  }
+  for (const [name, text] of Object.entries(BENIGN)) {
+    test(`keeps a ${name}`, () => {
+      for (const body of bodies(text)) {
+        const result = run(body)
+        expect(result.decision).toBe("ALLOW")
+        expect(result.value).toBe(JSON.stringify(body))
+      }
+    })
+  }
+})
