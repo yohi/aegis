@@ -248,3 +248,62 @@ describe("Markdown tables that follow prose", () => {
     })
   }
 })
+
+describe("quoted cells and outer pipes in tables", () => {
+  const PROSE = "the report follows"
+
+  function expectHidden(text: string, config: Partial<AegisConfig> = {}) {
+    const result = run(text, config)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).not.toContain(OPAQUE)
+  }
+
+  for (const [name, text] of Object.entries({
+    "a later row": `${PROSE}\nuser,pwd\nalice,x\n"bob\njones",${OPAQUE}\ncarol,${OPAQUE}`,
+    "the first row": `${PROSE}\nuser,pwd\n"bob\njones",${OPAQUE}`,
+    "a cell of three lines": `${PROSE}\nuser,pwd\n"a\n\nc",${OPAQUE}`,
+    "a cell after the column": `${PROSE}\npwd,user\n${OPAQUE},"bob\njones"\n${OPAQUE},carol`,
+    "a row with CRLF": `${PROSE}\r\nuser,pwd\r\n"bob\r\njones",${OPAQUE}`,
+    "a table without prose": `user,pwd\n"bob\njones",${OPAQUE}\ncarol,${OPAQUE}`,
+  })) {
+    test(`a line break in a quoted cell of ${name} keeps the table`, () => expectHidden(text))
+  }
+
+  for (const [name, text] of Object.entries({
+    "an open quote with a delimiter": `${PROSE}\nuser,pwd\n"bob,${OPAQUE}`,
+    "an open quote without a delimiter": `${PROSE}\nuser,pwd\n"bob\n${OPAQUE}`,
+    "a later matching row after a long row": `${PROSE}\nuser,pwd\n"bob\njones",x,extra\ncarol,${OPAQUE}`,
+  })) {
+    test(`${name} blocks`, () => {
+      expect(run(text).decision).toBe("BLOCK")
+    })
+  }
+
+  test("quoted lines after a table stay prose", () => {
+    const result = run(`${PROSE}\nuser,pwd\nalice,${OPAQUE}\n"a saying\nof two lines"`)
+    expect(result.decision).toBe("REDACT")
+    expect(String(result.value)).toContain("of two lines")
+  })
+
+  for (const [name, text] of Object.entries({
+    "with a separator row": `${PROSE}\nuser | pwd |\n--- | --- |\nalice | ${OPAQUE} |`,
+    "without a separator row": `${PROSE}\nuser | pwd |\nalice | ${OPAQUE} |`,
+    "on the header only": `${PROSE}\nuser | pwd |\n--- | ---\nalice | ${OPAQUE}`,
+  })) {
+    test(`a table with only trailing pipes ${name} is redacted`, () => expectHidden(text))
+  }
+
+  test("a mismatched first row blocks with trailing pipes", () => {
+    expect(run(`${PROSE}\nuser | pwd |\nalice |\nbob | ${OPAQUE} |`).decision).toBe("BLOCK")
+  })
+
+  for (const header of [`"last, first",pwd`, `"first name",pwd`]) {
+    test(`a quoted header ${header} is a column label`, () => {
+      expectHidden(`${PROSE}\n${header}\n"Doe, Jane",${OPAQUE}`)
+    })
+  }
+
+  test("a rule applies to a quoted header with a comma", () => {
+    expectHidden(`${PROSE}\n"last, first",id\n"${OPAQUE}",1`, { columnRules: { "last, first": "REDACT" } })
+  })
+})

@@ -1,5 +1,6 @@
 import { fieldRuleForKey } from "../scanners/patterns"
 import { REDACTED } from "./markers"
+import { scanCsvLine } from "./detect"
 import {
   columnRuleDecision,
   fieldRuleDecision,
@@ -161,9 +162,11 @@ export function hasSensitiveColumnName(text: string, delimiter: "," | "|", ctx: 
   return isSensitiveCell(text.length)
 }
 
-/** A header cell in prose is one word, or a name that a rule configures. */
-function isColumnLabel(name: string, ctx: InspectContext): boolean {
-  return /^[\p{L}\p{N}_.-]{1,64}$/u.test(name) ||
+/** A header cell in prose is one word, a quoted CSV cell, or a name that a
+ * rule configures.
+ */
+function isColumnLabel(name: string, quoted: boolean, ctx: InspectContext): boolean {
+  return (quoted ? name.length > 0 && name.length <= 64 : /^[\p{L}\p{N}_.-]{1,64}$/u.test(name)) ||
     columnRuleDecision(name, ctx) !== undefined || fieldRuleDecision(name, ctx) !== undefined
 }
 
@@ -187,16 +190,63 @@ function splitFrame(line: string): [string, string, string] {
 
 interface ProseTable {
   readonly delimiter: "," | "|"
-  /** True for a Markdown table with outer pipes. */
+  /** True for a Markdown table with outer pipes on either side. */
   readonly framed: boolean
 }
 
-/** The lines with the delimiter from one line to the end of their block, and
- * the last line that has each cell count.
+/** One table row: a line, or the lines of a CSV row with a quoted line break. */
+interface Row {
+  /** Index of the last line of the row. */
+  readonly end: number
+  readonly counts: readonly number[]
+  readonly hasDelimiter: boolean
+  /** True when a quoted cell does not close. */
+  readonly unclosed: boolean
+}
+
+/** What each line does to a quoted cell, read once for the whole text. */
+interface CsvIndex {
+  /** The first line at or after this one that closes an open cell. */
+  readonly close: Int32Array
+  /** Commas outside quotes, summed over the lines before this one, for lines
+   * that start inside a cell.
+   */
+  readonly commas: Int32Array
+  /** Lines with a comma before this one. */
+  readonly commaLines: Int32Array
+}
+
+interface Source {
+  readonly parts: readonly string[]
+  csv?: CsvIndex
+}
+
+function indexCsv(parts: readonly string[], ctx: InspectContext): CsvIndex {
+  const lines = (parts.length + 1) >> 1
+  const close = new Int32Array(lines + 1).fill(-1)
+  const commas = new Int32Array(lines + 1)
+  const commaLines = new Int32Array(lines + 1)
+  accountWork(ctx, 12 * (lines + 1))
+  for (let line = lines - 1; line >= 0; line--) {
+    if ((line & 1023) === 0) checkDeadline(ctx)
+    close[line] = scanCsvLine(parts[2 * line], true).open ? close[line + 1] : line
+  }
+  for (let line = 0; line < lines; line++) {
+    if ((line & 1023) === 0) checkDeadline(ctx)
+    const text = parts[2 * line]
+    commas[line + 1] = commas[line] + scanCsvLine(text, true).cells.length - 1
+    commaLines[line + 1] = commaLines[line] + (text.includes(",") ? 1 : 0)
+  }
+  return { close, commas, commaLines }
+}
+
+/** The rows with the delimiter from one line to the end of their block, and
+ * the last row that has each cell count.
  */
 interface Block {
-  readonly end: number
+  readonly starts: ReadonlySet<number>
   readonly lastLine: ReadonlyMap<number, number>
+  readonly unclosed: boolean
 }
 
 /** An escaped pipe is data, so the first count leaves it out. The second takes
@@ -213,11 +263,36 @@ function rowCellCounts(line: string, { delimiter, framed }: ProseTable): [number
   return [(framed ? splitFrame(masked)[1] : masked).split("|").length, cellCount(body, delimiter)]
 }
 
-/** True when a line at or after `from` in the same block has this many cells.
- * A block is read once for each layout, so many header candidates stay linear.
+/** The row that starts at the line `parts[index]`. */
+function rowAt(source: Source, index: number, table: ProseTable, ctx: InspectContext): Row {
+  const line = source.parts[index]
+  const single = (): Row => ({
+    end: index,
+    counts: rowCellCounts(line, table),
+    hasDelimiter: line.includes(table.delimiter),
+    unclosed: false,
+  })
+  if (table.delimiter !== "," || !line.includes('"')) return single()
+  const first = scanCsvLine(line, false)
+  if (!first.open) return single()
+  const csv = source.csv ??= indexCsv(source.parts, ctx)
+  const from = (index >> 1) + 1
+  const close = from < csv.close.length ? csv.close[from] : -1
+  const last = close < 0 ? (source.parts.length - 1) >> 1 : close
+  return {
+    end: 2 * last,
+    counts: [first.cells.length + csv.commas[last + 1] - csv.commas[from]],
+    hasDelimiter: line.includes(",") || csv.commaLines[last + 1] > csv.commaLines[from],
+    unclosed: close < 0,
+  }
+}
+
+/** True when a row at or after `from` in the same block has this many cells, or
+ * does not close. A block is read once for each layout, so many header
+ * candidates stay linear.
  */
 function hasLaterRow(
-  parts: readonly string[],
+  source: Source,
   from: number,
   count: number,
   table: ProseTable,
@@ -226,50 +301,63 @@ function hasLaterRow(
 ): boolean {
   const layout = `${table.delimiter}${table.framed}`
   let block = blocks.get(layout)
-  if (!block || from > block.end) {
+  if (!block?.starts.has(from)) {
+    const starts = new Set<number>()
     const lastLine = new Map<number, number>()
-    let end = from
-    for (; end < parts.length && parts[end].includes(table.delimiter); end += 2) {
-      if ((end & 1023) === 0) checkDeadline(ctx)
-      for (const cells of rowCellCounts(parts[end], table)) lastLine.set(cells, end)
+    let unclosed = false
+    for (let index = from; index < source.parts.length;) {
+      if ((starts.size & 1023) === 0) checkDeadline(ctx)
+      const row = rowAt(source, index, table, ctx)
+      unclosed ||= row.unclosed
+      if (!row.hasDelimiter) break
+      starts.add(index)
+      for (const cells of row.counts) lastLine.set(cells, index)
+      index = row.end + 2
     }
-    block = { end: end - 2, lastLine }
+    block = { starts, lastLine, unclosed }
     blocks.set(layout, block)
   }
-  return (block.lastLine.get(count) ?? -1) >= from
+  return block.unclosed || (block.lastLine.get(count) ?? -1) >= from
 }
 
 /** The table that starts at the header line `parts[index]`. The header must name
- * a column to protect, and the next line must have as many cells. Without that,
- * outer pipes on both lines or a later row with as many cells show a table. A
- * Markdown separator row proves a table, so its header cells need not look like
- * column labels.
+ * a column to protect, and the next row must have as many cells or a quoted
+ * cell that does not close. Without that, outer pipes on both lines or a later
+ * row with as many cells show a table. A Markdown separator row proves a table,
+ * so its header cells need not look like column labels.
  */
 function proseTable(
-  parts: readonly string[],
+  source: Source,
   index: number,
   blocks: Map<string, Block>,
   ctx: InspectContext,
 ): ProseTable | undefined {
-  const header = parts[index]
-  const next = parts[index + 2]
+  const header = source.parts[index]
+  const next = source.parts[index + 2]
   for (const delimiter of [",", "|"] as const) {
     if (!header.includes(delimiter)) continue
-    const framed = delimiter === "|" && header.trimStart().startsWith("|")
+    const leading = delimiter === "|" && header.trimStart().startsWith("|")
+    const trailing = delimiter === "|" && header.trimEnd().endsWith("|") && !header.trimEnd().endsWith("\\|")
+    const framed = leading || trailing
     const cells = (line: string) => {
-      if (delimiter === ",") return line.split(delimiter)
+      if (delimiter === ",") return scanCsvLine(line, false).cells
       const masked = line.replaceAll("\\|", ESCAPED_PIPE)
       return (framed ? splitFrame(masked)[1] : masked).split(delimiter)
     }
-    const names = cells(header).map((cell) => cell.trim().replace(/^"(.*)"$/, "$1").trim())
-    if (names.length < 2) continue
+    const columns = cells(header).map((cell) => {
+      const raw = cell.trim()
+      const name = raw.replace(/^"(.*)"$/, "$1").trim()
+      return { name, quoted: delimiter === "," && /^".*"$/.test(raw) }
+    })
+    if (columns.length < 2) continue
     const separator = delimiter === "|" && cells(next).every((cell) => SEPARATOR_CELL.test(cell))
-    if (!separator && !names.every((name) => isColumnLabel(name, ctx))) continue
-    if (!names.some((name) => tableColumnDecision(name, ctx) !== undefined)) continue
+    if (!separator && !columns.every(({ name, quoted }) => isColumnLabel(name, quoted, ctx))) continue
+    if (!columns.some(({ name }) => tableColumnDecision(name, ctx) !== undefined)) continue
     const table = { delimiter, framed }
-    if (rowCellCounts(next, table).includes(names.length)) return table
-    if (framed && next.trimStart().startsWith("|")) return table
-    if (next.includes(delimiter) && hasLaterRow(parts, index + 4, names.length, table, blocks, ctx)) return table
+    const row = rowAt(source, index + 2, table, ctx)
+    if (row.unclosed || row.counts.includes(columns.length)) return table
+    if ((leading && next.trimStart().startsWith("|")) || (trailing && next.trimEnd().endsWith("|"))) return table
+    if (row.hasDelimiter && hasLaterRow(source, row.end + 2, columns.length, table, blocks, ctx)) return table
   }
   return undefined
 }
@@ -296,9 +384,9 @@ function inspectProseTable(
 
 /**
  * Inspects the tables that follow prose, where the text as a whole is not a
- * table. A table ends at a blank line or a line without its delimiter, so a row
- * with another column count fails closed. Column names in prose are no
- * allowlist proof for a database source.
+ * table. A table ends at a blank line or a line without its delimiter outside a
+ * quoted cell, so a row with another column count fails closed. Column names in
+ * prose are no allowlist proof for a database source.
  */
 export function inspectProseTables(text: string, ctx: InspectContext, findings: { count: number }): string {
   checkDeadline(ctx)
@@ -307,13 +395,18 @@ export function inspectProseTables(text: string, ctx: InspectContext, findings: 
   let output = ""
   let copied = 0
   const blocks = new Map<string, Block>()
+  const source: Source = { parts }
   for (let i = 0; i + 2 < parts.length; i += 2) {
     if ((i & 1023) === 0) checkDeadline(ctx)
-    const table = proseTable(parts, i, blocks, ctx)
+    const table = proseTable(source, i, blocks, ctx)
     if (!table) continue
     if (ctx.databaseSource) throw new InspectionBlocked("database_mixed_content_unverifiable")
-    let last = i + 2
-    while (last + 2 < parts.length && parts[last + 2].includes(table.delimiter)) last += 2
+    let last = rowAt(source, i + 2, table, ctx).end
+    while (last + 2 < parts.length) {
+      const row = rowAt(source, last + 2, table, ctx)
+      if (!row.hasDelimiter && !row.unclosed) break
+      last = row.end
+    }
     output += parts.slice(copied, i).join("") + inspectProseTable(parts.slice(i, last + 1), table, ctx, findings)
     copied = last + 1
     i = last

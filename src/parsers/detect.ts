@@ -50,9 +50,49 @@ function tableFormat(lines: readonly string[]): "sql-table" | "csv" | undefined 
   return looksLikeCsv(lines) ? "csv" : undefined
 }
 
+/** Splits one physical CSV line at the commas outside quotes. A quote opens a
+ * quoted cell only at the start of the cell. `inQuotes` says that the line
+ * starts inside a cell of an earlier line, and `open` that a cell goes on.
+ */
+export function scanCsvLine(line: string, inQuotes: boolean): { cells: string[]; open: boolean } {
+  const cells: string[] = []
+  let cellStart = 0
+  let open = inQuotes
+  for (let i = 0; i < line.length; i++) {
+    if (open) {
+      if (line[i] !== '"') continue
+      if (line[i + 1] === '"') i++
+      else open = false
+    } else if (line[i] === '"' && i === cellStart) {
+      open = true
+    } else if (line[i] === ",") {
+      cells.push(line.slice(cellStart, i))
+      cellStart = i + 1
+    }
+  }
+  cells.push(line.slice(cellStart))
+  return { cells, open }
+}
+
+/** True when each row after the header has a comma. A row goes on over the
+ * next lines while a quoted cell is open.
+ */
+function hasCommaInEveryRow(lines: readonly string[]): boolean {
+  let open = false
+  let comma = false
+  for (const line of lines) {
+    comma ||= line.includes(",")
+    open = scanCsvLine(line, open).open
+    if (open) continue
+    if (!comma) return false
+    comma = false
+  }
+  return !open
+}
+
 /**
  * CSV heuristic: the first line must split into a plausible short-cell header,
- * every following line must contain at least one comma, and the comma count of
+ * every following line or quoted row must contain at least one comma, and the comma count of
  * the header must be echoed in every line that has no quoted cells. Prose
  * (sentences, markdown with occasional commas) fails these checks.
  */
@@ -69,10 +109,8 @@ function looksLikeCsv(lines: readonly string[]): boolean {
   // Later lines must mention the delimiter; the strict parser decides whether
   // the row layout is consistent. Prose without a short-cell header already
   // failed the header check above.
-  for (const line of lines.slice(1)) {
-    if (!line.includes(",")) return false
-  }
-  return true
+  const rows = lines.slice(1)
+  return rows.every((line) => line.includes(",")) || hasCommaInEveryRow(rows)
 }
 
 /**
