@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import type { FileAccessConfig } from "../config/schema"
 
 /** Names that are commonly credential files. A name outside this list is not evidence that a file is safe. */
@@ -85,15 +85,27 @@ export function createFileAccessPolicy(config: FileAccessConfig, directory: stri
         // Links on another environment cannot be resolved here; only the name is judged.
         if (!local) continue
         try {
-          const real = await realpath(lexical)
-          if (matches(real, roots)) return true
+          if (matches(await resolveLinks(lexical), roots)) return true
         } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code
-          if (code !== "ENOENT" && code !== "ENOTDIR") return true
+          if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") return true
         }
       }
       return false
     },
+  }
+}
+
+/**
+ * The real path, or for a missing one the real path of its nearest existing ancestor with the rest appended.
+ * `read` may recover a missing filename inside a linked directory, so the link must still be followed.
+ */
+async function resolveLinks(path: string): Promise<string> {
+  try {
+    return await realpath(path)
+  } catch (error) {
+    const parent = dirname(path)
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === path) throw error
+    return join(await resolveLinks(parent), basename(path))
   }
 }
 

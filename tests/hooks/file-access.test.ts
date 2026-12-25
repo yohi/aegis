@@ -270,6 +270,15 @@ describe("precedence between user rules and built-in rules", () => {
     rmSync(link)
   })
 
+  test("a deny holds for a recovered file name behind a linked directory", async () => {
+    writeFileSync(join(root, "secrets", "it\u2019s.txt"), "synthetic\n")
+    symlinkSync(join(root, "secrets"), join(root, "alias"))
+    expect(await denied("read", { path: "alias/it's.txt" }, deny)).toBe(true)
+    expect(await denied("read", { path: "alias/not-created/yet.txt" }, deny)).toBe(true)
+    expect(await denied("read", { path: "alias/it's.txt" })).toBe(false)
+    expect(await denied("read", { path: "sub/not-created.txt" }, deny)).toBe(false)
+  })
+
   test("matches names that differ only by the space characters read treats as equal", async () => {
     writeFileSync(join(root, "key file.txt"), "synthetic\n")
     const raw = { fileAccess: { deny: ["key file.txt"] } }
