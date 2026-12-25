@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.1](https://github.com/yohi/aegis/compare/v0.9.0...v0.9.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* 既定値付きのシェル展開を含む本文を誤ってブロックしない ([d7d2d99](https://github.com/yohi/aegis/commit/d7d2d99bfc39446d95a33cf9f4b996c39085a35c))
+* 既定値付きのシェル展開を含む本文を誤ってブロックしない ([a3fdff3](https://github.com/yohi/aegis/commit/a3fdff3172260e70cf6c393ba12eccbc0c6664c3))
+
 ## [0.9.0](https://github.com/yohi/aegis/compare/v0.8.0...v0.9.0) (2026-12-25)
 
 
