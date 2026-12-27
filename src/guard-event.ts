@@ -7,6 +7,7 @@ import type {
   InspectionReason,
   InspectionStatus,
   ParserDiagnostic,
+  ParserEvidence,
   SafeRuleCode,
 } from "./types"
 
@@ -210,13 +211,17 @@ export function formatGuardDiagnostic(event: GuardEvent): string {
   return truncateUtf8(text, 1024)
 }
 
-export function formatInlineBlock(event: GuardEvent | undefined, parserDiagnostic?: ParserDiagnostic): string {
+export function formatInlineBlock(
+  event: GuardEvent | undefined,
+  parserDiagnostic?: ParserDiagnostic,
+  parserEvidence?: ParserEvidence,
+): string {
   const safeEvent = event ? validateGuardEvent(event) : undefined
   if (!safeEvent || safeEvent.action !== "block" ||
     (safeEvent.applicationStatus !== "applied" && safeEvent.applicationStatus !== "fallback_applied")) {
     return "[AEGIS BLOCKED: sensitive data removed]"
   }
-  const parser = formatInlineParserDiagnostic(parserDiagnostic)
+  const parser = formatInlineParserDiagnostic(parserDiagnostic, parserEvidence)
   return truncateUtf8(
     `[AEGIS BLOCKED: sensitive data removed]\nEvent: ${safeEvent.eventID}` +
     `${safeEvent.reason ? `\nReason: ${safeEvent.reason}.` : ""}` +
@@ -227,7 +232,7 @@ export function formatInlineBlock(event: GuardEvent | undefined, parserDiagnosti
   )
 }
 
-function formatInlineParserDiagnostic(value?: ParserDiagnostic): string {
+function formatInlineParserDiagnostic(value?: ParserDiagnostic, evidence?: ParserEvidence): string {
   if (!value) return ""
   try {
     if (!["json", "jsonl"].includes(value.format) ||
@@ -236,7 +241,10 @@ function formatInlineParserDiagnostic(value?: ParserDiagnostic): string {
       !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > 16_777_216) {
       return ""
     }
-    return `\nParser: ${value.format} / ${value.stage} / ${value.failure} / offset ${value.offset}`
+    const parser = `\nParser: ${value.format} / ${value.stage} / ${value.failure} / offset ${value.offset}`
+    if (!evidence || !["whole_text", "explicit_fence", "source_fence", "inline"].includes(evidence)) return parser
+    return `${parser}\nParser evidence: ${evidence}` +
+      "\nParser offset basis: UTF-16 code units in inspected string"
   } catch {
     return ""
   }

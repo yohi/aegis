@@ -1,4 +1,5 @@
 import { isLocationPath, isLocationRole, isLocationType } from "./parsers/location"
+import type { ParserEvidence } from "./types"
 
 export type TranscriptLookup =
   | { kind: "ready"; messages: readonly unknown[]; revertMessageID?: string }
@@ -14,6 +15,8 @@ export type ParserSummary = {
   readonly stage: string
   readonly failure: string
   readonly offset: number
+  readonly evidence?: ParserEvidence
+  readonly offsetBasis?: "UTF-16 code units in inspected string"
 }
 
 export type ParsedDiagnostic = {
@@ -99,7 +102,7 @@ export function parseAegisDiagnostic(text: string): ParsedDiagnostic | undefined
   if (new TextEncoder().encode(text).byteLength > 1024) return undefined
   const lines = text.split("\n")
   if (lines.some((line) => line.length === 0) || lines[0] !== marker) return undefined
-  if (lines.length < 6 || lines.length > 8) return undefined
+  if (lines.length < 6 || lines.length > 10) return undefined
   const event = /^Event: ([A-Za-z0-9_-]{8,64})$/.exec(lines[1] ?? "")
   if (!event) return undefined
 
@@ -120,6 +123,19 @@ export function parseAegisDiagnostic(text: string): ParsedDiagnostic | undefined
     if (!match || Number(match[4]) > 16_777_216) return undefined
     parser = { format: match[1]!, stage: match[2]!, failure: match[3]!, offset: Number(match[4]) }
     index += 1
+  }
+
+  if (lines[index]?.startsWith("Parser evidence: ")) {
+    const match = /^Parser evidence: (whole_text|explicit_fence|source_fence|inline)$/.exec(lines[index] ?? "")
+    if (!match || lines[index + 1] !== "Parser offset basis: UTF-16 code units in inspected string" || !parser) {
+      return undefined
+    }
+    parser = {
+      ...parser,
+      evidence: match[1] as ParserEvidence,
+      offsetBasis: "UTF-16 code units in inspected string",
+    }
+    index += 2
   }
 
   const next = reason === "DATABASE_ALLOWLIST"

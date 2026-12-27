@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { formatInlineBlock, createGuardEvent } from "../src/guard-event"
-import { findLatestAegisDiagnostic, type TranscriptLookup } from "../src/tui-diagnostic"
+import { findLatestAegisDiagnostic, parseAegisDiagnostic, type TranscriptLookup } from "../src/tui-diagnostic"
+import type { ParserEvidence } from "../src/types"
 
 const marker = "[AEGIS BLOCKED: sensitive data removed]"
 const defaultText = [
@@ -163,6 +164,67 @@ test("accepts_reason_and_parser_with_the_exact_reason_specific_next_line", () =>
     "Next: review the source policy and boundary; keep protection enabled.",
   ].join("\n")
   expect(findLatestAegisDiagnostic(lookup([candidate(text)]))).toEqual({ kind: "found", text })
+})
+
+test("parses_optional_closed_parser_evidence_and_offset_basis", () => {
+  const text = [
+    marker,
+    "Event: abcdef12",
+    "Reason: NESTED_JSON_PARSE_FAILED.",
+    "Parser: json / strict_parse / invalid_json / offset 7945",
+    "Parser evidence: inline",
+    "Parser offset basis: UTF-16 code units in inspected string",
+    "Inspection: failed",
+    "Applied Action: BLOCK",
+    "Original content withheld.",
+    "Next: inspect the input structure or configured limits; keep protection enabled.",
+  ].join("\n")
+
+  expect(parseAegisDiagnostic(text)?.parser).toEqual({
+    format: "json",
+    stage: "strict_parse",
+    failure: "invalid_json",
+    offset: 7945,
+    evidence: "inline",
+    offsetBasis: "UTF-16 code units in inspected string",
+  })
+  expect(findLatestAegisDiagnostic(lookup([candidate(text)]))).toEqual({ kind: "found", text })
+  expect(findLatestAegisDiagnostic(lookup([candidate(defaultText)])).kind).toBe("found")
+})
+
+test("formatter_omits_missing_or_invalid_parser_evidence", () => {
+  const event = createGuardEvent({
+    boundary: "tool",
+    inspectionStatus: "failed",
+    decision: "BLOCK",
+    applicationStatus: "applied",
+    action: "block",
+    reason: "NESTED_JSON_PARSE_FAILED",
+    eventID: "abcdefgh",
+  })
+  const parser = { format: "json", stage: "strict_parse", failure: "invalid_json", offset: 7 } as const
+  const invalid = "AEGIS_FAKE_UNTRUSTED_PARSER_LABEL" as ParserEvidence
+
+  for (const evidence of [undefined, invalid]) {
+    const text = formatInlineBlock(event, parser, evidence)
+    expect(text).toContain("Parser: json / strict_parse / invalid_json / offset 7")
+    expect(text).not.toContain("Parser evidence:")
+    expect(text).not.toContain("AEGIS_FAKE_UNTRUSTED_PARSER_LABEL")
+  }
+})
+
+test("rejects_unknown_or_malformed_parser_evidence_lines", () => {
+  const parser = "Parser: json / strict_parse / invalid_json / offset 7945"
+  const invalid = [
+    `Parser evidence: unknown\nParser offset basis: UTF-16 code units in inspected string`,
+    "Parser evidence: inline\nParser offset basis: source bytes",
+    "Parser offset basis: UTF-16 code units in inspected string\nParser evidence: inline",
+    "Parser evidence: inline\nParser offset basis: UTF-16 code units in inspected string\nExtra: value",
+  ]
+  for (const lines of invalid) {
+    const text = defaultText.replace("Inspection:", `${parser}\n${lines}\nInspection:`)
+    expect(findLatestAegisDiagnostic(lookup([candidate(text)])).kind).toBe("none")
+  }
 })
 
 test("accepts_reason_codes_containing_digits", () => {
