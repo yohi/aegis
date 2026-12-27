@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/yohi/aegis/compare/v0.9.2...v0.10.0) (2026-12-27)
+
+
+### Features
+
+* /aegisに安全な解析証跡を表示 ([e86bc6b](https://github.com/yohi/aegis/commit/e86bc6b57bbdcbaadde66207851d27b0420f9664))
+* /aegisに安全な解析証跡を表示 ([fae4742](https://github.com/yohi/aegis/commit/fae47424fbe52666fc97accf404272c92c89581f))
+
 ## [0.9.2](https://github.com/yohi/aegis/compare/v0.9.1...v0.9.2) (2026-12-25)
 
 
