@@ -47,6 +47,8 @@ export function detailRows(entry: BlockEntry): readonly { readonly title: string
     ["Parser stage", entry.parser?.stage],
     ["Parser error", entry.parser?.failure],
     ["Parser offset", entry.parser?.offset],
+    ["Parser evidence", entry.parser?.evidence],
+    ["Parser offset basis", entry.parser?.offsetBasis],
     ["Inspection", entry.inspection],
     ["Action", "BLOCK"],
     ["Original", "withheld"],

@@ -5,7 +5,7 @@ import { auditTrace } from "../audit/trace"
 import { recordEvidence } from "../utils/evidence"
 import { Decision } from "../types"
 import type { ApplicationFailureReason, ApplicationStatus } from "../types"
-import type { Detection, InspectionAccountingSink, InspectionObservation, ParserDiagnostic } from "../types"
+import type { Detection, InspectionAccountingSink, InspectionObservation, ParserDiagnostic, ParserEvidence } from "../types"
 import {
   createGuardEvent,
   formatInlineBlock,
@@ -135,7 +135,7 @@ type SurfaceOutcome = (
   | { readonly kind: "allow"; readonly observation: InspectionObservation; readonly value: unknown }
   | { readonly kind: "redact"; readonly observation: InspectionObservation; value: unknown; detections: readonly Detection[]; reason?: import("../types").InspectionReason; category?: string; inspectionFailed?: boolean }
   | { readonly kind: "block"; readonly observation: InspectionObservation; readonly value: unknown; detections: readonly Detection[]; reason?: import("../types").InspectionReason; category?: string; inspectionFailed?: boolean }
-) & { readonly parserDiagnostic?: ParserDiagnostic }
+) & { readonly parserDiagnostic?: ParserDiagnostic; readonly parserEvidence?: ParserEvidence }
 
 interface SurfaceAggregate {
   readonly decision: Decision
@@ -146,6 +146,7 @@ interface SurfaceAggregate {
   readonly observation: InspectionObservation
   readonly parserDiagnostic?: ParserDiagnostic
   readonly inlineParserDiagnostic?: ParserDiagnostic
+  readonly inlineParserEvidence?: ParserEvidence
 }
 
 /**
@@ -176,6 +177,7 @@ function inspectSurface<T>(engine: PolicyEngine, read: () => T, sourceId: string
         category: result.findings[0]?.category,
         inspectionFailed: result.inspectionFailed,
         parserDiagnostic: result.inspectionFailed ? result.parserDiagnostic : undefined,
+        parserEvidence: result.inspectionFailed ? result.parserEvidence : undefined,
       }
     }
     if (result.decision === Decision.REDACT) {
@@ -188,6 +190,7 @@ function inspectSurface<T>(engine: PolicyEngine, read: () => T, sourceId: string
         category: result.findings[0]?.category,
         inspectionFailed: result.inspectionFailed,
         parserDiagnostic: result.inspectionFailed ? result.parserDiagnostic : undefined,
+        parserEvidence: result.inspectionFailed ? result.parserEvidence : undefined,
       }
     }
     return { kind: "allow", value, observation }
@@ -336,8 +339,8 @@ function aggregateOutcomes(outcomes: readonly SurfaceOutcome[]): SurfaceAggregat
   })
   const representative = candidates[0]
   const parserDiagnostic = failed.find((outcome) => outcome.parserDiagnostic)?.parserDiagnostic
-  const inlineParserDiagnostic = failed.find((outcome) =>
-    outcome.reason === representative?.reason && outcome.parserDiagnostic)?.parserDiagnostic
+  const inlineParserOutcome = failed.find((outcome) =>
+    outcome.reason === representative?.reason && outcome.parserDiagnostic)
   const observation = combineObservations(outcomes.map((outcome) => outcome.observation))
   return {
     decision,
@@ -345,7 +348,8 @@ function aggregateOutcomes(outcomes: readonly SurfaceOutcome[]): SurfaceAggregat
     ...(representative?.reason ? { reason: representative.reason } : {}),
     ...(representative?.category ? { category: representative.category } : {}),
     ...(parserDiagnostic ? { parserDiagnostic } : {}),
-    ...(inlineParserDiagnostic ? { inlineParserDiagnostic } : {}),
+    ...(inlineParserOutcome?.parserDiagnostic ? { inlineParserDiagnostic: inlineParserOutcome.parserDiagnostic } : {}),
+    ...(inlineParserOutcome?.parserEvidence ? { inlineParserEvidence: inlineParserOutcome.parserEvidence } : {}),
     findings: applicable.reduce((total, outcome) =>
       total + outcome.detections.filter((detection) => detection.category !== "inspection-failure").length, 0),
     observation,
@@ -505,7 +509,9 @@ function recordToolOutcome(
     })
     if (finalGuardEvent?.action === "block" &&
       (finalGuardEvent.applicationStatus === "applied" || finalGuardEvent.applicationStatus === "fallback_applied")) {
-      const enriched = enrichBlockedToolResult(engine, event, sourceId, finalGuardEvent, aggregate.inlineParserDiagnostic)
+      const enriched = enrichBlockedToolResult(
+        engine, event, sourceId, finalGuardEvent, aggregate.inlineParserDiagnostic, aggregate.inlineParserEvidence,
+      )
       finalGuardEvent = enriched.event
       finalApplication = applicationFromGuardEvent(finalGuardEvent)
     }
@@ -560,6 +566,7 @@ function enrichBlockedToolResult(
   sourceId: string,
   guardEvent: NonNullable<ReturnType<typeof createGuardEvent>>,
   parserDiagnostic?: ParserDiagnostic,
+  parserEvidence?: ParserEvidence,
 ): { event: NonNullable<ReturnType<typeof createGuardEvent>> } {
   const unverified = () => {
     const event = validateGuardEvent({
@@ -580,7 +587,7 @@ function enrichBlockedToolResult(
     applicationReason: "DIAGNOSTIC_APPLY_FAILED",
   }) ?? unverified()
   try {
-    const message = formatInlineBlock(guardEvent, parserDiagnostic)
+    const message = formatInlineBlock(guardEvent, parserDiagnostic, parserEvidence)
     const checked = engine.evaluateValue(message, { boundary: "tool", sourceId })
     if (checked.decision !== Decision.ALLOW || checked.inspectionFailed) {
       throw new Error("inline diagnostic reinspection failed")

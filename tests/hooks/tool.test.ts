@@ -91,6 +91,68 @@ describe("tool result guard", () => {
     expect(message).not.toContain(original)
   })
 
+  test("preserves_parser_evidence_from_the_representative_failed_surface", () => {
+    const canary = "AEGIS_FAKE_INLINE_EVIDENCE_SECRET_7F31"
+    const original = '[INFO] {"password":"' + canary
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: original, content: [], metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(engine, { record: () => {} })(event)
+
+    const message = (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+    expect(message).toContain("Parser evidence: inline")
+    expect(message).toContain("Parser offset basis: UTF-16 code units in inspected string")
+    expect(message).not.toContain(canary)
+    expect(message).not.toContain(original)
+  })
+
+  test("keeps_parser_evidence_paired_with_the_selected_parser_failure", () => {
+    const outcome = (offset: number, parserEvidence: "inline" | "whole_text") => ({
+      decision: "BLOCK" as const,
+      value: { aegis: "BLOCKED" },
+      findings: [{ category: "inspection-failure", ruleId: "failure:NESTED_JSON_PARSE_FAILED" }],
+      reason: "NESTED_JSON_PARSE_FAILED" as const,
+      inspectionFailed: true,
+      parserDiagnostic: {
+        format: "json" as const,
+        stage: "strict_parse" as const,
+        failure: "invalid_json" as const,
+        offset,
+      },
+      parserEvidence,
+      inspectionObservation: { status: "failed" as const, evaluation: "performed" as const },
+    })
+    const scriptedEngine = {
+      evaluateValue(value: unknown) {
+        if (value === "first failed surface") return outcome(3, "inline")
+        if (value === "second failed surface") return outcome(9, "whole_text")
+        return {
+          decision: "ALLOW" as const,
+          value,
+          findings: [],
+          inspectionFailed: false,
+          inspectionObservation: { status: "complete" as const, evaluation: "performed" as const },
+        }
+      },
+    } as unknown as PolicyEngine
+    const event = {
+      status: "completed",
+      tool: "read_file",
+      result: { output: "first failed surface", content: "second failed surface", metadata: {} },
+    } as unknown as ToolExecuteAfterEvent
+
+    createToolGuard(scriptedEngine, { record: () => {} })(event)
+
+    const message = (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
+    expect(message).toContain("Parser: json / strict_parse / invalid_json / offset 3")
+    expect(message).toContain("Parser evidence: inline")
+    expect(message).not.toContain("offset 9")
+    expect(message).not.toContain("Parser evidence: whole_text")
+  })
+
   test("parser diagnostic rejected by policy retains the safe inline fallback", () => {
     const diagnosticEngine = new PolicyEngine({
       ...config,

@@ -45,6 +45,43 @@ test("details list the location of an HTTP block and omit absent rows", () => {
   expect(detailRows(http)[2]?.description).toBe("HTTP request (from transcript)")
 })
 
+test("shows_parser_evidence_and_offset_basis_in_details", () => {
+  const entry = {
+    ...tool,
+    parser: {
+      format: "json",
+      stage: "strict_parse",
+      failure: "invalid_json",
+      offset: 7945,
+      evidence: "inline",
+      offsetBasis: "UTF-16 code units in inspected string",
+    },
+  } as BlockEntry
+
+  expect(detailRows(entry)).toContainEqual({ title: "Parser evidence", description: "inline" })
+  expect(detailRows(entry)).toContainEqual({
+    title: "Parser offset basis",
+    description: "UTF-16 code units in inspected string",
+  })
+})
+
+test("copy preserves the exact diagnostic text containing parser evidence", () => {
+  const diagnostic = [
+    "[AEGIS BLOCKED: sensitive data removed]",
+    "Event: abcdef12",
+    "Parser: json / strict_parse / invalid_json / offset 7945",
+    "Parser evidence: inline",
+    "Parser offset basis: UTF-16 code units in inspected string",
+    "Inspection: failed",
+    "Applied Action: BLOCK",
+    "Original content withheld.",
+    "Next: inspect the input structure or configured limits; keep protection enabled.",
+  ].join("\n")
+  const entry = { ...tool, text: diagnostic }
+
+  expect(formatCopy([entry], { complete: true, repeated: 0 }).text).toContain(diagnostic)
+})
+
 test("copy uses one header and the exact diagnostics", () => {
   expect(formatCopy([http, tool], { complete: true, repeated: 0 })).toEqual({
     included: 2,
