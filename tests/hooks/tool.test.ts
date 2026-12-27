@@ -71,9 +71,10 @@ describe("tool result guard", () => {
     expect(JSON.stringify(event.result)).not.toContain("AEGIS_FAKE_INLINE_SECRET")
   })
 
-  test("nested parser BLOCK exposes only fixed coordinates without relying on audit", () => {
+  test("nested parser BLOCK exposes fixed coordinates and evidence without relying on audit", () => {
     const canary = "AEGIS_FAKE_INLINE_PARSE_SECRET_7F31"
-    const original = '[INFO] {"password":"' + canary
+    const evidenceCanary = "AEGIS_FAKE_INLINE_EVIDENCE_SECRET_7F31"
+    const original = '[INFO] {"password":"' + canary + evidenceCanary
     const event = {
       status: "completed",
       tool: "read_file",
@@ -87,25 +88,10 @@ describe("tool result guard", () => {
     expect(message).toContain("candidate_balance")
     expect(message).toContain("unclosed_container")
     expect(message).toContain("offset 7")
-    expect(message).not.toContain(canary)
-    expect(message).not.toContain(original)
-  })
-
-  test("preserves_parser_evidence_from_the_representative_failed_surface", () => {
-    const canary = "AEGIS_FAKE_INLINE_EVIDENCE_SECRET_7F31"
-    const original = '[INFO] {"password":"' + canary
-    const event = {
-      status: "completed",
-      tool: "read_file",
-      result: { output: original, content: [], metadata: {} },
-    } as unknown as ToolExecuteAfterEvent
-
-    createToolGuard(engine, { record: () => {} })(event)
-
-    const message = (event.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? ""
     expect(message).toContain("Parser evidence: inline")
     expect(message).toContain("Parser offset basis: UTF-16 code units in inspected string")
     expect(message).not.toContain(canary)
+    expect(message).not.toContain(evidenceCanary)
     expect(message).not.toContain(original)
   })
 
