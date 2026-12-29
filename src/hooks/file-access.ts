@@ -2,23 +2,17 @@ import { homedir } from "node:os"
 import { resolve } from "node:path"
 import type { Audit } from "../audit/audit"
 import type { AegisConfig } from "../config/schema"
-import { createGuardEvent, type GuardEventSink } from "../guard-event"
+import {
+  createGuardEvent,
+  FILE_ACCESS_CONFIG_INVALID_MESSAGE,
+  FILE_ACCESS_DENIED_MESSAGE,
+  type GuardEventSink,
+} from "../guard-event"
 import { createFileAccessPolicy } from "../policies/file-access"
 import { Decision } from "../types"
 import { recordEvidence } from "../utils/evidence"
 
-/**
- * Fixed text: the requested path is never echoed to the model, the audit log, or diagnostics. It is replayed to
- * the provider as a tool output, so it must not start like JSON or HTTP inspection blocks the next request.
- */
-export const FILE_ACCESS_DENIED_MESSAGE =
-  "Aegis blocked this call: the file is protected and was not read. " +
-  "Do not try to obtain its contents another way. If access is intended, the user can add an exception to fileAccess.allow."
-
-/** Used while part of the deny configuration is unreadable: what it protects is unknown. */
-export const FILE_ACCESS_CONFIG_INVALID_MESSAGE =
-  "Aegis blocked this call: the configuration is invalid or unreadable, so direct reads are refused until it is fixed. " +
-  "Do not try to obtain the content another way. Ask the user to correct the Aegis configuration."
+export { FILE_ACCESS_CONFIG_INVALID_MESSAGE, FILE_ACCESS_DENIED_MESSAGE }
 
 /** Fixed startup warnings; they name no configured value. */
 export function fileAccessWarnings(config: AegisConfig, platform: string): string[] {

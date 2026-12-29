@@ -133,9 +133,43 @@ that has the exact form of an Aegis block diagnostic.
 - A client that does not load the TUI plugin sends `/aegis` to the model as
   ordinary text.
 
+## Guard Notices
+
+The TUI plugin reads the session events the host already sends to the TUI. It
+has no channel to the server part of Aegis, so a notice knows only what the
+host's event contains.
+
+- Redaction of an HTTP request leaves no trace in a session event. It is not
+  announced; an enabled audit log records it.
+- A Tool Result REDACT is recognized by the `[AEGIS_REDACTED]` mark in the
+  result text. The category and the number of findings are unknown, and text
+  that merely quotes the mark causes a notice too. Lines removed from a `grep`
+  result leave no mark and are not announced.
+- Notices are not authenticated, like the entries of `/aegis`. A tool that
+  returns the exact text of an Aegis message causes a notice. A notice does not
+  confirm that a protection was applied.
+- Only the session on screen is reported. Blocks in other sessions, including
+  subagents, are not announced there or later; open that session and run
+  `/aegis`.
+- Blocks inside Code Mode and blocked title requests are not announced.
+- The host shows one toast at a time. A later toast can replace a notice. For
+  10 seconds after a BLOCK notice, REDACT notices are left out.
+- Refused reads of protected files and blocks without a recorded reason are
+  announced but not listed by `/aegis`, because they carry no Event ID.
+- Headless clients show no toast. They receive the same fixed message in the
+  Tool Result or the request error.
+
 ## Restricted Mode
 
 Invalid configuration never weakens protection. Restricted Mode drops weakening values (disabled guards, `ALLOW` failure decisions, audit redirection), forces every guard on, and enforces `BLOCK` on inspection failures while keeping hooks registered.
+
+It applies to every session of the plugin instance. An invalid configuration
+also makes the audit setting unverifiable, so model requests are blocked with
+`AUDIT_WRITE_FAILED` until it is fixed. That is how a TUI user notices
+Restricted Mode: the notice names it as one of two possible causes, because the
+message does not tell them apart. The startup warning goes to the server
+process's stderr, which OpenCode 2.5.1 does not show in the TUI (`--standalone`
+passes it on only with `OPENCODE_PRINT_LOGS=1`).
 
 ## Audit
 

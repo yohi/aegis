@@ -46,6 +46,19 @@ export interface GuardEventInput extends GuardOutcome {
 
 export type GuardEventSink = (event: GuardEvent) => void
 
+/**
+ * Fixed text: the requested path is never echoed to the model, the audit log, or diagnostics. It is replayed to
+ * the provider as a tool output, so it must not start like JSON or HTTP inspection blocks the next request.
+ */
+export const FILE_ACCESS_DENIED_MESSAGE =
+  "Aegis blocked this call: the file is protected and was not read. " +
+  "Do not try to obtain its contents another way. If access is intended, the user can add an exception to fileAccess.allow."
+
+/** Used while part of the deny configuration is unreadable: what it protects is unknown. */
+export const FILE_ACCESS_CONFIG_INVALID_MESSAGE =
+  "Aegis blocked this call: the configuration is invalid or unreadable, so direct reads are refused until it is fixed. " +
+  "Do not try to obtain the content another way. Ask the user to correct the Aegis configuration."
+
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
 const SESSION_IDENTIFIER = /^ses_[A-Za-z0-9]{8,64}$/
 const EXECUTION_KINDS = new Set<string>(["primary", "compaction", "title", "generate"])

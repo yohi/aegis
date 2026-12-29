@@ -54,7 +54,8 @@ export type BlockList =
 
 const toolName = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
 const maxDate = 8.64e15
-const marker = "[AEGIS BLOCKED: sensitive data removed]"
+/** Also the whole text of a block whose diagnostic could not be attached. */
+export const BLOCK_MARKER = "[AEGIS BLOCKED: sensitive data removed]"
 const reasons = new Set([
   "HTTP_BODY_SIZE_LIMIT",
   "HTTP_OUTPUT_SIZE_LIMIT",
@@ -101,7 +102,7 @@ export function parseAegisDiagnostic(text: string): ParsedDiagnostic | undefined
   if (text.length > 1024) return undefined
   if (new TextEncoder().encode(text).byteLength > 1024) return undefined
   const lines = text.split("\n")
-  if (lines.some((line) => line.length === 0) || lines[0] !== marker) return undefined
+  if (lines.some((line) => line.length === 0) || lines[0] !== BLOCK_MARKER) return undefined
   if (lines.length < 6 || lines.length > 10) return undefined
   const event = /^Event: ([A-Za-z0-9_-]{8,64})$/.exec(lines[1] ?? "")
   if (!event) return undefined

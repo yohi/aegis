@@ -105,7 +105,7 @@ const AegisPlugin: OpenCodePlugin.Plugin = {
 
     if (restricted) {
       try {
-        console.error("Aegis is running in Restricted Mode; invalid configuration was replaced with strict defaults.")
+        console.error("Aegis is running in Restricted Mode; invalid configuration was replaced with strict defaults for every session of this plugin instance.")
       } catch {
         // Warning delivery is best-effort; Restricted Mode enforcement is not.
       }
