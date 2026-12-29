@@ -148,6 +148,9 @@ host's event contains.
 - Notices are not authenticated, like the entries of `/aegis`. A tool that
   returns the exact text of an Aegis message causes a notice. A notice does not
   confirm that a protection was applied.
+- Tool names other than `read` and `grep` are left out, because a plugin or MCP
+  server chooses them freely. Blocks of different unnamed tools with the same
+  reason therefore share one notice within 60 seconds.
 - Only the session on screen is reported. Blocks in other sessions, including
   subagents, are not announced there or later; open that session and run
   `/aegis`.
@@ -163,11 +166,18 @@ host's event contains.
 
 Invalid configuration never weakens protection. Restricted Mode drops weakening values (disabled guards, `ALLOW` failure decisions, audit redirection), forces every guard on, and enforces `BLOCK` on inspection failures while keeping hooks registered.
 
-It applies to every session of the plugin instance. An invalid configuration
-also makes the audit setting unverifiable, so model requests are blocked with
-`AUDIT_WRITE_FAILED` until it is fixed. That is how a TUI user notices
-Restricted Mode: the notice names it as one of two possible causes, because the
-message does not tell them apart. The startup warning goes to the server
+It applies to every session of the plugin instance. Not every configuration
+problem activates it:
+
+| Configuration | Restricted Mode | Direct reads |
+|---|---|---|
+| Rejected by validation | active | refused if the deny rules may be incomplete |
+| File unreadable, not JSON, or holding a JSON string or `null` | not active; default rules | refused |
+
+In both cases the audit setting cannot be verified, so model requests are
+blocked with `AUDIT_WRITE_FAILED` until the configuration is fixed. A failed
+audit write gives the same code. Neither the notice nor `/aegis` can tell these
+causes apart or show whether Restricted Mode is active. The startup warning goes to the server
 process's stderr, which OpenCode 2.5.1 does not show in the TUI (`--standalone`
 passes it on only with `OPENCODE_PRINT_LOGS=1`).
 

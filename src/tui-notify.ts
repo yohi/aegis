@@ -25,10 +25,18 @@ type Fields = Record<string, unknown>
 type Notice = {
   readonly kind: string
   readonly lines: readonly string[]
+  /** Set when the host can deliver the same report through two events. */
+  readonly reportID?: string
   readonly event: Omit<GuardEventInput, "applicationStatus" | "sessionID">
 }
 
 const BLOCK_DURATION_MS = 10_000
+const MAX_REPORTS = 128
+/**
+ * A tool name is any text a plugin or MCP server chose, and a safe grammar does
+ * not make it safe to show. Only names that Aegis itself fixes are used.
+ */
+const KNOWN_TOOLS: readonly unknown[] = ["read", "grep"]
 const details = "Details: /aegis (unverified candidates)"
 const unverified = "Unverified: this is read from the session text."
 const withheld = "The result is reported as withheld; the session may go on without it."
@@ -83,7 +91,7 @@ function toolNotice(texts: readonly unknown[]): Notice | undefined {
   }
 }
 
-function requestNotice(text: unknown, outcome: string): Notice | undefined {
+function requestNotice(text: unknown, executionKind: "primary" | "compaction", outcome: string): Notice | undefined {
   const parsed = typeof text === "string" ? parseAegisHttpBlock(text) : undefined
   if (!parsed) return undefined
   const reason = parsed.reason as InspectionReason
@@ -97,20 +105,21 @@ function requestNotice(text: unknown, outcome: string): Notice | undefined {
       `The request is reported as stopped. ${outcome}`,
       details,
     ],
+    reportID: parsed.eventID,
     event: {
-      boundary: "http", decision: "BLOCK", action: "block", inspectionStatus: "unknown", reason,
-      ...(parsed.tool ? { tool: parsed.tool } : {}),
+      boundary: "http", decision: "BLOCK", action: "block", inspectionStatus: "unknown", reason, executionKind,
+      ...(KNOWN_TOOLS.includes(parsed.tool) ? { tool: parsed.tool } : {}),
     },
   }
 }
 
-/** The event carries a call ID only; the host's own transcript has the name. */
+/** The event carries a call ID only; the host's own transcript has the name. Unknown names are dropped here. */
 function toolName(context: Context, data: Fields): string | undefined {
   try {
     const message = record(context.data.session.message.get(data.sessionID as string, data.assistantMessageID as string))
     const parts = Array.isArray(message?.content) ? message.content : []
     const name = parts.map(record).find((part) => part?.type === "tool" && part.id === data.id)?.name
-    return typeof name === "string" ? name : undefined
+    return KNOWN_TOOLS.includes(name) ? name as string : undefined
   } catch {
     return undefined
   }
@@ -119,9 +128,19 @@ function toolName(context: Context, data: Fields): string | undefined {
 /** Starts the notices and returns their cleanup. */
 export function createGuardNotifier(context: Context): () => void {
   const firstOf = createGuardEventDeduper()
+  const reports = new Set<string>()
   const cleanups: (() => void)[] = []
   let disposed = false
   let blockVisibleUntil = 0
+
+  /** A failed compaction can also fail the turn, with the same Event ID. */
+  function isRepeatedReport(sessionID: string, reportID: string): boolean {
+    const key = `${sessionID}\n${reportID}`
+    if (reports.has(key)) return true
+    reports.add(key)
+    if (reports.size > MAX_REPORTS) reports.delete(reports.values().next().value!)
+    return false
+  }
 
   function show(data: Fields, read: () => Notice | undefined): void {
     // Only the session on screen, by the host's own ID. Everything else is
@@ -133,6 +152,7 @@ export function createGuardNotifier(context: Context): () => void {
     const blocked = notice.event.action === "block"
     // The host replaces the visible toast, so a REDACT must not hide a BLOCK.
     if (!blocked && Date.now() < blockVisibleUntil) return
+    if (notice.reportID && isRepeatedReport(route.sessionID, notice.reportID)) return
     const event = createGuardEvent({
       ...notice.event,
       applicationStatus: "applied",
@@ -172,12 +192,13 @@ export function createGuardNotifier(context: Context): () => void {
   // Not session.step.failed: the host answers the execution failure with its
   // own "Session failed" toast, which would replace a notice shown earlier.
   listen("session.execution.failed", (data) =>
-    requestNotice(record(data.error)?.message, "This turn did not complete."))
+    requestNotice(record(data.error)?.message, "primary", "This turn did not complete."))
   listen("session.compaction.failed", (data) =>
-    requestNotice(record(data.error)?.message, "Compaction did not complete."))
+    requestNotice(record(data.error)?.message, "compaction", "Compaction did not complete."))
 
   return () => {
     disposed = true
+    reports.clear()
     for (const cleanup of cleanups.splice(0)) {
       try {
         cleanup()

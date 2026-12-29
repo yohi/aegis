@@ -129,12 +129,13 @@ describe("BLOCK notices", () => {
     expect(new Set(messages).size).toBe(reasons.length)
   })
 
-  test("Restricted Mode is named as a possible cause together with its scope, not asserted", () => {
+  test("an unavailable audit does not decide whether Restricted Mode is active", () => {
     const h = harness()
     h.turnFailed(httpText("AUDIT_WRITE_FAILED"))
     expect(h.toasts[0]?.message).toContain("Restricted Mode")
-    expect(h.toasts[0]?.message).toContain("every session")
-    expect(h.toasts[0]?.message).toContain("or")
+    expect(h.toasts[0]?.message).toContain("invalid or unknown")
+    expect(h.toasts[0]?.message).toContain("does not show whether Restricted Mode is active")
+    expect(h.toasts[0]?.message).not.toContain("Restricted Mode applies")
   })
 
   test("an internal error is a protection failure, not a detection", () => {
@@ -254,7 +255,80 @@ describe("session attribution", () => {
   })
 })
 
+describe("tool names", () => {
+  const named = (name: string) => () => ({ content: [{ type: "tool", id: "call_1", name }] })
+
+  test("only names Aegis fixes itself are shown", () => {
+    for (const name of ["read", "grep"]) {
+      const h = harness({ message: named(name) })
+      h.success(toolBlockText("event-name-0001", "POLICY_BLOCK"))
+      expect(h.toasts[0]?.message).toContain(`Tool: ${name}`)
+    }
+    for (const name of ["AEGIS_FAKE_KEY_123456789", "ghp_AEGISFAKE0000000000000000000000000000", "bad name/x", "constructor"]) {
+      const h = harness({ message: named(name) })
+      h.success(toolBlockText("event-name-0002", "POLICY_BLOCK"))
+      h.success(REDACTED)
+      h.turnFailed(httpText("POLICY_BLOCK", `; location: messages[1].content; tool: ${name}`))
+      expect(h.toasts.length).toBeGreaterThan(0)
+      expect(JSON.stringify(h.toasts)).not.toContain(name)
+      expect(JSON.stringify(h.toasts)).not.toContain("Tool:")
+    }
+  })
+
+  test("an unlisted name is not kept as part of the repetition key", () => {
+    let name = "AEGIS_FAKE_TOOL_A"
+    const h = harness({ message: () => named(name)() })
+    h.success(toolBlockText("event-name-0003", "POLICY_BLOCK"))
+    name = "AEGIS_FAKE_TOOL_B"
+    h.success(toolBlockText("event-name-0004", "POLICY_BLOCK"))
+    expect(h.toasts).toHaveLength(1)
+    const http = harness()
+    for (const [index, tool] of ["AEGIS_FAKE_TOOL_A", "AEGIS_FAKE_TOOL_B"].entries()) {
+      http.turnFailed(httpText("POLICY_BLOCK", `; location: messages[1].content; tool: ${tool}`, `event-name-1${index}`))
+    }
+    expect(http.toasts).toHaveLength(1)
+  })
+})
+
 describe("repetition, failure and disposal", () => {
+  const compactionFailed = (h: ReturnType<typeof harness>, message: string, sessionID = CURRENT) =>
+    h.emit("session.compaction.failed", { sessionID, reason: "auto", error: { type: "x", message } })
+
+  test("a blocked turn and a blocked compaction do not suppress each other", () => {
+    const turn = (h: ReturnType<typeof harness>, id: string) => h.turnFailed(httpText("POLICY_BLOCK", "", id))
+    const compaction = (h: ReturnType<typeof harness>, id: string) => compactionFailed(h, httpText("POLICY_BLOCK", "", id))
+    for (const order of [[turn, compaction], [compaction, turn]]) {
+      const h = harness()
+      order.forEach((send, index) => send(h, `event-kind-000${index}`))
+      expect(h.toasts).toHaveLength(2)
+      expect(h.toasts[0]?.message).not.toBe(h.toasts[1]?.message)
+      order.forEach((send, index) => send(h, `event-kind-100${index}`))
+      expect(h.toasts).toHaveLength(2)
+    }
+  })
+
+  test("one report that reaches both paths is shown once", () => {
+    for (const compactionFirst of [true, false]) {
+      const h = harness()
+      const text = httpText("POLICY_BLOCK", "", "event-same-0001")
+      if (compactionFirst) compactionFailed(h, text)
+      h.turnFailed(text)
+      if (!compactionFirst) compactionFailed(h, text)
+      expect(h.toasts).toHaveLength(1)
+    }
+  })
+
+  test("a report of another session does not use up the ID", () => {
+    let current = CURRENT
+    const h = harness({ route: () => ({ type: "session", sessionID: current }) })
+    const text = httpText("POLICY_BLOCK", "", "event-same-0002")
+    compactionFailed(h, text, OTHER)
+    expect(h.toasts).toEqual([])
+    current = OTHER
+    h.turnFailed(text, OTHER)
+    expect(h.toasts).toHaveLength(1)
+  })
+
   test("repeats within a session are suppressed while other reasons still show", () => {
     const h = harness()
     for (let index = 0; index < 20; index += 1) {

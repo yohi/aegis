@@ -116,6 +116,7 @@ export function createGuardEventDeduper(options: {
       event.reason ?? "no-reason",
       event.category ?? "no-category",
       event.tool ?? "no-tool",
+      event.executionKind ?? "no-kind",
     ])
     const time = now()
     const previous = seen.get(key)

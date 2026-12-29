@@ -53,8 +53,9 @@ const explanations: Record<InspectionReason, string> = {
   POLICY_BLOCK: "A protection rule matched this content. Review the rule and the source.",
   DATABASE_ALLOWLIST: "The database source has no allowlist that covers this content. Review the source allowlist.",
   UNKNOWN_SOURCE: `The source could not be identified. ${notDetection} Review the source configuration.`,
-  AUDIT_WRITE_FAILED: "Either a required audit record could not be written, or the configuration is invalid and " +
-    "Restricted Mode applies to every session of this Aegis instance. Check the Aegis configuration and audit path.",
+  AUDIT_WRITE_FAILED: "An audit record could not be written, or audit is unavailable because the configuration is " +
+    "invalid or unknown. This does not show whether Restricted Mode is active. " +
+    "Check the Aegis configuration and audit path.",
   INTERNAL_ERROR: `Aegis failed while protecting this content. The cause is unknown. ${notDetection}`,
 }
 

@@ -48,6 +48,7 @@ test("details list the location of an HTTP block and omit absent rows", () => {
 test("the meaning separates a rule match from a failed inspection and keeps unknown codes unknown", () => {
   expect(explainReason("POLICY_BLOCK")).toContain("rule matched")
   expect(explainReason("NESTED_JSON_PARSE_FAILED")).toContain("does not mean a secret was found")
+  expect(explainReason("AUDIT_WRITE_FAILED")).toContain("does not show whether Restricted Mode is active")
   for (const reason of [undefined, "constructor", "AEGIS_FAKE_REASON"]) {
     expect(explainReason(reason)).toBe("The reason is unknown. This does not mean a secret was found.")
   }

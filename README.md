@@ -98,7 +98,8 @@ All example values above are synthetic and should be replaced with your own sour
   protection was applied, and says nothing about what reached the provider.
   Results without such text are silent.
   Notices use fixed wording and validated fields only, never payloads, matched
-  values, headers, URLs, or parser messages. The same notice is shown once per
+  values, headers, URLs, or parser messages. A tool is named only when it is
+  `read` or `grep`. The same notice is shown once per
   session in 60 seconds (at most 128 signatures are kept); `/aegis` still lists
   every block candidate. Notices never influence a protection decision.
   Redaction inside an HTTP request is **not** announced, and nothing is written
