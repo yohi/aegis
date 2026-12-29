@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.11.0](https://github.com/yohi/aegis/compare/v0.10.0...v0.11.0) (2026-12-29)
+
+
+### Features
+
+* surface safe Aegis guard notifications in native TUI ([aa18c2b](https://github.com/yohi/aegis/commit/aa18c2b346943e9183fd9db6102e85c094a2a106))
+* ネイティブTUIに安全なガード通知を表示 ([989b526](https://github.com/yohi/aegis/commit/989b526826dac492381b7c6c5029733a3e933798)), closes [#18](https://github.com/yohi/aegis/issues/18)
+
+
+### Bug Fixes
+
+* ガード通知のTool名露出と原因の誤案内を是正 ([a5cfb7c](https://github.com/yohi/aegis/commit/a5cfb7ca6f90fea1d8ffa228c3e3a5a3a7489a16)), closes [#18](https://github.com/yohi/aegis/issues/18)
+* 未表示のガード通知がEvent IDを消費する問題を修正 ([40499a0](https://github.com/yohi/aegis/commit/40499a04ed9b36265941e62139bfd6e230a2771e))
+
 ## [0.10.0](https://github.com/yohi/aegis/compare/v0.9.2...v0.10.0) (2026-12-27)
 
 
