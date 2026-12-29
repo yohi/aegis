@@ -133,15 +133,6 @@ export function createGuardNotifier(context: Context): () => void {
   let disposed = false
   let blockVisibleUntil = 0
 
-  /** A failed compaction can also fail the turn, with the same Event ID. */
-  function isRepeatedReport(sessionID: string, reportID: string): boolean {
-    const key = `${sessionID}\n${reportID}`
-    if (reports.has(key)) return true
-    reports.add(key)
-    if (reports.size > MAX_REPORTS) reports.delete(reports.values().next().value!)
-    return false
-  }
-
   function show(data: Fields, read: () => Notice | undefined): void {
     // Only the session on screen, by the host's own ID. Everything else is
     // left alone so that it cannot use up a later first notice.
@@ -152,7 +143,9 @@ export function createGuardNotifier(context: Context): () => void {
     const blocked = notice.event.action === "block"
     // The host replaces the visible toast, so a REDACT must not hide a BLOCK.
     if (!blocked && Date.now() < blockVisibleUntil) return
-    if (notice.reportID && isRepeatedReport(route.sessionID, notice.reportID)) return
+    // A failed compaction can also fail the turn, with the same Event ID.
+    const report = notice.reportID && `${route.sessionID}\n${notice.reportID}`
+    if (report && reports.has(report)) return
     const event = createGuardEvent({
       ...notice.event,
       applicationStatus: "applied",
@@ -168,6 +161,11 @@ export function createGuardNotifier(context: Context): () => void {
       ...(blocked ? { duration: BLOCK_DURATION_MS } : {}),
     })
     if (blocked) blockVisibleUntil = Date.now() + BLOCK_DURATION_MS
+    // Only a report that was shown counts; an unseen one may still arrive on the other path.
+    if (report) {
+      reports.add(report)
+      if (reports.size > MAX_REPORTS) reports.delete(reports.values().next().value!)
+    }
   }
 
   const listen = (type: Parameters<Context["data"]["on"]>[0], read: (data: Fields) => Notice | undefined): void => {

@@ -318,6 +318,43 @@ describe("repetition, failure and disposal", () => {
     }
   })
 
+  test("a report that was suppressed as a repeat does not use up its ID", () => {
+    const first = httpText("POLICY_BLOCK", "", "event-first-0001")
+    const second = httpText("POLICY_BLOCK", "", "event-second-0001")
+    for (const compactionFirst of [true, false]) {
+      const h = harness()
+      const turn = (text: string) => h.turnFailed(text)
+      const compaction = (text: string) => compactionFailed(h, text)
+      const [one, other] = compactionFirst ? [compaction, turn] : [turn, compaction]
+      one(first)
+      one(second)
+      expect(h.toasts).toHaveLength(1)
+      other(second)
+      expect(h.toasts).toHaveLength(2)
+      expect(h.toasts[1]!.message).not.toBe(h.toasts[0]!.message)
+      // Now that it was shown, the same report stays silent.
+      other(second)
+      one(second)
+      expect(h.toasts).toHaveLength(2)
+    }
+  })
+
+  test("a report whose toast failed does not use up its ID", () => {
+    const shown: Toast[] = []
+    let calls = 0
+    const h = harness({ show: (toast) => {
+      calls += 1
+      if (calls === 1) throw new Error(CANARY)
+      shown.push(toast)
+    } })
+    const text = httpText("POLICY_BLOCK", "", "event-failed-0001")
+    compactionFailed(h, text)
+    expect(shown).toEqual([])
+    h.turnFailed(text)
+    expect(shown).toHaveLength(1)
+    expect(JSON.stringify(shown)).not.toContain(CANARY)
+  })
+
   test("a report of another session does not use up the ID", () => {
     let current = CURRENT
     const h = harness({ route: () => ({ type: "session", sessionID: current }) })

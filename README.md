@@ -89,13 +89,16 @@ All example values above are synthetic and should be replaced with your own sour
   HTTP block candidates, shows where an HTTP request failed, and copies the
   diagnostics without calling a model. Candidates are unauthenticated; see
   [Known Limitations](docs/known-limitations.md#block-console).
-- **Guard Diagnostics**: a blocked Tool Result or HTTP request carries a fixed
-  reason code in the message that replaces it, with or without audit. When the
-  TUI plugin is loaded, a toast also reports a block message, or a Tool Result
-  that contains `[AEGIS_REDACTED]` marks, seen in the session on screen. For a
-  block it gives the reported reason, its effect and where to look next. A
-  notice is an unverified observation of the session text, not proof that a
-  protection was applied, and says nothing about what reached the provider.
+- **Guard Diagnostics**: a blocked Tool Result or HTTP request normally carries
+  a fixed reason code in the message that replaces it, with or without audit.
+  Refused reads of protected files use a fixed message without a code, and a
+  fallback block carries only `[AEGIS BLOCKED: sensitive data removed]`, which
+  does not by itself mean that a secret was found. When the TUI plugin is
+  loaded, a toast also reports a block message, or a Tool Result that contains
+  `[AEGIS_REDACTED]` marks, seen in the session on screen. For a block it gives
+  the reported reason, its effect and where to look next. A notice is an
+  unverified observation of the session text, not proof that a protection was
+  applied, and says nothing about what reached the provider.
   Results without such text are silent.
   Notices use fixed wording and validated fields only, never payloads, matched
   values, headers, URLs, or parser messages. A tool is named only when it is
