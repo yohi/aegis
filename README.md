@@ -89,18 +89,27 @@ All example values above are synthetic and should be replaced with your own sour
   HTTP block candidates, shows where an HTTP request failed, and copies the
   diagnostics without calling a model. Candidates are unauthenticated; see
   [Known Limitations](docs/known-limitations.md#block-console).
-- **Guard Diagnostics**: REDACT and BLOCK outcomes produce bounded diagnostics
-  on stderr and, when the host loads the package's TUI part, a session-attributed
-  toast. ALLOW is silent. Diagnostics use fixed reason/category vocabularies
-  and never include payloads, matched values, headers, URLs, or parser messages.
+- **Guard Diagnostics**: a blocked Tool Result or HTTP request normally carries
+  a fixed reason code in the message that replaces it, with or without audit.
+  Refused reads of protected files use a fixed message without a code, and a
+  fallback block carries only `[AEGIS BLOCKED: sensitive data removed]`, which
+  does not by itself mean that a secret was found. When the TUI plugin is
+  loaded, a toast also reports a block message, or a Tool Result that contains
+  `[AEGIS_REDACTED]` marks, seen in the session on screen. For a block it gives
+  the reported reason, its effect and where to look next. A notice is an
+  unverified observation of the session text, not proof that a protection was
+  applied, and says nothing about what reached the provider.
+  Results without such text are silent.
+  Notices use fixed wording and validated fields only, never payloads, matched
+  values, headers, URLs, or parser messages. A tool is named only when it is
+  `read` or `grep`. The same notice is shown once per
+  session in 60 seconds (at most 128 signatures are kept); `/aegis` still lists
+  every block candidate. Notices never influence a protection decision.
+  Redaction inside an HTTP request is **not** announced, and nothing is written
+  to stderr per event; see
+  [Known Limitations](docs/known-limitations.md#guard-notices).
   HTTP byte counts mean bytes observed up to the decision; a short-circuited
-  body read may report a lower bound, not the full request size. Tool `findings`
-  are non-failure parser detections summed across inspected surfaces, so
-  overlapping surfaces may count the same underlying value more than once.
-  Inspection failures are conveyed through status and reason, not counted as
-  detections.
-  Identical notifications are suppressed per session for 60 seconds with at
-  most 128 signatures retained. Audit configuration is independent.
+  body read may report a lower bound, not the full request size.
 
 ## Unverified / Out-of-Scope Boundaries
 

@@ -1,6 +1,7 @@
 import type { Plugin as TuiPlugin } from "@opencode/plugin/tui"
 import { createBlockConsole } from "./src/tui-console"
 import { findLatestAegisDiagnostic } from "./src/tui-diagnostic"
+import { createGuardNotifier } from "./src/tui-notify"
 
 const unavailableMessage = "Diagnostic unavailable for the current session."
 const noDiagnosticMessage = "No eligible Aegis block diagnostic was found."
@@ -110,6 +111,7 @@ const AegisTuiPlugin: TuiPlugin.Definition = {
         run: () => openBlockConsole(),
       }],
     }))
+    return createGuardNotifier(context)
   },
 }
 

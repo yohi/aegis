@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { BlockEntry } from "../src/tui-diagnostic"
-import { detailRows, formatCopy, listTitle, matchesQuery, rowTitle } from "../src/tui-format"
+import { detailRows, explainReason, formatCopy, listTitle, matchesQuery, rowTitle } from "../src/tui-format"
 
 const tool: BlockEntry = {
   boundary: "tool", eventID: "event-000001", reason: "POLICY_BLOCK", inspection: "complete",
@@ -36,13 +36,22 @@ test("search matches tool, reason, location and Event ID without case", () => {
 
 test("details list the location of an HTTP block and omit absent rows", () => {
   expect(detailRows(http).map((row) => row.title)).toEqual([
-    "Event ID", "Time", "Boundary", "Tool", "Reason", "Location", "Items", "Role", "Observed bytes",
+    "Event ID", "Time", "Boundary", "Tool", "Reason", "Meaning", "Location", "Items", "Role", "Observed bytes",
     "Parser format", "Parser stage", "Parser error", "Parser offset", "Action", "Original",
   ])
   expect(detailRows(tool).map((row) => row.title)).toEqual([
-    "Event ID", "Time", "Boundary", "Tool", "Reason", "Inspection", "Action", "Original",
+    "Event ID", "Time", "Boundary", "Tool", "Reason", "Meaning", "Inspection", "Action", "Original",
   ])
   expect(detailRows(http)[2]?.description).toBe("HTTP request (from transcript)")
+})
+
+test("the meaning separates a rule match from a failed inspection and keeps unknown codes unknown", () => {
+  expect(explainReason("POLICY_BLOCK")).toContain("rule matched")
+  expect(explainReason("NESTED_JSON_PARSE_FAILED")).toContain("does not mean a secret was found")
+  expect(explainReason("AUDIT_WRITE_FAILED")).toContain("does not show whether Restricted Mode is active")
+  for (const reason of [undefined, "constructor", "AEGIS_FAKE_REASON"]) {
+    expect(explainReason(reason)).toBe("The reason is unknown. This does not mean a secret was found.")
+  }
 })
 
 test("shows_parser_evidence_and_offset_basis_in_details", () => {

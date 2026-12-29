@@ -454,6 +454,7 @@ describe("native plugin entrypoint", () => {
       console.error = originalError
     }
     expect(messages.join(" ")).toContain("Restricted Mode")
+    expect(messages.join(" ")).toContain("every session of this plugin instance")
     expect(messages.join(" ")).not.toContain("not-a-boolean")
   })
 

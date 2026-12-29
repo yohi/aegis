@@ -158,8 +158,14 @@ declare module "@opencode/plugin/tui" {
           get(sessionID: string): unknown
           readonly message: {
             list(sessionID: string): readonly unknown[]
+            get(sessionID: string, messageID: string): unknown
           }
         }
+        /** Host session events; the subscription also ends with the plugin. */
+        on(
+          type: "session.tool.success" | "session.tool.failed" | "session.execution.failed" | "session.compaction.failed",
+          handler: (event: { readonly type: string; readonly data: unknown }) => void,
+        ): () => void
       }
       readonly keymap: {
         layer(factory: () => {
